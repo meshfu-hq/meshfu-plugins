@@ -1,6 +1,6 @@
 """Map files: reading the map file formats that need GDAL, for MeshFu's map layers. Offers services:
   raster_about(path), raster_tile(path, z, x, y, about)   GeoTIFF and other georeferenced pictures (rio-tiler)
-  shapes_from(path)                                       GeoPackage, zipped shapefiles, FlatGeobuf, GML... (fiona)
+  shapes_from(path)                                       GeoPackage, zipped shapefiles, FlatGeobuf, GML... (pyogrio)
 Uses only ctx: the files are those of MeshFu's own map layers folder (files:read@layers)."""
 import json, os
 
@@ -60,32 +60,46 @@ def raster_tile(path, z, x, y, about):
 
 
 def shapes_from(path):
-    """Every layer of a vector file as one GeoJSON collection in latitude and longitude."""
-    fiona = _need("fiona", "fiona")
-    from fiona.transform import transform_geom
+    """Every layer of a vector file as one GeoJSON collection in latitude and longitude (pyogrio and shapely, through
+    GDAL; both have wheels for x86-64 and arm64)."""
+    pyogrio = _need("pyogrio", "pyogrio")
+    shapely = _need("shapely", "shapely")
+    import shapely.geometry
+    from rasterio.warp import transform_geom
+    src = str(path)
+    if src.startswith("zip://"):                       # a zipped shapefile: GDAL reads inside the zip
+        src = "/vsizip/" + src[len("zip://"):]
     feats, size = [], 0
     try:
-        for layer in fiona.listlayers(path):
-            with fiona.open(path, layer=layer) as src:
-                crs = src.crs
-                turn = bool(crs) and crs.to_epsg() != 4326
-                for f in src:
-                    g = f.geometry
-                    if g is None:
-                        continue
-                    g = transform_geom(crs, "EPSG:4326", g, antimeridian_cutting=True) if turn else g
-                    g = json.loads(json.dumps(g.__geo_interface__ if hasattr(g, "__geo_interface__") else dict(g)))
-                    props = {k: v for k, v in dict(f.properties).items() if isinstance(v, (str, int, float, bool)) and len(str(v)) <= 300}
-                    lower = {k.lower(): v for k, v in props.items()}
-                    name = lower.get("name") or lower.get("title") or lower.get("label")
-                    if name is not None and "name" not in props:
-                        props["name"] = str(name)
-                    props["layer"] = layer
-                    feats.append({"type": "Feature", "properties": props, "geometry": g})
-                    size += len(json.dumps(g))
-                    if len(feats) > MAX_FEATURES or size > MAX_SHAPES_BYTES:
-                        raise MapFileError("That file holds more shapes than a browser can draw at once (over %d, or over %d MB). Cut it to the area you need, or turn it into vector tiles (PMTiles or MBTiles)."
-                                           % (MAX_FEATURES, MAX_SHAPES_BYTES // 1024 ** 2))
+        for layer, gtype in pyogrio.list_layers(src):
+            if gtype is None:
+                continue
+            meta, _fids, geoms, fields = pyogrio.raw.read(src, layer=layer)
+            crs = meta.get("crs")
+            turn = bool(crs) and str(crs).upper() not in ("EPSG:4326", "OGC:CRS84")
+            names = list(meta.get("fields") or [])
+            for i, wkb in enumerate(geoms):
+                if wkb is None:
+                    continue
+                g = shapely.geometry.mapping(shapely.from_wkb(wkb))
+                g = transform_geom(crs, "EPSG:4326", g, antimeridian_cutting=True) if turn else g
+                g = json.loads(json.dumps(g))
+                props = {}
+                for n, col in zip(names, fields):
+                    v = col[i]
+                    v = v.item() if hasattr(v, "item") else v
+                    if isinstance(v, (str, int, float, bool)) and len(str(v)) <= 300:
+                        props[n] = v
+                lower = {k.lower(): v for k, v in props.items()}
+                name = lower.get("name") or lower.get("title") or lower.get("label")
+                if name is not None and "name" not in props:
+                    props["name"] = str(name)
+                props["layer"] = layer
+                feats.append({"type": "Feature", "properties": props, "geometry": g})
+                size += len(json.dumps(g))
+                if len(feats) > MAX_FEATURES or size > MAX_SHAPES_BYTES:
+                    raise MapFileError("That file has too many shapes to draw at once (over %d, or over %d MB). Cut it to the area you need, or convert it to vector tiles (PMTiles or MBTiles)."
+                                       % (MAX_FEATURES, MAX_SHAPES_BYTES // 1024 ** 2))
     except MapFileError:
         raise
     except Exception as e:
@@ -93,7 +107,6 @@ def shapes_from(path):
     if not feats:
         raise MapFileError("No shapes were found in that file.")
     return {"type": "FeatureCollection", "features": feats}
-
 
 def setup(ctx):
     def inside(path):

@@ -1,2 +1,3 @@
 rio-tiler>=7
-fiona>=1.10
+pyogrio>=0.10
+shapely>=2
