@@ -1,0 +1,28 @@
+{
+  "manifest": 2,
+  "id": "translate",
+  "name": "Translation",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/translate",
+  "about": "Detect the language of chat messages and translate them into your language, on this server with no internet. You can also translate what you write before sending",
+  "icon": "🌐",
+  "kind": ["server", "page"],
+  "routes": ["/api/translate"],
+  "requires": ["messages:read"],
+  "optional": [],
+  "options": [
+    {"key": "engine", "label": "Engine", "type": "select", "default": "local", "choices": [["local", "On this server (offline)"]]},
+    {"key": "auto", "label": "Translate incoming messages automatically", "type": "bool", "default": true, "quick": true},
+    {"key": "to", "label": "Translate into", "type": "select", "default": "page", "quick": true,
+     "choices": [["page", "The language of the page"], ["en", "English"], ["es", "Spanish"], ["fr", "French"]]}
+  ],
+  "depends": [],
+  "adopts": ["dir:translate"],
+  "on": true,
+  "lite": false
+}
