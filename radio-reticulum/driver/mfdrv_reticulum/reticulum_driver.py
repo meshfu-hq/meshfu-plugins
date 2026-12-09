@@ -109,7 +109,8 @@ class ReticulumDriver(Driver):
             with os.fdopen(fd, "w") as fh:
                 json.dump(init, fh)
             args += ["--init-file", path]
-        env = dict(os.environ, LOOM_TOKEN=self.token)              # not on the command line, where any user could read it
+        env = dict(os.environ, LOOM_TOKEN=self.token,              # not on the command line, where any user could read it
+                   MESHFU_PARENT_PID=str(os.getpid()))            # Loom stops when this process is gone, even mid-restart
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                      env=env, preexec_fn=_die_with_parent)
         self.ready = threading.Event()
