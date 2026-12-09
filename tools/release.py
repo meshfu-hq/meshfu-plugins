@@ -186,20 +186,28 @@ def main():
                          "name": m["name"], "about": m.get("about", ""), "kind": m["kind"], "requires": m["requires"],
                          "optional": [o["scope"] for o in m.get("optional", [])], "depends": m.get("depends", [])})
             log("%-24s %-8s %7.1f MB%s" % (m["id"], machine, made[-1]["bytes"] / 1e6, " (Lite)" if m.get("lite") else ""))
-    if not a.ids:
-        pack = "meshfu-super-pack-%s-%s.tar" % (time.strftime("%Y%m%d"), a.machine)
-        listing = {"made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "machine": a.machine, "plugins": [x for x in made if not x["lite"]]}
-        with open(os.path.join(out, "super-pack.json"), "w") as fh:
-            json.dump(listing, fh, indent=1)
-        with tarfile.open(os.path.join(out, pack), "w") as t:
-            t.add(os.path.join(out, "super-pack.json"), "super-pack.json")
-            for x in listing["plugins"]:
-                t.add(os.path.join(out, x["file"]), x["file"])
-        log("Super pack: %s (%d plugins, %.1f MB)" % (pack, len(listing["plugins"]), os.path.getsize(os.path.join(out, pack)) / 1e6))
+    # a run for some plugins only keeps the others already made, and drops the files these replace
+    listed = os.path.join(out, "plugins-%s.json" % a.machine)
+    old = json.load(open(listed)) if a.ids and os.path.isfile(listed) else []
+    redone = {x["id"] for x in made}
+    for x in old:
+        if x["id"] in redone and x["file"] not in {y["file"] for y in made} and os.path.isfile(os.path.join(out, x["file"])):
+            os.remove(os.path.join(out, x["file"]))
+    made = sorted([x for x in old if x["id"] not in redone] + made, key=lambda x: x["id"])
+    pack = "meshfu-super-pack-%s-%s.tar" % (time.strftime("%Y%m%d"), a.machine)
+    for f in glob.glob(os.path.join(out, "meshfu-super-pack-*-%s.tar" % a.machine)):
+        os.remove(f)
+    listing = {"made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "machine": a.machine, "plugins": [x for x in made if not x["lite"]]}
+    with open(os.path.join(out, "super-pack.json"), "w") as fh:
+        json.dump(listing, fh, indent=1)
+    with tarfile.open(os.path.join(out, pack), "w") as t:
+        t.add(os.path.join(out, "super-pack.json"), "super-pack.json")
+        for x in listing["plugins"]:
+            t.add(os.path.join(out, x["file"]), x["file"])
+    log("Super pack: %s (%d plugins, %.1f MB)" % (pack, len(listing["plugins"]), os.path.getsize(os.path.join(out, pack)) / 1e6))
     for listing in ("plugins.json", "plugins-%s.json" % a.machine):          # the second name is the one in a release
         with open(os.path.join(out, listing), "w") as fh:
             json.dump(made, fh, indent=1)
-
 
 if __name__ == "__main__":
     main()

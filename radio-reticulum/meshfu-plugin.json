@@ -49,9 +49,10 @@
    "sha256": "824abfb95a8ed38adf9eb81cf19f8b320ece8376992cc1528fb31e72c8798998",
    "install": "wheel",
    "needed_by": [
-    "voice_",
-    "rooms_",
-    "voicemail_"
+    "voice_call",
+    "voice_answer",
+    "rooms_connect",
+    "voicemail_audio"
    ],
    "module": "LXST"
   }
