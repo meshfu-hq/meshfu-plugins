@@ -1,0 +1,13 @@
+{
+  "name": "meshfu-plugins",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "pages": "node tools/build-pages.mjs"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "svelte": "^5.0.0",
+    "vite": "^6.0.0"
+  }
+}

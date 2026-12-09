@@ -4,3 +4,4 @@ build/
 dist/
 site/
 wheels/
+node_modules/
