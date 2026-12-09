@@ -1,0 +1,22 @@
+{
+  "manifest": 2,
+  "id": "wardrive",
+  "name": "Wardrive",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/wardrive",
+  "about": "Map where the mesh reaches: while a session runs, every packet heard is logged with this server's position and how well it was heard. Receiving only",
+  "icon": "🚗",
+  "kind": ["server", "page"],
+  "routes": ["/api/wardrive"],
+  "requires": ["packets:read", "location:read", "map:draw"],
+  "optional": [],
+  "depends": [],
+  "adopts": ["wardrive"],
+  "on": true,
+  "lite": false
+}
