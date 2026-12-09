@@ -7,8 +7,9 @@ For each plugin (all of them when no ids are given):
   1. its page part is built (node tools/build-pages.mjs <id>), when it has one;
   2. a copy is staged with only what ships: no tests, page sources, caches or old vendored folders;
   3. its Python dependencies (requirements.txt) are put in its site/ folder for that machine type: binary wheels for
-     that platform, pure-Python wheels built here for what exists only as source; packages MeshFu itself brings are
-     left out, so the one interpreter that runs official plugins holds one copy of each;
+     that platform, pure-Python wheels built here for what exists only as source; packages MeshFu itself brings (with
+     the extras its image is built with: bluetooth, pictures, timezone, maps) are left out, so the one interpreter
+     that runs official plugins holds one copy of each;
   4. the folder is signed with the project key (meshfu.plugin_host.package.sign_folder) and packed as
      <id>-<version>-<machine>.mfp (machine "any" when it vendors nothing built for one machine).
 Then dist/<machine>/meshfu-super-pack-<date>-<machine>.tar holds every plugin that is not part of Lite, with a
@@ -32,27 +33,30 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-def core_packages(meshfu):
-    """Distribution names MeshFu's own install brings (its base dependencies and theirs): left out of plugins."""
+def core_packages(meshfu, extras=("bluetooth", "pictures", "timezone", "maps")):
+    """Distribution names MeshFu's image itself brings: its dependencies with the extras the image is built with, and
+    theirs (extras followed, markers honoured). Plugins leave these out, so the interpreter holds one copy of each."""
     out = subprocess.run([python_of(meshfu), "-c", """
-import importlib.metadata as md, re, json
-seen, todo = set(), ['meshfu']
+import importlib.metadata as md, json, re, sys
+from pip._vendor.packaging.requirements import Requirement
+seen, todo = set(), [("meshfu", tuple(sys.argv[1].split(",")))]
 while todo:
-    name = todo.pop()
+    name, extras = todo.pop()
     try:
         d = md.distribution(name)
     except md.PackageNotFoundError:
         continue
-    key = re.sub(r'[-_.]+', '-', d.metadata['Name']).lower()
-    if key in seen:
+    key = re.sub(r"[-_.]+", "-", d.metadata["Name"]).lower()
+    if (key, extras) in seen:
         continue
-    seen.add(key)
+    seen.add((key, extras))
     for r in d.requires or []:
-        if 'extra ==' in r:
+        req = Requirement(r)
+        if req.marker and not any(req.marker.evaluate({"extra": e}) for e in (extras or ("",))):
             continue
-        todo.append(re.split(r'[ ;<>=!~\\[(]', r, 1)[0])
-print(json.dumps(sorted(seen - {'meshfu'})))
-"""], capture_output=True, text=True, check=True).stdout
+        todo.append((req.name, tuple(sorted(req.extras))))
+print(json.dumps(sorted({k for k, _e in seen} - {"meshfu"})))
+""", ",".join(extras)], capture_output=True, text=True, check=True).stdout
     return set(json.loads(out))
 
 
@@ -109,7 +113,7 @@ def vendor(reqs, site, machine, core, work, pip):
                    + [r.split("@", 1)[0].strip() if " @ " in r else r for r in reqs], check=True, capture_output=True, text=True)    # a direct reference: its wheel is here
     # what MeshFu brings itself goes again
     for info in glob.glob(os.path.join(site, "*.dist-info")):
-        name = norm(os.path.basename(info).rsplit("-", 1)[0])
+        name = norm(os.path.basename(info)[:-len(".dist-info")].rsplit("-", 1)[0])       # name-version.dist-info
         if name not in core:
             continue
         rec = os.path.join(info, "RECORD")
