@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Build the plugins for release: signed plugin files (.mfp), for one machine type, and the Super pack.
+
+    python3 tools/release.py --key KEYFILE [--machine x86_64|arm64] [--out dist] [--meshfu ../meshfu] [ids...]
+
+For each plugin (all of them when no ids are given):
+  1. its page part is built (node tools/build-pages.mjs <id>), when it has one;
+  2. a copy is staged with only what ships: no tests, page sources, caches or old vendored folders;
+  3. its Python dependencies (requirements.txt) are put in its site/ folder for that machine type: binary wheels for
+     that platform, pure-Python wheels built here for what exists only as source; packages MeshFu itself brings are
+     left out, so the one interpreter that runs official plugins holds one copy of each;
+  4. the folder is signed with the project key (meshfu.plugin_host.package.sign_folder) and packed as
+     <id>-<version>-<machine>.mfp (machine "any" when it vendors nothing built for one machine).
+Then dist/<machine>/meshfu-super-pack-<date>-<machine>.tar holds every plugin that is not part of Lite, with a
+list (super-pack.json: id, version, sha256 of each file). The Lite plugins (manifest "lite": true) ship in MeshFu's
+own image.
+
+The key never leaves its file and is never printed. Nothing is uploaded: publishing a release is a separate step,
+done by hand when a release is decided.
+"""
+import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LEAVE_OUT = ("tests", "page-src", "__pycache__", "site", "wheels", "node_modules", "build", "dist")
+# wheel tags accepted for each machine type: glibc 2.17 up to 2.36 (MeshFu's image is Debian 13, glibc 2.41)
+PLATFORMS = {m: ["manylinux2014_%s" % a] + ["manylinux_2_%d_%s" % (v, a) for v in (24, 26, 27, 28, 31, 34, 35, 36)] + ["linux_%s" % a]
+             for m, a in (("x86_64", "x86_64"), ("arm64", "aarch64"))}
+PY = "3.13"
+
+
+def log(msg):
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def core_packages(meshfu):
+    """Distribution names MeshFu's own install brings (its base dependencies and theirs): left out of plugins."""
+    out = subprocess.run([os.path.join(meshfu, ".venv", "bin", "python"), "-c", """
+import importlib.metadata as md, re, json
+seen, todo = set(), ['meshfu']
+while todo:
+    name = todo.pop()
+    try:
+        d = md.distribution(name)
+    except md.PackageNotFoundError:
+        continue
+    key = re.sub(r'[-_.]+', '-', d.metadata['Name']).lower()
+    if key in seen:
+        continue
+    seen.add(key)
+    for r in d.requires or []:
+        if 'extra ==' in r:
+            continue
+        todo.append(re.split(r'[ ;<>=!~\\[(]', r, 1)[0])
+print(json.dumps(sorted(seen - {'meshfu'})))
+"""], capture_output=True, text=True, check=True).stdout
+    return set(json.loads(out))
+
+
+def norm(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def requirements(folder):
+    path = os.path.join(folder, "requirements.txt")
+    if not os.path.isfile(path):
+        return []
+    return [line.strip() for line in open(path) if line.strip() and not line.strip().startswith("#")]
+
+
+def vendor(reqs, site, machine, core, work, pip):
+    """Install reqs into site/ for the machine type; returns whether anything machine-specific was installed."""
+    wheels = os.path.join(work, "wheels")
+    os.makedirs(wheels, exist_ok=True)
+    plat = [x for p in PLATFORMS[machine] for x in ("--platform", p)]
+    done = set()
+
+    def fetch(req, depth=0):
+        """A binary wheel for the platform; else (only a source form exists) a pure-Python wheel built here, and the
+        same for each of its own requirements."""
+        key = norm(re.split(r"[ @;<>=!~\[(]", req, maxsplit=1)[0])
+        if key in done or depth > 8:
+            return
+        done.add(key)
+        got = subprocess.run(pip + ["download", "-q", "-d", wheels, "--only-binary=:all:"] + plat + ["--python-version", PY,
+                                    "--implementation", "cp", req], capture_output=True, text=True)
+        if got.returncode == 0:
+            return
+        subprocess.run(pip + ["wheel", "-q", "--no-deps", "-w", wheels, req], check=True, capture_output=True, text=True)
+        built = [w for w in os.listdir(wheels) if norm(w.split("-")[0]) == key]
+        if not built:
+            raise SystemExit("Could not build %s" % req)
+        deps = subprocess.run([sys.executable, "-c", "import zipfile,sys;z=zipfile.ZipFile(sys.argv[1]);m=[n for n in z.namelist() if n.endswith('METADATA')][0];"
+                               "print('\\n'.join(l[15:] for l in z.read(m).decode().splitlines() if l.startswith('Requires-Dist: ') and 'extra ==' not in l))",
+                               os.path.join(wheels, built[0])], capture_output=True, text=True, check=True).stdout.split("\n")
+        for d in [d.strip() for d in deps if d.strip()]:
+            fetch(d, depth + 1)
+
+    for req in reqs:
+        fetch(req)
+    os.makedirs(site, exist_ok=True)
+    subprocess.run(pip + ["install", "-q", "--no-compile", "--no-index", "--find-links", wheels, "--target", site, "--only-binary=:all:"] + plat + [
+                          "--python-version", PY, "--implementation", "cp"]
+                   + [r.split("@", 1)[0].strip() if " @ " in r else r for r in reqs], check=True, capture_output=True, text=True)    # a direct reference: its wheel is here
+    # what MeshFu brings itself goes again
+    for info in glob.glob(os.path.join(site, "*.dist-info")):
+        name = norm(os.path.basename(info).rsplit("-", 1)[0])
+        if name not in core:
+            continue
+        rec = os.path.join(info, "RECORD")
+        tops = set()
+        for line in open(rec) if os.path.isfile(rec) else []:
+            first = line.split(",")[0].split("/")[0]
+            if first and not first.endswith(".dist-info") and first != "..":
+                tops.add(first)
+        for t in tops | {os.path.basename(info)}:
+            p = os.path.join(site, t)
+            if os.path.isdir(p):
+                shutil.rmtree(p)
+            elif os.path.isfile(p):
+                os.remove(p)
+    shutil.rmtree(os.path.join(site, "bin"), ignore_errors=True)
+    return any(f.endswith(".so") for _r, _d, fs in os.walk(site) for f in fs)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--key", required=True, help="the project's signing key (PEM); never printed")
+    ap.add_argument("--machine", default="x86_64", choices=sorted(PLATFORMS))
+    ap.add_argument("--out", default=os.path.join(ROOT, "dist"))
+    ap.add_argument("--meshfu", default=os.path.join(os.path.dirname(ROOT), "meshfu"))
+    ap.add_argument("ids", nargs="*")
+    a = ap.parse_args()
+    sys.path.insert(0, a.meshfu)
+    from meshfu.plugin_host import package as P, manifest as M
+    key = open(a.key, "rb").read()
+    core = core_packages(a.meshfu)
+    pip = [os.path.join(a.meshfu, ".venv", "bin", "python"), "-m", "pip", "--disable-pip-version-check"]
+    out = os.path.join(a.out, a.machine)
+    os.makedirs(out, exist_ok=True)
+    plugins = sorted(os.path.dirname(p) for p in glob.glob(os.path.join(ROOT, "*", "meshfu-plugin.json")))
+    if a.ids:
+        plugins = [p for p in plugins if os.path.basename(p) in a.ids]
+    made = []
+    for folder in plugins:
+        m = M.check(json.load(open(os.path.join(folder, "meshfu-plugin.json"))))
+        if os.path.isdir(os.path.join(folder, "page-src")):
+            subprocess.run(["node", os.path.join(ROOT, "tools", "build-pages.mjs"), m["id"]], cwd=ROOT, check=True, capture_output=True)
+        with tempfile.TemporaryDirectory(prefix="mfp-") as work:
+            stage = os.path.join(work, m["id"], m["version"])
+            shutil.copytree(folder, stage, ignore=lambda d, names: [n for n in names if n in LEAVE_OUT or n.endswith(".pyc")])
+            reqs = requirements(folder)
+            native = vendor(reqs, os.path.join(stage, "site"), a.machine, core, work, pip) if reqs else False
+            machine = a.machine if native else "any"
+            if native and m.get("machine", "any") == "any":
+                man = dict(json.load(open(os.path.join(stage, "meshfu-plugin.json"))), machine=a.machine)
+                with open(os.path.join(stage, "meshfu-plugin.json"), "w") as fh:
+                    json.dump(man, fh, indent=2, ensure_ascii=False)
+            P.sign_folder(stage, key)
+            name = "%s-%s-%s.mfp" % (m["id"], m["version"], machine)
+            P.pack(stage, os.path.join(out, name))
+            made.append({"id": m["id"], "version": m["version"], "machine": machine, "lite": bool(m.get("lite")), "file": name, "sha256": sha256(os.path.join(out, name)),
+                         "bytes": os.path.getsize(os.path.join(out, name))})
+            log("%-24s %-8s %7.1f MB%s" % (m["id"], machine, made[-1]["bytes"] / 1e6, " (Lite)" if m.get("lite") else ""))
+    if not a.ids:
+        pack = "meshfu-super-pack-%s-%s.tar" % (time.strftime("%Y%m%d"), a.machine)
+        listing = {"made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "machine": a.machine, "plugins": [x for x in made if not x["lite"]]}
+        with open(os.path.join(out, "super-pack.json"), "w") as fh:
+            json.dump(listing, fh, indent=1)
+        with tarfile.open(os.path.join(out, pack), "w") as t:
+            t.add(os.path.join(out, "super-pack.json"), "super-pack.json")
+            for x in listing["plugins"]:
+                t.add(os.path.join(out, x["file"]), x["file"])
+        log("Super pack: %s (%d plugins, %.1f MB)" % (pack, len(listing["plugins"]), os.path.getsize(os.path.join(out, pack)) / 1e6))
+    with open(os.path.join(out, "plugins.json"), "w") as fh:
+        json.dump(made, fh, indent=1)
+
+
+if __name__ == "__main__":
+    main()
