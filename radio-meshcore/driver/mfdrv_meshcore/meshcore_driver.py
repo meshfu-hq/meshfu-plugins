@@ -336,7 +336,7 @@ class MeshCoreDriver(Driver):
 
     # ---- the radio's own settings
     # ---- the radio's own settings: everything the companion firmware lets a client read and write, by section
-    TELEMETRY = [[0, "Nobody"], [1, "Only contacts given permission"], [2, "Everyone who asks"]]
+    TELEMETRY = [[0, "Nobody"], [1, "Contacts with permission"], [2, "Anyone"]]
 
     async def _reads(self, mc):
         """What the firmware tells beyond its self info: device details, timing, its own variables. Older firmware
@@ -357,7 +357,7 @@ class MeshCoreDriver(Driver):
         si = mc.self_info or {}
         r = self.run(self._reads(mc))
         dev, tun, var = r.get("device") or {}, r.get("tuning"), r.get("vars") or {}
-        older = "This radio's firmware does not offer this setting."
+        older = "Not available in this radio's firmware."
         def choice(key, section, label, value, choices, **k):
             ch = [list(c) for c in choices]
             if value is not None and value not in [c[0] for c in ch]:
@@ -365,9 +365,9 @@ class MeshCoreDriver(Driver):
             return dict({"key": key, "section": section, "label": label, "kind": "choice", "value": value, "choices": ch}, **k)
         out = [
             {"key": "name", "section": "Identity", "label": "Name", "kind": "text", "value": si.get("name") or "", "max": 31,
-             "hint": "Shown to everyone who hears this radio's adverts."},
+             "hint": "Shown to everyone who receives this radio's adverts."},
             {"key": "ble_pin", "section": "Identity", "label": "Bluetooth PIN", "kind": "text", "secret": True, "kept": True, "value": "", "max": 6,
-             "hint": "Six digits a phone must enter to pair with the radio over Bluetooth. Leave empty to keep it.",
+             "hint": "The 6-digit code a phone enters to pair over Bluetooth. Leave blank to keep the current one.",
              **({} if "ble_pin" in dev else {"off": older})},
             {"key": "radio_freq", "section": "Radio", "label": "Frequency (MHz)", "kind": "number", "value": si.get("radio_freq"), "min": 137, "max": 1020, "step": 0.001,
              "hint": "Frequency, bandwidth, spreading factor and coding rate must match the other radios on the mesh and must be legal where the radio operates."},
@@ -376,34 +376,34 @@ class MeshCoreDriver(Driver):
             {"key": "radio_cr", "section": "Radio", "label": "Coding rate", "kind": "number", "value": si.get("radio_cr"), "min": 5, "max": 8},
             {"key": "tx_power", "section": "Radio", "label": "Transmit power (dBm)", "kind": "number", "value": si.get("tx_power"), "min": 1, "max": si.get("max_tx_power") or 30,
              "hint": "Highest this radio allows: %s dBm." % (si.get("max_tx_power") or "?")},
-            {"key": "repeat", "section": "Radio", "label": "Repeat other radios' packets (client repeat)", "kind": "bool", "value": bool(dev.get("repeat")),
-             **({"hint": "Off by default. Firmware allows it only on some frequencies; the radio refuses it on others."} if "repeat" in dev else {"off": older})},
+            {"key": "repeat", "section": "Radio", "label": "Repeat packets from other radios (client repeat)", "kind": "bool", "value": bool(dev.get("repeat")),
+             **({"hint": "Off by default. The firmware allows this only on some frequencies."} if "repeat" in dev else {"off": older})},
             {"key": "rx_delay", "section": "Timing", "label": "Receive delay base", "kind": "number", "value": (tun or {}).get("rx_delay", 0) / 1000.0, "min": 0, "max": 20, "step": 0.1,
-             **({"hint": "How long a repeater waits before passing on a weak packet. 0 for a companion radio."} if tun else {"off": older})},
+             **({"hint": "How long a repeater waits before forwarding a weak packet. Use 0 for a companion radio."} if tun else {"off": older})},
             {"key": "airtime_factor", "section": "Timing", "label": "Airtime factor", "kind": "number", "value": (tun or {}).get("airtime_factor", 1000) / 1000.0, "min": 0, "max": 9, "step": 0.1,
-             **({"hint": "Quiet time after sending, as a multiple of the time on air. 1 is usual."} if tun else {"off": older})},
-            choice("adv_loc_policy", "Position", "Location in this radio's adverts", si.get("adv_loc_policy"),
-                   [[0, "None: adverts carry no location"], [1, "The location below"]],
-                   hint="Off unless you choose it. Anyone who hears the advert sees the location."),
+             **({"hint": "Quiet time after sending, as a multiple of airtime. Usually 1."} if tun else {"off": older})},
+            choice("adv_loc_policy", "Position", "Include location in adverts", si.get("adv_loc_policy"),
+                   [[0, "No"], [1, "Yes, the location below"]],
+                   hint="Off by default. When on, anyone who receives an advert sees this location."),
             {"key": "adv_lat", "section": "Position", "label": "Latitude", "kind": "number", "value": si.get("adv_lat"), "min": -90, "max": 90, "step": 0.000001},
             {"key": "adv_lon", "section": "Position", "label": "Longitude", "kind": "number", "value": si.get("adv_lon"), "min": -180, "max": 180, "step": 0.000001,
-             "hint": "0, 0 means no location. Used only when the setting above includes it."},
-            choice("telemetry_mode_base", "Telemetry", "Who may ask for battery and basic readings", si.get("telemetry_mode_base"), self.TELEMETRY),
-            choice("telemetry_mode_loc", "Telemetry", "Who may ask for its location", si.get("telemetry_mode_loc"), self.TELEMETRY),
-            choice("telemetry_mode_env", "Telemetry", "Who may ask for its sensor readings", si.get("telemetry_mode_env"), self.TELEMETRY,
-                   hint="Contacts are given permission one by one in their details."),
-            {"key": "manual_add_contacts", "section": "Contacts", "label": "Add new contacts only by hand", "kind": "bool", "value": bool(si.get("manual_add_contacts")),
-             "hint": "Off: every radio whose advert is heard becomes a contact. Room for %s contacts on this radio." % (dev.get("max_contacts") or "?")},
-            choice("multi_acks", "Messages", "Acknowledgments for direct messages", si.get("multi_acks"), [[0, "One"], [1, "Two (a second, for weak links)"]]),
-            choice("path_hash_mode", "Paths", "Size of each hop in a path", dev.get("path_hash_mode"), [[0, "1 byte (most meshes)"], [1, "2 bytes"], [2, "3 bytes"]],
-                   **({"hint": "Must match the mesh. Larger sizes tell repeaters apart in busy meshes but shorten the longest path."} if "path_hash_mode" in dev else {"off": older})),
+             "hint": "0, 0 means no location. Used only when location is included in adverts."},
+            choice("telemetry_mode_base", "Telemetry", "Share battery and basic readings with", si.get("telemetry_mode_base"), self.TELEMETRY),
+            choice("telemetry_mode_loc", "Telemetry", "Share location with", si.get("telemetry_mode_loc"), self.TELEMETRY),
+            choice("telemetry_mode_env", "Telemetry", "Share sensor readings with", si.get("telemetry_mode_env"), self.TELEMETRY,
+                   hint="Give a contact permission in its details."),
+            {"key": "manual_add_contacts", "section": "Contacts", "label": "Add contacts manually only", "kind": "bool", "value": bool(si.get("manual_add_contacts")),
+             "hint": "When off, every radio heard advertising is added as a contact. This radio holds up to %s contacts." % (dev.get("max_contacts") or "?")},
+            choice("multi_acks", "Messages", "Acknowledgments for direct messages", si.get("multi_acks"), [[0, "One"], [1, "Two (helps on weak links)"]]),
+            choice("path_hash_mode", "Paths", "Path hash size", dev.get("path_hash_mode"), [[0, "1 byte (most meshes)"], [1, "2 bytes"], [2, "3 bytes"]],
+                   **({"hint": "Must match the rest of the mesh. Larger sizes tell repeaters apart better in busy meshes, but allow fewer hops."} if "path_hash_mode" in dev else {"off": older})),
         ]
         for k, v in sorted(var.items()):
-            out.append({"key": "var." + k, "section": "Device", "label": "Device setting: " + k, "kind": "text", "value": str(v), "max": 40,
-                        "hint": "A setting of this radio's own firmware (for example gps for a GPS receiver)."})
+            out.append({"key": "var." + k, "section": "Device", "label": "Firmware setting: " + k, "kind": "text", "value": str(v), "max": 40,
+                        "hint": "A setting specific to this radio's firmware (for example gps)."})
         if dev:
             out.append({"key": "firmware", "section": "Device", "label": "Firmware", "kind": "text", "value": "%s %s (%s)" % (dev.get("model") or "", dev.get("ver") or "", dev.get("fw_build") or ""),
-                        "off": "Read from the radio. Update firmware with the flasher."})
+                        "off": "Read from the radio. Use the flasher to update firmware."})
         return out
 
     async def _set_settings(self, mc, want, now):

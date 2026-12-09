@@ -21,7 +21,7 @@
   {#if !admin}<p class="soft">Only administrators set up data feeds.</p>
   {:else if !v}<p class="soft">Loading…</p>
   {:else}
-    {#if v.missing?.length}<div class="card warn small"><strong>Still to be allowed under Settings, Plugins, Data feed:</strong> {v.missing.join('; ')}. Until then that part does nothing.</div>{/if}
+    {#if v.missing?.length}<div class="card warn small"><strong>Permissions needed</strong> (Plugins › Data feed): {v.missing.join('; ')}. Those parts won't work until you allow them.</div>{/if}
     <div class="card">
       <h3>MQTT (Node-RED, Home Assistant, Grafana, scripts)</h3>
       <p class="small">MeshFu publishes what it hears to your broker as JSON. Nothing is published until this is switched on, and nothing while MeshFu is dark.</p>

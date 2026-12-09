@@ -1,0 +1,25 @@
+{
+  "manifest": 2,
+  "id": "mapfiles",
+  "name": "Map files",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/mapfiles",
+  "about": "Reads GeoTIFF images, GeoPackages, shapefiles and other map files as map layers (uses GDAL)",
+  "icon": "🗂️",
+  "kind": [
+    "server"
+  ],
+  "routes": [],
+  "requires": [
+    "files:read@layers"
+  ],
+  "optional": [],
+  "depends": [],
+  "on": false,
+  "lite": false
+}

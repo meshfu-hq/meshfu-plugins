@@ -456,7 +456,7 @@ class ReticulumDriver(Driver):
             out.update(kind="text", secret=True, value="", max=200)
         elif kind == "list":
             out.update(kind="text", value=", ".join(map(str, value or [])), max=500, list=True)
-            out["hint"] = ((out["hint"] or "") + " Separate them with commas.").strip()
+            out["hint"] = ((out["hint"] or "") + " Separate with commas.").strip()
         else:
             out.update(kind="text", value="" if value is None else str(value), max=200)
         return out
@@ -467,39 +467,39 @@ class ReticulumDriver(Driver):
         pr = self._api("GET", "/api/propagation")
         stamps = self._api("GET", "/api/stamps")
         types = self._api("GET", "/api/interfaces/types").get("types") or {}
-        restart = " Takes effect when the node restarts (MeshFu restarts it on saving)."
+        restart = " Saving restarts the node."
         out = [
             {"key": "name", "section": "Identity", "label": "Display name", "kind": "text", "value": st.get("name") or "", "max": 40,
-             "hint": "Announced with this node's address."},
+             "hint": "Sent with this node's announces."},
             {"key": "announce_every_min", "section": "Network", "label": "Announce every (minutes)", "kind": "number", "value": st.get("announce_every_min"), "min": 0, "max": 1440,
-             "hint": "0: only when announced by hand. Announces let others find this node; each one uses airtime on LoRa links."},
-            {"key": "transport", "section": "Network", "label": "Route for other nodes (transport)", "kind": "bool", "value": bool(st.get("transport")), "hint": "Off for most nodes." + restart},
+             "hint": "0 means only when you announce by hand. Announces help others find this node but use airtime on LoRa."},
+            {"key": "transport", "section": "Network", "label": "Route traffic for other nodes (transport)", "kind": "bool", "value": bool(st.get("transport")), "hint": "Leave off for most nodes." + restart},
             {"key": "public", "section": "Network", "label": "Join the public Reticulum network", "kind": "bool", "value": bool(st.get("public")),
-             "hint": "Links to community hubs on the internet. Anyone on the public network can then reach this node." + restart},
+             "hint": "Connects to community hubs on the internet, so anyone on the public network can reach this node." + restart},
             {"key": "propagation_node", "section": "Propagation", "label": "Propagation node (address)", "kind": "text", "value": st.get("propagation_node") or "", "max": 32,
-             "hint": "Keeps messages for this node while it is away. Empty: none chosen." + (" In use now: %s." % pr["node"] if pr.get("node") else "")},
-            {"key": "propagation_auto", "section": "Propagation", "label": "Pick the nearest one heard when none is chosen", "kind": "bool", "value": bool(pr.get("auto"))},
-            {"key": "propagation_fallback", "section": "Propagation", "label": "Hand a message to it when the person cannot be reached", "kind": "bool", "value": bool(pr.get("fallback"))},
-            {"key": "sync_every_min", "section": "Propagation", "label": "Collect waiting messages every (minutes)", "kind": "number", "value": pr.get("sync_every_min"), "min": 0, "max": 1440,
-             "hint": "0: only by hand."},
-            {"key": "stamp_cost", "section": "Messages", "label": "Work asked of unknown senders (stamp cost)", "kind": "choice", "value": int(stamps.get("cost") or 0),
+             "hint": "Holds messages for this node while it is offline. Leave blank for none." + (" In use now: %s." % pr["node"] if pr.get("node") else "")},
+            {"key": "propagation_auto", "section": "Propagation", "label": "Use the nearest one if none is set", "kind": "bool", "value": bool(pr.get("auto"))},
+            {"key": "propagation_fallback", "section": "Propagation", "label": "Send messages through it when the recipient is unreachable", "kind": "bool", "value": bool(pr.get("fallback"))},
+            {"key": "sync_every_min", "section": "Propagation", "label": "Check for waiting messages every (minutes)", "kind": "number", "value": pr.get("sync_every_min"), "min": 0, "max": 1440,
+             "hint": "0 means only when you check by hand."},
+            {"key": "stamp_cost", "section": "Messages", "label": "Proof of work for unknown senders (stamp cost)", "kind": "choice", "value": int(stamps.get("cost") or 0),
              "choices": [[c, "Off" if c == 0 else str(c)] for c in stamps.get("choices") or (0, 8, 12, 16, 20)], "hint": stamps.get("explain") or ""},
             {"key": "share_location", "section": "Location", "label": "Share this node's location", "kind": "bool", "value": bool(loc.get("share")),
-             "hint": "Off unless you choose it: then nothing about where this node is leaves it."},
-            {"key": "location_precision", "section": "Location", "label": "How exactly, for people with no setting of their own", "kind": "choice", "value": loc.get("precision"),
+             "hint": "Off by default. While off, this node never shares its location."},
+            {"key": "location_precision", "section": "Location", "label": "Default precision", "kind": "choice", "value": loc.get("precision"),
              "choices": [[p["bits"], self.PRECISION_WORDS.get(p["bits"], "%s m" % p["meters"])] for p in loc.get("precisions") or []]},
-            {"key": "telemetry_answer", "section": "Location", "label": "Answer requests for it from", "kind": "choice", "value": loc.get("answer"), "strings": True,
+            {"key": "telemetry_answer", "section": "Location", "label": "Answer location requests from", "kind": "choice", "value": loc.get("answer"), "strings": True,
              "choices": [[a, {"nobody": "Nobody", "favorites": "Favorites only", "anyone": "Anyone"}.get(a, a)] for a in loc.get("answer_choices") or ()]},
-            {"key": "telemetry_with_messages", "section": "Location", "label": "Send it with every message", "kind": "bool", "value": bool(loc.get("with_messages"))},
+            {"key": "telemetry_with_messages", "section": "Location", "label": "Attach location to every message", "kind": "bool", "value": bool(loc.get("with_messages"))},
             {"key": "loglevel", "section": "Advanced", "label": "Log detail (0 to 7)", "kind": "number", "value": st.get("loglevel"), "min": 0, "max": 7, "hint": restart.strip()},
-            {"key": "allow_pipe_interface", "section": "Advanced", "label": "Allow Pipe interfaces (they start a program)", "kind": "bool", "value": bool(st.get("allow_pipe_interface")),
-             "hint": "Off unless you need one." + restart},
+            {"key": "allow_pipe_interface", "section": "Advanced", "label": "Allow Pipe interfaces (they run a program)", "kind": "bool", "value": bool(st.get("allow_pipe_interface")),
+             "hint": "Leave off unless you need one." + restart},
         ]
         for i in st.get("interfaces") or []:
             t = types.get(i.get("type")) or {}
             sec = "Interface: %s" % i.get("name")
             out.append({"key": "if.%s.type" % i["name"], "section": sec, "label": "Kind", "kind": "text", "value": t.get("title") or i.get("type"),
-                        "off": "Interfaces are added and removed in Loom; their settings are changed here."})
+                        "off": "Add or remove interfaces in Loom; change their settings here."})
             for f in t.get("fields") or []:
                 if f.get("loom_only") and f["key"] != "region":
                     continue

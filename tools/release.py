@@ -177,7 +177,10 @@ def main():
             name = "%s-%s-%s.mfp" % (m["id"], m["version"], machine)
             P.pack(stage, os.path.join(out, name))
             made.append({"id": m["id"], "version": m["version"], "machine": machine, "lite": bool(m.get("lite")), "file": name, "sha256": sha256(os.path.join(out, name)),
-                         "bytes": os.path.getsize(os.path.join(out, name))})
+                         "bytes": os.path.getsize(os.path.join(out, name)),
+                         # what MeshFu shows before installing it: what it is and what it may do
+                         "name": m["name"], "about": m.get("about", ""), "kind": m["kind"], "requires": m["requires"],
+                         "optional": [o["scope"] for o in m.get("optional", [])], "depends": m.get("depends", [])})
             log("%-24s %-8s %7.1f MB%s" % (m["id"], machine, made[-1]["bytes"] / 1e6, " (Lite)" if m.get("lite") else ""))
     if not a.ids:
         pack = "meshfu-super-pack-%s-%s.tar" % (time.strftime("%Y%m%d"), a.machine)
@@ -189,8 +192,9 @@ def main():
             for x in listing["plugins"]:
                 t.add(os.path.join(out, x["file"]), x["file"])
         log("Super pack: %s (%d plugins, %.1f MB)" % (pack, len(listing["plugins"]), os.path.getsize(os.path.join(out, pack)) / 1e6))
-    with open(os.path.join(out, "plugins.json"), "w") as fh:
-        json.dump(made, fh, indent=1)
+    for listing in ("plugins.json", "plugins-%s.json" % a.machine):          # the second name is the one in a release
+        with open(os.path.join(out, listing), "w") as fh:
+            json.dump(made, fh, indent=1)
 
 
 if __name__ == "__main__":

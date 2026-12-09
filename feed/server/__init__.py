@@ -80,17 +80,17 @@ class Feed:
         if m["on"]:
             for kind, on in m["kinds"].items():
                 if on and not granted(self.ctx, EVENT_SCOPE[kind]):
-                    out.append("reading %ss (%s)" % (kind, EVENT_SCOPE[kind]))
+                    out.append("read %ss (%s)" % (kind, EVENT_SCOPE[kind]))
             if not (granted(self.ctx, "network:connect@local") or granted(self.ctx, "network:connect@any")):
-                out.append("reaching the broker (network:connect)")
+                out.append("connect to the broker (network:connect)")
             if m["send"] and not granted(self.ctx, "messages:send"):
-                out.append("sending messages (messages:send)")
+                out.append("send messages (messages:send)")
         if h["on"]:
             if not granted(self.ctx, "metrics:read"):
-                out.append("reading readings (metrics:read)")
+                out.append("read sensor readings (metrics:read)")
             host = (urllib.parse.urlsplit(h["url"]).hostname or "").lower()
             if host and not granted(self.ctx, "internet:fetch@" + host):
-                out.append("reaching %s (internet:fetch)" % host)
+                out.append("connect to %s (internet:fetch)" % host)
         return out
 
     def view(self):

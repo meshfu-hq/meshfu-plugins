@@ -1,0 +1,2 @@
+rio-tiler>=7
+fiona>=1.10
