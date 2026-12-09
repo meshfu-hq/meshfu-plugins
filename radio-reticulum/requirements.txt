@@ -1,0 +1,1 @@
+meshfu-loom @ https://github.com/arugulax/meshfu-loom/releases/download/v0.98.0/meshfu_loom-0.98.0-py3-none-any.whl

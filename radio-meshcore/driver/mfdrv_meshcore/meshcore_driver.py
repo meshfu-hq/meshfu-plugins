@@ -1,0 +1,544 @@
+"""MeshCore: a companion radio on a serial port (serial:/dev/ttyACM0), on the network (tcp:HOST:PORT, for example a
+companion offered by a repeater program on a Linux machine) or over Bluetooth (ble:ADDRESS, or ble:ADDRESS/PIN).
+Uses the meshcore library, which is asyncio based: the driver runs its loop on a thread of this process.
+
+A companion hands over messages, adverts and acknowledgements, not every packet on the air; each of those is
+logged as a packet. Where the firmware also sends its receive log, those raw packets are logged too (kind "rf")."""
+import asyncio, base64, hashlib, os, threading, time
+
+from meshfu.drivers.base import Driver, RadioError, fingerprint
+
+MAX_CHANNELS = 40                                               # newer firmware has up to 40 slots; reading stops at the first refusal
+PUBLIC_KEY = bytes.fromhex("8b3387e9c5cdea6ac9e5edbaa115cd72")  # the well-known key of the "Public" channel
+TYPES = {1: "companion", 2: "repeater", 3: "room server", 4: "sensor"}
+
+
+def parse_conn(conn):
+    """-> ("serial", device), ("tcp", host, port) or ("ble", address, pin or None)."""
+    conn = (conn or "").strip()
+    if conn.startswith("tcp:"):
+        host, _, port = conn[4:].rpartition(":")
+        if not host or not port.isdigit():
+            raise RadioError("Enter a network companion as tcp:HOST:PORT.")
+        return ("tcp", host, int(port))
+    if conn.startswith("serial:") and conn[7:]:
+        return ("serial", conn[7:])
+    if conn.startswith("ble:") and conn[4:].strip():
+        addr, _, pin = conn[4:].strip().partition("/")
+        if pin and not pin.isdigit():
+            raise RadioError("The Bluetooth pairing PIN must contain only digits: ble:ADDRESS/123456.")
+        return ("ble", addr, pin or None)
+    raise RadioError("Enter a MeshCore radio as serial:/dev/ttyACM0, tcp:HOST:PORT or ble:ADDRESS.")
+
+
+def hashtag_key(name):
+    """Channels named "#something" are open to anyone who knows the name: the key is made from the name."""
+    return hashlib.sha256(name.encode("utf-8")).digest()[:16]
+
+
+def is_private(name, key):
+    return bool(key) and any(key) and key != PUBLIC_KEY and not (name.startswith("#") and key == hashtag_key(name))
+
+
+def _hops(n):
+    return None if n in (None, 255) or n < 0 else n
+
+
+def contact_facts(key, c):
+    """A contact as the radio keeps it -> facts."""
+    last = c.get("last_advert") or None
+    facts = [{"fact": "node", "node_id": key, "long_name": c.get("adv_name"), "role": TYPES.get(c.get("type"), str(c.get("type") or "")) or None,
+              "public_key": key, "hops": _hops(c.get("out_path_len")), "last_heard": last, "heard": bool(last)}]
+    lat, lon = c.get("adv_lat"), c.get("adv_lon")
+    if lat and lon and last:
+        facts.append({"fact": "position", "node_id": key, "lat": lat, "lon": lon, "precision": 32, "source": "advert", "t": last, "once": True})
+    return facts
+
+
+def full_key(contacts, prefix):
+    """A direct message names its sender by the first 6 bytes of the key; find the contact it belongs to."""
+    return next((k for k in contacts or {} if prefix and k.startswith(prefix)), prefix)
+
+
+def direct_packet(p, contacts, me):
+    key = full_key(contacts, p.get("pubkey_prefix") or "")
+    return {"t": time.time(), "dir": "rx", "src": key, "dst": me, "kind": "text", "snr": p.get("SNR"), "hops": _hops(p.get("path_len")),
+            "info": {"sent_at": p.get("sender_timestamp"), "txt_type": p.get("txt_type")},
+            "facts": [{"fact": "node", "node_id": key}, {"fact": "message", "direction": "rx", "peer": key, "from_id": key, "text": p.get("text", "")}]}
+
+
+def channel_packet(p, contacts):
+    text, name = p.get("text", ""), None
+    # a channel message carries no sender id: the sender's name is the start of the text, "Name: words"
+    if ": " in text:
+        name, text = text.split(": ", 1)
+    key = next((k for k, c in (contacts or {}).items() if name and c.get("adv_name") == name), None)
+    ch = int(p.get("channel_idx", 0))
+    return {"t": time.time(), "dir": "rx", "src": key, "dst": "^all", "channel": ch, "kind": "text", "snr": p.get("SNR"), "hops": _hops(p.get("path_len")),
+            "info": {"sent_at": p.get("sender_timestamp")},
+            "facts": [{"fact": "message", "direction": "rx", "channel": ch, "from_id": key, "from_name": name, "text": text}]}
+
+
+def rf_packet(p):
+    """One line of the firmware's receive log."""
+    raw = bytes.fromhex(p.get("payload") or p.get("raw_hex") or "")
+    info = {k: v for k, v in p.items() if k not in ("payload", "raw_hex", "snr", "rssi", "recv_time") and isinstance(v, (str, int, float, bool)) and len(str(v)) < 200}
+    return {"t": p.get("recv_time") or time.time(), "dir": "rx", "kind": "rf", "snr": p.get("snr"), "rssi": p.get("rssi"), "hops": _hops(p.get("path_len")),
+            "raw_b64": base64.b64encode(raw).decode() if raw else None, "size": len(raw) or None, "info": info, "facts": []}
+
+
+class MeshCoreDriver(Driver):
+    protocol, title, mark = "meshcore", "MeshCore", "MC"
+    capabilities = ("channels", "direct", "position", "acks", "contacts", "advert", "repeaters", "rooms")
+    extras = ("remote_login", "remote_logout", "remote_status", "remote_command", "remote_neighbours", "sync_time", "flood_scope")
+    max_text = 140
+    node_tools = (("path", "Discover route"), ("telemetry", "Request telemetry"), ("reset_path", "Reset stored route"))
+    actions = (("advert", "Send advert"), ("advert_flood", "Send advert (flood)"))
+    backup_parts = (("identity", "Name and identity key"), ("channels", "Channels and keys"), ("contacts", "Contacts"), ("radio", "Radio settings"))
+    def start(self):
+        self.kind = parse_conn(self.conn)
+        self.mc, self._channels, self._stopping = None, None, False
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True, name="meshcore-loop").start()
+        self.set_state("connecting")
+        asyncio.run_coroutine_threadsafe(self._open(), self.loop)
+
+    def stop(self):
+        self._stopping = True
+        mc, self.mc = self.mc, None
+        if mc is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(mc.disconnect(), self.loop).result(5)
+            except Exception:
+                pass
+        self.set_state("disconnected")
+
+    def _end(self, why):
+        if not self._stopping:
+            self.set_state("error", why)
+            time.sleep(0.2)
+            os._exit(3)
+
+    def run(self, coro, timeout=60):
+        try:
+            return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout=timeout)
+        except (asyncio.TimeoutError, TimeoutError):
+            raise RadioError("The radio did not respond in time.")
+
+    def ok(self, ev, what):
+        from meshcore import EventType
+        if ev is None or getattr(ev, "type", None) == EventType.ERROR:
+            raise RadioError("The radio returned an error while %s (%s)." % (what, getattr(ev, "payload", None) or "no response"))
+        return ev.payload
+
+    async def _open(self):
+        try:
+            from meshcore import EventType, MeshCore
+            if self.kind[0] == "tcp":
+                mc = await MeshCore.create_tcp(self.kind[1], self.kind[2], default_timeout=8)
+            elif self.kind[0] == "ble":
+                mc = await MeshCore.create_ble(self.kind[1], pin=self.kind[2], default_timeout=12)
+            else:
+                mc = await MeshCore.create_serial(self.kind[1], default_timeout=8)
+            if mc is None or not mc.self_info:
+                raise RadioError("No response from the radio. Is another program using it?")
+            si = mc.self_info
+            self.me = {"id": si.get("public_key"), "name": si.get("name"), "lat": si.get("adv_lat") or None, "lon": si.get("adv_lon") or None,
+                       "radio": "%s MHz, bandwidth %s kHz, SF%s, CR%s, %s dBm" % (si.get("radio_freq"), si.get("radio_bw"), si.get("radio_sf"), si.get("radio_cr"), si.get("tx_power"))}
+            sub = lambda name, fn: mc.subscribe(getattr(EventType, name), fn) if hasattr(EventType, name) else None
+            sub("CONTACT_MSG_RECV", lambda ev: self._packet(direct_packet(ev.payload or {}, mc.contacts, self.me["id"])))
+            sub("CHANNEL_MSG_RECV", lambda ev: self._packet(channel_packet(ev.payload or {}, mc.contacts)))
+            sub("RX_LOG_DATA", lambda ev: self._packet(rf_packet(ev.payload or {})))
+            sub("ACK", self._on_ack)
+            sub("ADVERTISEMENT", self._on_advert)
+            sub("NEW_CONTACT", self._on_advert)
+            sub("DISCONNECTED", lambda ev: self._end("connection lost"))
+            sub("PATH_RESPONSE", self._on_path)
+            for name in ("LOGIN_SUCCESS", "LOGIN_FAILED", "STATUS_RESPONSE", "CLI_REPLY", "NEIGHBOURS_RESPONSE"):
+                sub(name, lambda ev, name=name: self._on_remote(name, ev))
+            sub("TELEMETRY_RESPONSE", self._on_telemetry)
+            await mc.start_auto_message_fetching()
+            self.mc = mc
+            await self._contacts()
+            self.set_state("connected")
+            while True:
+                await asyncio.sleep(120)
+                await self._contacts()
+        except Exception as e:
+            self._end(str(e)[:200] or e.__class__.__name__)
+
+    def _packet(self, pkt):
+        try:
+            self.emit("packet", pkt)
+        except Exception as e:
+            self.emit("log", {"level": "warning", "text": "packet not read: %s" % e})
+
+    async def _contacts(self):
+        self.ok(await self.mc.commands.get_contacts(), "reading the contacts")
+        facts = [f for key, c in (self.mc.contacts or {}).items() for f in contact_facts(key, c)]
+        self.emit("packet", {"nolog": True, "t": time.time(), "facts": facts})
+
+    async def _on_advert(self, ev):
+        p = ev.payload or {}
+        key = p.get("public_key")
+        self._packet({"t": time.time(), "dir": "rx", "src": key, "dst": "^all", "kind": "advert", "facts": [{"fact": "node", "node_id": key}] if key else []})
+        try:
+            await self._contacts()
+        except Exception as e:
+            self.emit("log", {"level": "warning", "text": "contacts after an advert: %s" % e})
+
+    def _on_ack(self, ev):
+        code = (ev.payload or {}).get("code")
+        if code:
+            self._packet({"t": time.time(), "dir": "rx", "kind": "ack", "facts": [{"fact": "ack", "packet_id": code, "ack": "delivered"}]})
+
+    def _mc(self):
+        if self.state != "connected" or self.mc is None:
+            raise RadioError("The radio is not connected.")
+        return self.mc
+
+    def send_text(self, text, channel=0, peer=None, reply_to=None, emoji=False):
+        if emoji:
+            raise RadioError("MeshCore does not support reactions.")
+        if not text:
+            raise RadioError("The message is empty.")
+        if len(text.encode()) > self.max_text:
+            raise RadioError("That message is too long for one packet (%d bytes maximum)." % self.max_text)
+        mc = self._mc()
+        me = {"from_id": self.me.get("id"), "from_name": self.me.get("name")}
+        if peer:
+            if len(peer) < 64:
+                raise RadioError("This sender is not in the radio's contacts yet, so you cannot reply.")
+            p = self.ok(self.run(mc.commands.send_msg(peer, text)), "sending the message")
+            code = p.get("expected_ack") if isinstance(p, dict) else None
+            return dict(me, packet_id=code.hex() if isinstance(code, (bytes, bytearray)) else None)
+        self.ok(self.run(mc.commands.send_chan_msg(int(channel or 0), text)), "sending the message")
+        return dict(me, packet_id=None, ack="sent")           # a channel message is never acknowledged
+
+    async def _read_channels(self, mc):
+        from meshcore import EventType
+        out = []
+        for i in range(MAX_CHANNELS):
+            # the library hands back the next channel answer whatever slot it is for, so an answer left over from
+            # an earlier command can arrive here: accept only the one for this slot (seen on a real radio)
+            for _ in range(4):
+                ev = await mc.commands.get_channel(i)
+                if ev is None or ev.type == EventType.ERROR or not isinstance(ev.payload, dict) or ev.payload.get("channel_idx") == i:
+                    break
+                await asyncio.sleep(0.3)
+            else:
+                raise RadioError("The radio returned an inconsistent channel list. Try again.")
+            if ev is None or ev.type == EventType.ERROR or not isinstance(ev.payload, dict):
+                break
+            name, key = ev.payload.get("channel_name", ""), bytes(ev.payload.get("channel_secret") or b"")
+            used = bool(name or any(key))
+            private = used and is_private(name, key)
+            out.append({"index": i, "used": used, "name": name if used else "", "primary": False, "private": private, "title": "",
+                        "key_b64": base64.b64encode(key).decode() if used else "", "fp": fingerprint(key) if used else "", "precision": None})
+        return out
+
+    def channels(self):
+        mc = self._mc()
+        if self._channels is None:
+            self._channels = self.run(self._read_channels(mc), timeout=90)
+        return self._channels
+
+    def set_channel(self, index, name, key_b64, precision=None):
+        key = base64.b64decode(key_b64 or "")
+        self.check_channel(name, key)
+        if not name:
+            raise RadioError("A MeshCore channel requires a name.")
+        if precision is not None:
+            raise RadioError("MeshCore does not support per-channel position precision.")
+        mc = self._mc()
+        self.ok(self.run(mc.commands.set_channel(int(index), name, key)), "writing channel %d" % int(index))
+        self._channels = None
+        return self.channels()
+
+    def clear_channel(self, index):
+        mc = self._mc()
+        self.ok(self.run(mc.commands.set_channel(int(index), "", bytes(16))), "clearing channel %d" % int(index))
+        self._channels = None
+        return self.channels()
+
+    def set_position(self, lat, lon, alt=None):
+        self.ok(self.run(self._mc().commands.set_coords(float(lat), float(lon))), "writing the position")
+        self.me = dict(self.me, lat=float(lat), lon=float(lon))
+        self.emit("status", {"state": self.state, "error": self.error, "me": self.me})
+        return True
+
+    # ---- asking a node, and the contact list
+    def node_tool(self, name, node_id):
+        mc = self._mc()
+        if len(node_id or "") < 64:
+            raise RadioError("This sender is not in the radio's contacts yet.")
+        if name == "path":
+            self.ok(self.run(mc.commands.send_path_discovery(node_id)), "requesting the route")
+            self._packet({"t": time.time(), "dir": "tx", "src": self.me.get("id"), "dst": node_id, "kind": "path", "info": {"want_response": True}, "facts": []})
+            return "Route requested. The response can take a minute."
+        if name == "telemetry":
+            self.ok(self.run(mc.commands.send_telemetry_req(node_id)), "requesting telemetry")
+            self._packet({"t": time.time(), "dir": "tx", "src": self.me.get("id"), "dst": node_id, "kind": "telemetry", "info": {"want_response": True}, "facts": []})
+            return "Telemetry requested. The response can take a minute."
+        if name == "reset_path":
+            self.ok(self.run(mc.commands.reset_path(node_id)), "resetting the route")
+            return "Stored route reset. The next message will discover a new one."
+        raise RadioError("Unknown request.")
+
+    def _on_path(self, ev):
+        p = ev.payload or {}
+        key = full_key(self.mc.contacts if self.mc else {}, p.get("pubkey_pre") or "")
+        size = lambda k: 2 * int(p.get(k) or 1)
+        cut = lambda hx, n: [hx[i:i + n] for i in range(0, len(hx), n)]
+        out, back = cut(p.get("out_path") or "", size("out_path_hash_len")), cut(p.get("in_path") or "", size("in_path_hash_len"))
+        self.emit("tool", {"tool": "path", "node_id": key, "ok": True, "t": time.time(), "hops": [{"id": h, "snr": None} for h in out],
+                           "text": "Outbound: %s; return: %s" % (" → ".join(out) or "direct", " → ".join(back) or "direct")})
+
+    def _on_telemetry(self, ev):
+        p = ev.payload or {}
+        key = full_key(self.mc.contacts if self.mc else {}, p.get("pubkey_pre") or p.get("pubkey_prefix") or "")
+        rows = [r for r in (p.get("lpp") or []) if isinstance(r, dict)]
+        values = {str(r.get("type")): r["value"] for r in rows if isinstance(r.get("value"), (int, float)) and not isinstance(r.get("value"), bool)}
+        facts = [{"fact": "metric", "node_id": key, "values": values}] if values else []
+        if isinstance(values.get("voltage"), (int, float)):
+            volts = float(values["voltage"])
+            facts.append({"fact": "node", "node_id": key, "voltage": volts, "battery": max(0.0, min(100.0, (volts - 3.3) / 0.9 * 100))})
+        if facts:
+            self._packet({"t": time.time(), "dir": "rx", "src": key, "kind": "telemetry", "facts": facts})
+        self.emit("tool", {"tool": "telemetry", "node_id": key, "ok": True, "t": time.time(),
+                           "rows": [{"label": str(r.get("type") or "reading").replace("_", " ").capitalize(), "value": lpp_value(r.get("value"))} for r in rows],
+                           "text": ", ".join("%s %s" % (r.get("type"), lpp_value(r.get("value"))) for r in rows)[:300] or "Empty response"})
+
+    def forget_node(self, node_id):
+        if len(node_id or "") < 64:
+            return False
+        self.ok(self.run(self._mc().commands.remove_contact(node_id)), "removing the contact")
+        (self.mc.contacts or {}).pop(node_id, None)
+        return True
+
+    def import_contact(self, text):
+        text = (text or "").strip()
+        if text.lower().startswith("meshcore://"):
+            text = text[11:]
+        try:
+            card = bytes.fromhex(text)
+        except ValueError:
+            raise RadioError("A contact card must start with meshcore:// followed by hexadecimal characters.")
+        if len(card) < 40:
+            raise RadioError("That contact card is incomplete.")
+        self.ok(self.run(self._mc().commands.import_contact(card)), "adding the contact")
+        self.run(self._contacts())
+        return "contact added"
+
+    def export_card(self):
+        p = self.ok(self.run(self._mc().commands.export_contact()), "reading this radio's contact card")
+        return p.get("uri") if isinstance(p, dict) else None
+
+    # ---- the radio's own settings
+    def settings(self):
+        si = self._mc().self_info or {}
+        return [
+            {"key": "name", "section": "Radio", "label": "Name", "kind": "text", "value": si.get("name") or "", "max": 31},
+            {"key": "radio_freq", "section": "Radio", "label": "Frequency (MHz)", "kind": "number", "value": si.get("radio_freq"), "min": 137, "max": 1020, "step": 0.001,
+             "hint": "Frequency, bandwidth, spreading factor and coding rate must match the other radios on the mesh and must be legal where the radio operates."},
+            {"key": "radio_bw", "section": "Radio", "label": "Bandwidth (kHz)", "kind": "number", "value": si.get("radio_bw"), "min": 7.8, "max": 500, "step": 0.01},
+            {"key": "radio_sf", "section": "Radio", "label": "Spreading factor", "kind": "number", "value": si.get("radio_sf"), "min": 5, "max": 12},
+            {"key": "radio_cr", "section": "Radio", "label": "Coding rate", "kind": "number", "value": si.get("radio_cr"), "min": 5, "max": 8},
+            {"key": "tx_power", "section": "Radio", "label": "Transmit power (dBm)", "kind": "number", "value": si.get("tx_power"), "min": 1, "max": si.get("max_tx_power") or 30},
+        ]
+
+    async def _set_settings(self, mc, want, now):
+        done = []
+        if "name" in want:
+            self.ok(await mc.commands.set_name(want["name"]), "writing the name")
+            done.append("name")
+        if any(k.startswith("radio_") for k in want):
+            v = lambda k: want.get(k, now[k]["value"])
+            self.ok(await mc.commands.set_radio(float(v("radio_freq")), float(v("radio_bw")), int(v("radio_sf")), int(v("radio_cr"))), "writing the radio settings")
+            done.append("radio settings")
+        if "tx_power" in want:
+            self.ok(await mc.commands.set_tx_power(int(want["tx_power"])), "writing the transmit power")
+            done.append("transmit power")
+        if done:
+            await mc.commands.send_appstart()          # reads the radio's own details again
+        return done
+
+    def set_settings(self, values):
+        now = {f["key"]: f for f in self.settings()}
+        want = {}
+        for k, v in values.items():
+            f = now.get(k)
+            if f is None:
+                raise RadioError("Unknown setting: %s" % k)
+            if f["kind"] == "text":
+                v = str(v).strip()
+                if not v or len(v.encode("utf-8")) > f["max"]:
+                    raise RadioError("%s must be 1 to %d characters." % (f["label"], f["max"]))
+            else:
+                try:
+                    v = float(v)
+                except (TypeError, ValueError):
+                    raise RadioError("%s must be a number." % f["label"])
+                if not f["min"] <= v <= f["max"]:
+                    raise RadioError("%s must be %s to %s." % (f["label"], f["min"], f["max"]))
+            if v != f["value"]:
+                want[k] = v
+        done = self.run(self._set_settings(self._mc(), want, now)) if want else []
+        if done:
+            si = self.mc.self_info or {}
+            self.me = dict(self.me, name=si.get("name"))
+            self.emit("status", {"state": self.state, "error": self.error, "me": self.me})
+        return done
+
+    def action(self, name):
+        if name not in ("advert", "advert_flood"):
+            raise RadioError("Unknown action.")
+        self.ok(self.run(self._mc().commands.send_advert(flood=name == "advert_flood")), "sending the advert")
+        return "advert sent"
+
+    # ---- backup and restore
+    async def _snapshot(self, mc, with_private_key):
+        si = dict(mc.self_info or {})
+        snap = {"node_id": si.get("public_key"), "name": si.get("name"), "has_private_key": False,
+                "self_info": {k: v for k, v in si.items() if not isinstance(v, (bytes, bytearray))},
+                "channels": [{"index": c["index"], "name": c["name"], "key_b64": c["key_b64"]} for c in await self._read_channels(mc) if c["used"]]}
+        self.ok(await mc.commands.get_contacts(), "reading the contacts")
+        snap["contacts"] = {k: {a: b for a, b in c.items() if not isinstance(b, (bytes, bytearray))} for k, c in (mc.contacts or {}).items()}
+        if with_private_key:
+            from meshcore import EventType
+            ev = await mc.commands.export_private_key()
+            if ev is None or ev.type != EventType.PRIVATE_KEY:
+                raise RadioError("This radio does not export its identity key (disabled in the firmware).")
+            key = ev.payload.get("private_key") if isinstance(ev.payload, dict) else ev.payload
+            snap["private_key_b64"] = base64.b64encode(bytes(key)).decode()
+            snap["has_private_key"] = True
+        return snap
+
+    def snapshot(self, with_private_key=False):
+        return self.run(self._snapshot(self._mc(), with_private_key), timeout=120)
+
+    async def _restore(self, mc, snap, parts):
+        done = []
+        si = snap.get("self_info") or {}
+        if "identity" in parts:
+            if snap.get("private_key_b64"):
+                self.ok(await mc.commands.import_private_key(base64.b64decode(snap["private_key_b64"])), "writing the identity key")
+                done.append("identity key")
+            if snap.get("name"):
+                self.ok(await mc.commands.set_name(str(snap["name"])), "writing the name")
+                done.append("name")
+        if "radio" in parts and si.get("radio_freq"):
+            self.ok(await mc.commands.set_radio(float(si["radio_freq"]), float(si["radio_bw"]), int(si["radio_sf"]), int(si["radio_cr"])), "writing the radio settings")
+            if si.get("tx_power") is not None:
+                self.ok(await mc.commands.set_tx_power(int(si["tx_power"])), "writing the transmit power")
+            done.append("radio settings")
+        if "channels" in parts:
+            for c in snap.get("channels") or []:
+                self.ok(await mc.commands.set_channel(int(c["index"]), c["name"], base64.b64decode(c["key_b64"])), "writing channel %s" % c["index"])
+            done.append("%d channels" % len(snap.get("channels") or []))
+        if "contacts" in parts:
+            n = 0
+            for key, c in (snap.get("contacts") or {}).items():
+                c = dict(c)
+                c.setdefault("public_key", key)
+                self.ok(await mc.commands.add_contact(c), "writing contact %s" % (c.get("adv_name") or key[:12]))
+                n += 1
+            done.append("%d contacts" % n)
+        if "identity" in parts or "radio" in parts:
+            try:
+                await mc.commands.reboot()
+                done.append("restart")
+            except Exception:
+                pass
+        return done
+
+    def restore(self, snap, parts):
+        done = self.run(self._restore(self._mc(), snap, set(parts)), timeout=300)
+        self._channels = None
+        return done
+
+
+def lpp_value(v):
+    """One reading from a MeshCore node, as words."""
+    if isinstance(v, dict):
+        return ", ".join("%s %s" % (k, lpp_value(x)) for k, x in v.items())
+    if isinstance(v, float):
+        return "%g" % round(v, 3)
+    return str(v)
+
+
+# ---- repeaters and room servers: signing in, their state, and their command line
+STATUS_WORDS = (("bat", "Battery", "mV"), ("uptime", "Running for", "s"), ("noise_floor", "Noise floor", "dBm"), ("last_rssi", "Last RSSI", "dBm"), ("last_snr", "Last SNR", "dB"),
+                ("tx_queue_len", "Transmit queue", ""), ("nb_recv", "Packets received", ""), ("nb_sent", "Packets sent", ""), ("airtime", "Transmit airtime", "s"),
+                ("rx_airtime", "Airtime receiving", "s"), ("sent_flood", "Sent, flood", ""), ("sent_direct", "Sent, direct", ""), ("recv_flood", "Received, flood", ""),
+                ("recv_direct", "Received, direct", ""), ("direct_dups", "Repeats, direct", ""), ("flood_dups", "Repeats, flood", ""))
+
+
+def _need_contact(self, node_id):
+    c = (self._mc().contacts or {}).get(node_id)
+    if c is None:
+        raise RadioError("That node is not in the radio's contacts.")
+    return c
+
+
+def remote_login(self, node_id, password=""):
+    self.ok(self.run(self._mc().commands.send_login(_need_contact(self, node_id), str(password or ""))), "signing in")
+    return "Sign-in sent. Waiting for the response."
+
+
+def remote_logout(self, node_id):
+    self.ok(self.run(self._mc().commands.send_logout(_need_contact(self, node_id))), "signing out")
+    return "signed out"
+
+
+def remote_status(self, node_id):
+    self.ok(self.run(self._mc().commands.send_statusreq(_need_contact(self, node_id))), "requesting its status")
+    return "Status requested. The response can take a minute."
+
+
+def remote_command(self, node_id, command):
+    command = str(command or "").strip()
+    if not command or len(command) > 160:
+        raise RadioError("A command must be 1 to 160 characters.")
+    self.ok(self.run(self._mc().commands.send_cmd(_need_contact(self, node_id), command)), "sending the command")
+    return "Command sent. Waiting for the reply."
+
+
+def remote_neighbours(self, node_id):
+    self.run(self._mc().commands.req_neighbours_async(_need_contact(self, node_id)))
+    return "Neighbors requested. The response can take a minute."
+
+
+def sync_time(self):
+    self.ok(self.run(self._mc().commands.set_time(int(time.time()))), "setting the clock")
+    return "The radio's clock was set from the server."
+
+
+def flood_scope(self, scope=""):
+    """Limit which repeaters pass this radio's floods on, by a region name such as #valley; empty lifts the limit."""
+    c = self._mc().commands
+    self.ok(self.run(c.set_flood_scope(str(scope)) if scope else c.reset_flood_scope()), "setting the flood scope")
+    return "Flood scope set to %s." % scope if scope else "Flood scope cleared."
+
+
+def _on_remote(self, name, ev):
+    p = ev.payload if isinstance(ev.payload, dict) else {"text": str(ev.payload)}
+    key = full_key(self.mc.contacts if self.mc else {}, p.get("pubkey_prefix") or p.get("pubkey_pre") or "")
+    say = lambda tool, ok, text, **more: self.emit("tool", dict({"tool": tool, "node_id": key, "ok": ok, "text": text, "t": time.time()}, **more))
+    if name == "LOGIN_SUCCESS":
+        say("login", True, "signed in" + (" as administrator" if p.get("is_admin") else ""))
+    elif name == "LOGIN_FAILED":
+        say("login", False, "Sign-in refused: wrong password, or this radio is not authorized.")
+    elif name == "STATUS_RESPONSE":
+        rows = [{"label": label, "value": ("%s %s" % (p[k], unit)).strip()} for k, label, unit in STATUS_WORDS if p.get(k) is not None]
+        say("status", True, ", ".join("%s %s" % (r["label"], r["value"]) for r in rows[:6]), rows=rows)
+    elif name == "CLI_REPLY":
+        say("command", True, str(p.get("text") or p.get("reply") or p)[:600])
+    elif name == "NEIGHBOURS_RESPONSE":
+        rows = [{"label": full_key(self.mc.contacts if self.mc else {}, str(n.get("pubkey") or n.get("pubkey_prefix") or ""))[:16], "value": "SNR %s dB, %s s ago" % (n.get("snr"), n.get("secs_ago"))}
+                for n in (p.get("neighbours") or [])]
+        say("neighbours", True, "%d neighbours" % len(rows), rows=rows)
+
+
+for _f in (remote_login, remote_logout, remote_status, remote_command, remote_neighbours, sync_time, flood_scope, _on_remote):
+    setattr(MeshCoreDriver, _f.__name__, _f)

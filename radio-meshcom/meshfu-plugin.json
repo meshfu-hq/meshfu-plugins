@@ -1,0 +1,32 @@
+{
+  "manifest": 2,
+  "id": "radio-meshcom",
+  "name": "MeshCom",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-meshcom",
+  "about": "MeshCom nodes (receive and send through their UDP interface)",
+  "icon": "📶",
+  "kind": [
+    "driver"
+  ],
+  "protocols": {
+    "meshcom": {
+      "name": "MeshCom",
+      "prefix": "mx",
+      "module": "mfdrv_meshcom.meshcom_driver",
+      "class": "MeshComDriver"
+    }
+  },
+  "depends": [
+    "radio-aprs"
+  ],
+  "requires": [],
+  "optional": [],
+  "on": false,
+  "lite": false
+}

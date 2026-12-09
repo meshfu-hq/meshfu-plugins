@@ -27,3 +27,16 @@ def _spec(protocol):
 
 from meshfu.drivers.host import DriverHost   # noqa: E402
 DriverHost.resolve = staticmethod(_spec)
+
+
+def driver_class(protocol):
+    """A radio kind's driver class from this repository (what MeshFu's driver runner would load)."""
+    import importlib
+    spec = _spec(protocol)
+    if spec is None:
+        from meshfu.drivers.base import load
+        return load(protocol)
+    for p in spec["paths"]:
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    return getattr(importlib.import_module(spec["module"]), spec["class"])

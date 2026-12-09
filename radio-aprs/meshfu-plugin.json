@@ -1,0 +1,30 @@
+{
+  "manifest": 2,
+  "id": "radio-aprs",
+  "name": "APRS",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-aprs",
+  "about": "APRS through a TNC, APRS-IS or Dire Wolf",
+  "icon": "📍",
+  "kind": [
+    "driver"
+  ],
+  "protocols": {
+    "aprs": {
+      "name": "APRS",
+      "prefix": "ap",
+      "module": "mfdrv_aprs.aprs_driver",
+      "class": "AprsDriver"
+    }
+  },
+  "depends": [],
+  "requires": [],
+  "optional": [],
+  "on": false,
+  "lite": false
+}

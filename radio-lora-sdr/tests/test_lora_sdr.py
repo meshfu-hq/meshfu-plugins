@@ -41,7 +41,6 @@ def test_frames_are_read_and_decrypted():
 def test_an_sdr_radio_hears_but_never_sends(tmp_path):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
     with TestClient(create_app(Config(data_dir=str(tmp_path), demo=True, token="tok"))) as c:
-        c.put("/api/plugins/v2/radio-lora-sdr", json={"enabled": True}, headers=H)          # it starts switched off, as every new plugin
         c.post("/api/kinds/lora-sdr", json={}, headers=H)
         r = c.post("/api/radios", json={"protocol": "lora-sdr", "conn": "sdr:udp:%d" % port, "label": "Roof SDR", "options": {"channels": [{"name": "LongFast", "key_b64": "AQ=="}]}}, headers=H).json()
         rid = r["id"]

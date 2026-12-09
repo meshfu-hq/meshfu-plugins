@@ -1,0 +1,36 @@
+{
+  "manifest": 2,
+  "id": "radio-traffic",
+  "name": "Aircraft and ships",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-traffic",
+  "about": "Aircraft (ADS-B) and ships (AIS) from decoders on the network",
+  "icon": "✈️",
+  "kind": [
+    "driver"
+  ],
+  "protocols": {
+    "adsb": {
+      "name": "Aircraft (ADS-B)",
+      "prefix": "ac",
+      "module": "mfdrv_traffic.traffic",
+      "class": "AdsbDriver"
+    },
+    "ais": {
+      "name": "Ships (AIS)",
+      "prefix": "sh",
+      "module": "mfdrv_traffic.traffic",
+      "class": "AisDriver"
+    }
+  },
+  "depends": [],
+  "requires": [],
+  "optional": [],
+  "on": false,
+  "lite": false
+}

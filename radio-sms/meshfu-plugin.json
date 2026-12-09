@@ -1,0 +1,30 @@
+{
+  "manifest": 2,
+  "id": "radio-sms",
+  "name": "SMS",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-sms",
+  "about": "Text messages through a cellular modem on this server",
+  "icon": "💬",
+  "kind": [
+    "driver"
+  ],
+  "protocols": {
+    "sms": {
+      "name": "SMS (cellular modem)",
+      "prefix": "sm",
+      "module": "mfdrv_sms.sms_driver",
+      "class": "SmsDriver"
+    }
+  },
+  "depends": [],
+  "requires": [],
+  "optional": [],
+  "on": false,
+  "lite": false
+}
