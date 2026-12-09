@@ -58,6 +58,8 @@ def _helper(folder, dark, method, a, k):
     out = getattr(c, method)(*a, **k)
     if isinstance(out, dict):
         out["missing"] = sorted(c.missing)                 # squares to fetch (by the plugin, through ctx.fetch), then ask again
+    if c.missing:
+        c._done.clear()                                    # nodes worked out without those squares are worked out again once they arrive
     c.missing.clear()
     return out
 
@@ -301,6 +303,9 @@ class Coverage:
         except Exception as e:
             if " 403" in str(e) or " 404" in str(e) or "Not Found" in str(e) or "Forbidden" in str(e):
                 open(path + ".none", "w").close()
+            else:
+                import logging
+                logging.getLogger("meshfu.plugin.coverage").warning("elevation square %s not fetched: %s", name, e)
 
     # The sums are heavy, so they are done in one helper process of their own: the server stays quick for everything
     # else, only one estimate is worked on at a time, and a request that arrives meanwhile is told to come back.
