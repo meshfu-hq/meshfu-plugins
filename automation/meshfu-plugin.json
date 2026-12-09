@@ -11,18 +11,47 @@
   "project": "https://github.com/arugulax/meshfu-plugins/tree/main/automation",
   "about": "Things MeshFu does by itself: when a message arrives, a node is first heard, enters or leaves an area, or runs low, answer, send, show an alert or notify you outside (e-mail, ntfy, Signal and more through Apprise)",
   "icon": "🤖",
-  "kind": ["server", "page"],
-  "routes": ["/api/automation"],
-  "requires": ["radios:read", "messages:read", "nodes:read"],
-  "optional": [
-    {"scope": "positions:read@all?precision=exact", "why": "notice nodes entering and leaving your areas"},
-    {"scope": "messages:send?rate=lora:6/h,hf:3/h,ip:60/h,other:10/h", "why": "answer and send, as your rules say"},
-    {"scope": "alerts:raise", "why": "show alerts on the page, as your rules say"},
-    {"scope": "network:connect@any", "why": "send notifications outside (e-mail, ntfy, Signal...)"},
-    {"scope": "location:read", "why": "start a new area at this server's position"}
+  "kind": [
+    "server",
+    "page"
   ],
-  "adopts": ["pref:automation"],
+  "routes": [
+    "/api/automation"
+  ],
+  "requires": [
+    "radios:read",
+    "messages:read",
+    "nodes:read"
+  ],
+  "optional": [
+    {
+      "scope": "positions:read@all?precision=exact",
+      "why": "notice nodes entering and leaving your areas"
+    },
+    {
+      "scope": "messages:send?rate=lora:6/h,hf:3/h,ip:60/h,other:10/h",
+      "why": "answer and send, as your rules say"
+    },
+    {
+      "scope": "alerts:raise",
+      "why": "show alerts on the page, as your rules say"
+    },
+    {
+      "scope": "network:connect@any",
+      "why": "send notifications outside (e-mail, ntfy, Signal...)"
+    },
+    {
+      "scope": "location:read",
+      "why": "start a new area at this server's position"
+    }
+  ],
+  "adopts": [
+    "pref:automation"
+  ],
   "depends": [],
   "on": false,
-  "lite": false
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
 }

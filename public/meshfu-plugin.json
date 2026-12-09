@@ -11,16 +11,41 @@
   "project": "https://github.com/arugulax/meshfu-plugins/tree/main/public",
   "about": "A read-only page for people without an account: chosen nodes, places rounded as you choose, chosen bulletin boards, behind a long random link you can renew",
   "icon": "🌐",
-  "kind": ["server", "page"],
-  "routes": ["/api/public", "/public"],
-  "requires": ["radios:read", "web:public"],
-  "optional": [
-    {"scope": "nodes:read", "why": "list the nodes you choose to show"},
-    {"scope": "positions:read@all?precision=exact", "why": "place them on the map, rounded as you choose on the page"},
-    {"scope": "maps:use", "why": "show this server's map behind them"}
+  "kind": [
+    "server",
+    "page"
   ],
-  "adopts": ["pref:public"],
-  "depends": ["board"],
+  "routes": [
+    "/api/public",
+    "/public"
+  ],
+  "requires": [
+    "radios:read",
+    "web:public"
+  ],
+  "optional": [
+    {
+      "scope": "nodes:read",
+      "why": "list the nodes you choose to show"
+    },
+    {
+      "scope": "positions:read@all?precision=exact",
+      "why": "place them on the map, rounded as you choose on the page"
+    },
+    {
+      "scope": "maps:use",
+      "why": "show this server's map behind them"
+    }
+  ],
+  "adopts": [
+    "pref:public"
+  ],
+  "depends": [
+    "board"
+  ],
   "on": false,
-  "lite": false
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
 }
