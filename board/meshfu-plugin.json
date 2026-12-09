@@ -1,0 +1,25 @@
+{
+  "manifest": 2,
+  "id": "board",
+  "name": "Bulletin board",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/board",
+  "about": "Notices that stay: named boards of short posts, read and written on the page, and by nodes on the mesh with direct messages (BB LIST, BB READ, BB POST) to a radio you opt in",
+  "icon": "📌",
+  "kind": ["server", "page"],
+  "routes": ["/api/board"],
+  "requires": ["radios:read"],
+  "optional": [
+    {"scope": "messages:read", "why": "hear BB commands sent to the radios you opt in"},
+    {"scope": "messages:send?rate=lora:6/h,hf:3/h,ip:60/h,other:10/h", "why": "answer them (at most three messages for one command)"}
+  ],
+  "adopts": ["bulletins", "pref:board"],
+  "depends": [],
+  "on": true,
+  "lite": false
+}
