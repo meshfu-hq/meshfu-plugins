@@ -1,0 +1,25 @@
+{
+  "manifest": 2,
+  "id": "handhelds",
+  "name": "Handheld radios",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/handhelds",
+  "about": "Channel lists for analog handhelds, edited the way CHIRP edits them, and written into radios over their programming cable through CHIRP",
+  "icon": "📻",
+  "kind": ["server", "page"],
+  "routes": ["/api/handhelds"],
+  "requires": [],
+  "optional": [
+    {"scope": "devices:serial", "why": "read and write radios over their programming cable"},
+    {"scope": "internet:fetch@github.com,objects.githubusercontent.com,release-assets.githubusercontent.com", "why": "update CHIRP's radio drivers from the MeshFu project's tested releases"}
+  ],
+  "depends": [],
+  "adopts": ["dir:handhelds"],
+  "on": false,
+  "lite": false
+}

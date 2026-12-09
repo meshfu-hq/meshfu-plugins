@@ -1,0 +1,9 @@
+{
+ "commit": "6d04bd6e67feb454bb1d8abeaa780889a6aed8dd",
+ "date": "2026-12-04T00:24:35Z",
+ "pack": "chirp-6d04bd6.tar.gz",
+ "sha256": "bf72c1b289134b49516465b3c17dfbcc4d642639acbce2b0e1275e3ec3e98a4e",
+ "models": 537,
+ "upstream_sha256": "759d4fa201e21df828925cc8daf3fecd2ec712377c646f3ffc6398b4e259b477",
+ "tested": "2026-12-07T16:53:41Z"
+}
