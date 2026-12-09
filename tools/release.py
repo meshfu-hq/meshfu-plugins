@@ -34,7 +34,7 @@ def log(msg):
 
 def core_packages(meshfu):
     """Distribution names MeshFu's own install brings (its base dependencies and theirs): left out of plugins."""
-    out = subprocess.run([os.path.join(meshfu, ".venv", "bin", "python"), "-c", """
+    out = subprocess.run([python_of(meshfu), "-c", """
 import importlib.metadata as md, re, json
 seen, todo = set(), ['meshfu']
 while todo:
@@ -54,6 +54,12 @@ while todo:
 print(json.dumps(sorted(seen - {'meshfu'})))
 """], capture_output=True, text=True, check=True).stdout
     return set(json.loads(out))
+
+
+def python_of(meshfu):
+    """The Python MeshFu is installed in: its development copy's .venv, else this one (a release build)."""
+    venv = os.path.join(meshfu, ".venv", "bin", "python")
+    return venv if os.path.isfile(venv) else sys.executable
 
 
 def norm(name):
@@ -142,7 +148,7 @@ def main():
     from meshfu.plugin_host import package as P, manifest as M
     key = open(a.key, "rb").read()
     core = core_packages(a.meshfu)
-    pip = [os.path.join(a.meshfu, ".venv", "bin", "python"), "-m", "pip", "--disable-pip-version-check"]
+    pip = [python_of(a.meshfu), "-m", "pip", "--disable-pip-version-check"]
     out = os.path.join(a.out, a.machine)
     os.makedirs(out, exist_ok=True)
     plugins = sorted(os.path.dirname(p) for p in glob.glob(os.path.join(ROOT, "*", "meshfu-plugin.json")))
