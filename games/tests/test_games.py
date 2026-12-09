@@ -4,9 +4,9 @@ import pytest
 from fastapi.testclient import TestClient
 from meshfu.api.app import create_app
 from meshfu.config import Config
-import importlib, sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from server.games import Checkers, Chess, TicTacToe
+from conftest import plugin_module
+_G = plugin_module("games", "games")
+Checkers, Chess, TicTacToe = _G.Checkers, _G.Chess, _G.TicTacToe
 
 H = {"Authorization": "Bearer tok"}
 KINDS = ("tictactoe", "checkers", "chess")

@@ -1,0 +1,29 @@
+{
+  "manifest": 2,
+  "id": "coverage",
+  "name": "Coverage estimate",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/coverage",
+  "about": "Estimate where each node's signal reaches, from the terrain and the node's hardware, and draw it on the map. Elevation data is downloaded once per area",
+  "icon": "📶",
+  "kind": ["server", "page"],
+  "routes": ["/api/coverage"],
+  "requires": ["radios:read", "nodes:read", "positions:read", "location:read", "map:draw", "internet:fetch@s3.amazonaws.com"],
+  "optional": [],
+  "options": [
+    {"key": "range_km", "label": "Estimate out to", "type": "select", "default": "30", "quick": true, "choices": [["10", "10 km"], ["20", "20 km"], ["30", "30 km"], ["50", "50 km"], ["80", "80 km"]]},
+    {"key": "preset", "label": "Modem preset of the receivers", "type": "select", "default": "LongFast",
+     "choices": [["ShortTurbo", "ShortTurbo"], ["ShortFast", "ShortFast"], ["ShortSlow", "ShortSlow"], ["MediumFast", "MediumFast"], ["MediumSlow", "MediumSlow"], ["LongFast", "LongFast"], ["LongModerate", "LongModerate"], ["LongSlow", "LongSlow"]]},
+    {"key": "region", "label": "Frequency band (region)", "type": "select", "default": "US",
+     "choices": [["US", "US (915 MHz)"], ["EU_868", "EU 868 MHz"], ["EU_433", "EU 433 MHz"], ["ANZ", "Australia / New Zealand (917 MHz)"], ["JP", "Japan (921 MHz)"], ["IN", "India (866 MHz)"], ["LORA_24", "2.4 GHz"]]}
+  ],
+  "depends": [],
+  "adopts": ["dir:elevation"],
+  "on": true,
+  "lite": false
+}

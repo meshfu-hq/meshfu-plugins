@@ -40,3 +40,16 @@ def driver_class(protocol):
         if p not in sys.path:
             sys.path.insert(0, p)
     return getattr(importlib.import_module(spec["module"]), spec["class"])
+
+
+def plugin_module(pid, name):
+    """A plugin's own server module (server/<name>.py) loaded under a name of its own, so plugins' modules never clash."""
+    import importlib.util
+    full = "mfp_%s_%s" % (pid.replace("-", "_"), name)
+    if full in sys.modules:
+        return sys.modules[full]
+    spec = importlib.util.spec_from_file_location(full, os.path.join(ROOT, pid, "server", name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[full] = mod
+    spec.loader.exec_module(mod)
+    return mod
