@@ -1,2 +1,2 @@
-30:handhelds = ["chirp @ https://github.com/kk7ds/chirp/archive/6d04bd6e67feb454bb1d8abeaa780889a6aed8dd.tar.gz#sha256=759d4fa201e21df828925cc8daf3fecd2ec712377c646f3ffc6398b4e259b477
+chirp @ https://github.com/kk7ds/chirp/archive/6d04bd6e67feb454bb1d8abeaa780889a6aed8dd.tar.gz#sha256=759d4fa201e21df828925cc8daf3fecd2ec712377c646f3ffc6398b4e259b477
 pyserial>=3.5
