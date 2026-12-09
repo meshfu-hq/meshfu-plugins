@@ -1,0 +1,21 @@
+{
+  "manifest": 2,
+  "id": "telemetry",
+  "name": "Telemetry",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/telemetry",
+  "about": "What nodes report about themselves (battery, temperature and more), across the fleet and over time",
+  "icon": "📈",
+  "kind": ["server", "page"],
+  "routes": ["/api/telemetry"],
+  "requires": ["radios:read", "nodes:read", "metrics:read"],
+  "optional": [],
+  "depends": [],
+  "on": true,
+  "lite": false
+}
