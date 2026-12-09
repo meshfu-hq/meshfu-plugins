@@ -643,7 +643,7 @@ class ReticulumDriver(Driver):
             return self._api(method, "/api/plugins/voice/" + path, body, timeout=30)
         except RadioError as e:
             if "Not Found" in str(e) or "404" in str(e):
-                raise RadioError("Calls need the Voice plugin: install it (with LXST) beside Loom and switch it on on the Loom page.")
+                raise RadioError("Calls need Loom's Voice plugin. Turn it on in Loom, under Plugins.")
             raise
 
     def voice_status(self):
