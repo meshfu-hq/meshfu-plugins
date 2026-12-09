@@ -93,7 +93,7 @@ class MeshCoreDriver(Driver):
     extras = ("remote_login", "remote_logout", "remote_status", "remote_command", "remote_neighbours", "sync_time", "flood_scope")
     max_text = 140
     node_tools = (("path", "Discover route"), ("telemetry", "Request telemetry"), ("reset_path", "Reset stored route"))
-    actions = (("advert", "Send advert"), ("advert_flood", "Send advert (flood)"))
+    actions = (("advert", "Send advert"), ("advert_flood", "Send advert (flood)"), ("sync_clock", "Set the radio's clock from the server"), ("reboot", "Restart the radio"))
     backup_parts = (("identity", "Name and identity key"), ("channels", "Channels and keys"), ("contacts", "Contacts"), ("radio", "Radio settings"))
     def start(self):
         self.kind = parse_conn(self.conn)
@@ -335,30 +335,114 @@ class MeshCoreDriver(Driver):
         return p.get("uri") if isinstance(p, dict) else None
 
     # ---- the radio's own settings
+    # ---- the radio's own settings: everything the companion firmware lets a client read and write, by section
+    TELEMETRY = [[0, "Nobody"], [1, "Only contacts given permission"], [2, "Everyone who asks"]]
+
+    async def _reads(self, mc):
+        """What the firmware tells beyond its self info: device details, timing, its own variables. Older firmware
+        answers some of these with an error; those parts are left out."""
+        from meshcore import EventType
+        out = {}
+        for name, call in (("device", mc.commands.send_device_query), ("tuning", mc.commands.get_tuning), ("vars", mc.commands.get_custom_vars)):
+            try:
+                ev = await call()
+                if ev is not None and getattr(ev, "type", None) != EventType.ERROR and isinstance(ev.payload, dict):
+                    out[name] = ev.payload
+            except Exception:
+                pass
+        return out
+
     def settings(self):
-        si = self._mc().self_info or {}
-        return [
-            {"key": "name", "section": "Radio", "label": "Name", "kind": "text", "value": si.get("name") or "", "max": 31},
+        mc = self._mc()
+        si = mc.self_info or {}
+        r = self.run(self._reads(mc))
+        dev, tun, var = r.get("device") or {}, r.get("tuning"), r.get("vars") or {}
+        older = "This radio's firmware does not offer this setting."
+        def choice(key, section, label, value, choices, **k):
+            ch = [list(c) for c in choices]
+            if value is not None and value not in [c[0] for c in ch]:
+                ch.append([value, "Other (%s)" % value])
+            return dict({"key": key, "section": section, "label": label, "kind": "choice", "value": value, "choices": ch}, **k)
+        out = [
+            {"key": "name", "section": "Identity", "label": "Name", "kind": "text", "value": si.get("name") or "", "max": 31,
+             "hint": "Shown to everyone who hears this radio's adverts."},
+            {"key": "ble_pin", "section": "Identity", "label": "Bluetooth PIN", "kind": "text", "secret": True, "kept": True, "value": "", "max": 6,
+             "hint": "Six digits a phone must enter to pair with the radio over Bluetooth. Leave empty to keep it.",
+             **({} if "ble_pin" in dev else {"off": older})},
             {"key": "radio_freq", "section": "Radio", "label": "Frequency (MHz)", "kind": "number", "value": si.get("radio_freq"), "min": 137, "max": 1020, "step": 0.001,
              "hint": "Frequency, bandwidth, spreading factor and coding rate must match the other radios on the mesh and must be legal where the radio operates."},
             {"key": "radio_bw", "section": "Radio", "label": "Bandwidth (kHz)", "kind": "number", "value": si.get("radio_bw"), "min": 7.8, "max": 500, "step": 0.01},
             {"key": "radio_sf", "section": "Radio", "label": "Spreading factor", "kind": "number", "value": si.get("radio_sf"), "min": 5, "max": 12},
             {"key": "radio_cr", "section": "Radio", "label": "Coding rate", "kind": "number", "value": si.get("radio_cr"), "min": 5, "max": 8},
-            {"key": "tx_power", "section": "Radio", "label": "Transmit power (dBm)", "kind": "number", "value": si.get("tx_power"), "min": 1, "max": si.get("max_tx_power") or 30},
+            {"key": "tx_power", "section": "Radio", "label": "Transmit power (dBm)", "kind": "number", "value": si.get("tx_power"), "min": 1, "max": si.get("max_tx_power") or 30,
+             "hint": "Highest this radio allows: %s dBm." % (si.get("max_tx_power") or "?")},
+            {"key": "repeat", "section": "Radio", "label": "Repeat other radios' packets (client repeat)", "kind": "bool", "value": bool(dev.get("repeat")),
+             **({"hint": "Off by default. Firmware allows it only on some frequencies; the radio refuses it on others."} if "repeat" in dev else {"off": older})},
+            {"key": "rx_delay", "section": "Timing", "label": "Receive delay base", "kind": "number", "value": (tun or {}).get("rx_delay", 0) / 1000.0, "min": 0, "max": 20, "step": 0.1,
+             **({"hint": "How long a repeater waits before passing on a weak packet. 0 for a companion radio."} if tun else {"off": older})},
+            {"key": "airtime_factor", "section": "Timing", "label": "Airtime factor", "kind": "number", "value": (tun or {}).get("airtime_factor", 1000) / 1000.0, "min": 0, "max": 9, "step": 0.1,
+             **({"hint": "Quiet time after sending, as a multiple of the time on air. 1 is usual."} if tun else {"off": older})},
+            choice("adv_loc_policy", "Position", "Location in this radio's adverts", si.get("adv_loc_policy"),
+                   [[0, "None: adverts carry no location"], [1, "The location below"]],
+                   hint="Off unless you choose it. Anyone who hears the advert sees the location."),
+            {"key": "adv_lat", "section": "Position", "label": "Latitude", "kind": "number", "value": si.get("adv_lat"), "min": -90, "max": 90, "step": 0.000001},
+            {"key": "adv_lon", "section": "Position", "label": "Longitude", "kind": "number", "value": si.get("adv_lon"), "min": -180, "max": 180, "step": 0.000001,
+             "hint": "0, 0 means no location. Used only when the setting above includes it."},
+            choice("telemetry_mode_base", "Telemetry", "Who may ask for battery and basic readings", si.get("telemetry_mode_base"), self.TELEMETRY),
+            choice("telemetry_mode_loc", "Telemetry", "Who may ask for its location", si.get("telemetry_mode_loc"), self.TELEMETRY),
+            choice("telemetry_mode_env", "Telemetry", "Who may ask for its sensor readings", si.get("telemetry_mode_env"), self.TELEMETRY,
+                   hint="Contacts are given permission one by one in their details."),
+            {"key": "manual_add_contacts", "section": "Contacts", "label": "Add new contacts only by hand", "kind": "bool", "value": bool(si.get("manual_add_contacts")),
+             "hint": "Off: every radio whose advert is heard becomes a contact. Room for %s contacts on this radio." % (dev.get("max_contacts") or "?")},
+            choice("multi_acks", "Messages", "Acknowledgments for direct messages", si.get("multi_acks"), [[0, "One"], [1, "Two (a second, for weak links)"]]),
+            choice("path_hash_mode", "Paths", "Size of each hop in a path", dev.get("path_hash_mode"), [[0, "1 byte (most meshes)"], [1, "2 bytes"], [2, "3 bytes"]],
+                   **({"hint": "Must match the mesh. Larger sizes tell repeaters apart in busy meshes but shorten the longest path."} if "path_hash_mode" in dev else {"off": older})),
         ]
+        for k, v in sorted(var.items()):
+            out.append({"key": "var." + k, "section": "Device", "label": "Device setting: " + k, "kind": "text", "value": str(v), "max": 40,
+                        "hint": "A setting of this radio's own firmware (for example gps for a GPS receiver)."})
+        if dev:
+            out.append({"key": "firmware", "section": "Device", "label": "Firmware", "kind": "text", "value": "%s %s (%s)" % (dev.get("model") or "", dev.get("ver") or "", dev.get("fw_build") or ""),
+                        "off": "Read from the radio. Update firmware with the flasher."})
+        return out
 
     async def _set_settings(self, mc, want, now):
         done = []
         if "name" in want:
             self.ok(await mc.commands.set_name(want["name"]), "writing the name")
             done.append("name")
-        if any(k.startswith("radio_") for k in want):
+        if "ble_pin" in want:
+            self.ok(await mc.commands.set_devicepin(int(want["ble_pin"])), "writing the Bluetooth PIN")
+            done.append("Bluetooth PIN")
+        if any(k.startswith("radio_") for k in want) or "repeat" in want:
             v = lambda k: want.get(k, now[k]["value"])
-            self.ok(await mc.commands.set_radio(float(v("radio_freq")), float(v("radio_bw")), int(v("radio_sf")), int(v("radio_cr"))), "writing the radio settings")
+            rep = None if now["repeat"].get("off") else int(bool(v("repeat")))
+            self.ok(await mc.commands.set_radio(float(v("radio_freq")), float(v("radio_bw")), int(v("radio_sf")), int(v("radio_cr")), rep), "writing the radio settings")
             done.append("radio settings")
         if "tx_power" in want:
             self.ok(await mc.commands.set_tx_power(int(want["tx_power"])), "writing the transmit power")
             done.append("transmit power")
+        if "rx_delay" in want or "airtime_factor" in want:
+            v = lambda k: want.get(k, now[k]["value"])
+            self.ok(await mc.commands.set_tuning(int(round(float(v("rx_delay")) * 1000)), int(round(float(v("airtime_factor")) * 1000))), "writing the timing")
+            done.append("timing")
+        if "adv_lat" in want or "adv_lon" in want:
+            v = lambda k: want.get(k, now[k]["value"]) or 0
+            self.ok(await mc.commands.set_coords(float(v("adv_lat")), float(v("adv_lon"))), "writing the location")
+            done.append("location")
+        others = ("manual_add_contacts", "telemetry_mode_base", "telemetry_mode_loc", "telemetry_mode_env", "adv_loc_policy", "multi_acks")
+        if any(k in want for k in others):
+            si = dict(mc.self_info or {})
+            infos = {k: (want[k] if k in want else si.get(k, 0)) for k in others}
+            infos = {k: (bool(x) if k == "manual_add_contacts" else int(x or 0)) for k, x in infos.items()}
+            self.ok(await mc.commands.set_other_params_from_infos(infos), "writing the advert, contact and telemetry settings")
+            done.append("advert, contact and telemetry settings")
+        if "path_hash_mode" in want:
+            self.ok(await mc.commands.set_path_hash_mode(int(want["path_hash_mode"])), "writing the path size")
+            done.append("path size")
+        for k in [k for k in want if k.startswith("var.")]:
+            self.ok(await mc.commands.set_custom_var(k[4:], str(want[k])), "writing " + k[4:])
+            done.append(k[4:])
         if done:
             await mc.commands.send_appstart()          # reads the radio's own details again
         return done
@@ -370,9 +454,26 @@ class MeshCoreDriver(Driver):
             f = now.get(k)
             if f is None:
                 raise RadioError("Unknown setting: %s" % k)
-            if f["kind"] == "text":
+            if f.get("off"):
+                raise RadioError("%s cannot be changed here." % f["label"])
+            if k == "ble_pin":
+                v = str(v or "").strip()
+                if not v:
+                    continue
+                if not (v.isdigit() and len(v) == 6):
+                    raise RadioError("The Bluetooth PIN is six digits.")
+            elif f["kind"] == "bool":
+                v = bool(v)
+            elif f["kind"] == "choice":
+                try:
+                    v = int(v)
+                except (TypeError, ValueError):
+                    raise RadioError("%s: choose one of the choices." % f["label"])
+                if v not in [c[0] for c in f["choices"]]:
+                    raise RadioError("%s: choose one of the choices." % f["label"])
+            elif f["kind"] == "text":
                 v = str(v).strip()
-                if not v or len(v.encode("utf-8")) > f["max"]:
+                if (not v and k == "name") or len(v.encode("utf-8")) > f["max"]:
                     raise RadioError("%s must be 1 to %d characters." % (f["label"], f["max"]))
             else:
                 try:
@@ -391,6 +492,11 @@ class MeshCoreDriver(Driver):
         return done
 
     def action(self, name):
+        if name == "sync_clock":
+            return sync_time(self)
+        if name == "reboot":
+            self.run(self._mc().commands.reboot())
+            return "The radio is restarting; MeshFu connects again when it is back."
         if name not in ("advert", "advert_flood"):
             raise RadioError("Unknown action.")
         self.ok(self.run(self._mc().commands.send_advert(flood=name == "advert_flood")), "sending the advert")

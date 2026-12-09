@@ -43,3 +43,72 @@ def test_messages_contacts_and_the_receive_log():
     s.record_packet("mc1", r)
     p = s.packets("mc1")[0]
     assert (p["kind"], p["size"], p["snr"], p["info"]) == ("rf", 3, -3.5, {"route_type": 1})
+
+
+# ---- the radio's own settings, against a stand-in for the meshcore library
+class _Ev:
+    def __init__(self, payload, error=False):
+        from meshcore import EventType
+        self.type, self.payload = (EventType.ERROR if error else EventType.OK), payload
+
+
+class _Commands:
+    def __init__(self, mc, old=False):
+        self.mc, self.old, self.calls = mc, old, []
+
+    def __getattr__(self, name):
+        async def call(*a, **k):
+            self.calls.append((name, a))
+            if name == "send_device_query":
+                return _Ev({}, True) if self.old else _Ev({"fw ver": 9, "max_contacts": 350, "ble_pin": 123456, "model": "Stick", "ver": "1.12", "fw_build": "x", "repeat": False, "path_hash_mode": 0})
+            if name == "get_tuning":
+                return _Ev({}, True) if self.old else _Ev({"rx_delay": 0, "airtime_factor": 1000})
+            if name == "get_custom_vars":
+                return _Ev({}, True) if self.old else _Ev({"gps": "0"})
+            return _Ev({})
+        return call
+
+
+def _driver(old=False):
+    import asyncio, threading
+    from mfdrv_meshcore.meshcore_driver import MeshCoreDriver
+    d = MeshCoreDriver.__new__(MeshCoreDriver)
+    d.loop = asyncio.new_event_loop()
+    threading.Thread(target=d.loop.run_forever, daemon=True).start()
+    d.state, d.error, d.me, d.emit = "connected", None, {}, lambda *a: None
+    d.mc = type("MC", (), {})()
+    d.mc.self_info = {"name": "Base", "tx_power": 20, "max_tx_power": 22, "radio_freq": 910.525, "radio_bw": 62.5, "radio_sf": 7, "radio_cr": 5,
+                      "adv_lat": 0.0, "adv_lon": 0.0, "adv_loc_policy": 0, "multi_acks": 0, "manual_add_contacts": False,
+                      "telemetry_mode_base": 0, "telemetry_mode_loc": 0, "telemetry_mode_env": 0}
+    d.mc.commands = _Commands(d.mc, old)
+    return d
+
+
+def test_settings_cover_every_section_and_location_is_off():
+    d = _driver()
+    f = {x["key"]: x for x in d.settings()}
+    assert {x["section"] for x in f.values()} >= {"Identity", "Radio", "Timing", "Position", "Telemetry", "Contacts", "Messages", "Paths", "Device"}
+    assert f["adv_loc_policy"]["value"] == 0 and f["telemetry_mode_loc"]["value"] == 0
+    assert f["ble_pin"]["value"] == "" and f["ble_pin"]["secret"]               # the PIN is never sent to the page
+    assert f["var.gps"]["value"] == "0" and not f["repeat"].get("off")
+
+
+def test_older_firmware_greys_out_what_it_lacks():
+    f = {x["key"]: x for x in _driver(old=True).settings()}
+    assert f["rx_delay"]["off"] and f["path_hash_mode"]["off"] and f["repeat"]["off"] and "firmware" not in f
+
+
+def test_writing_settings():
+    d = _driver()
+    done = d.set_settings({"adv_loc_policy": 0, "manual_add_contacts": True, "telemetry_mode_base": 1, "airtime_factor": 2, "radio_sf": 8, "ble_pin": "", "var.gps": "1"})
+    names = [c[0] for c in d.mc.commands.calls]
+    assert "set_other_params_from_infos" in names and "set_tuning" in names and "set_radio" in names and "set_custom_var" in names
+    assert "set_devicepin" not in names and "set_coords" not in names         # an empty PIN keeps it; the location was not touched
+    other = next(a for n, a in d.mc.commands.calls if n == "set_other_params_from_infos")[0]
+    assert other["manual_add_contacts"] is True and other["telemetry_mode_base"] == 1 and other["adv_loc_policy"] == 0
+    assert next(a for n, a in d.mc.commands.calls if n == "set_tuning") == (0, 2000)
+    assert next(a for n, a in d.mc.commands.calls if n == "set_radio")[2:] == (8, 5, 0)
+    assert "timing" in done
+    for bad in ({"ble_pin": "12"}, {"adv_loc_policy": 7}, {"radio_sf": 13}, {"firmware": "x"}, {"nope": 1}):
+        with pytest.raises(RadioError):
+            d.set_settings(bad)
