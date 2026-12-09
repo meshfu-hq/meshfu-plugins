@@ -168,6 +168,10 @@ def main():
             shutil.copytree(folder, stage, ignore=lambda d, names: [n for n in names if n in LEAVE_OUT or n.endswith(".pyc")])
             reqs = requirements(folder)
             native = vendor(reqs, os.path.join(stage, "site"), a.machine, core, work, pip) if reqs else False
+            barred = {norm(c["id"]) for c in m.get("components", [])}            # parts we may not ship never go into a plugin file
+            for info in glob.glob(os.path.join(stage, "site", "*.dist-info")):
+                if norm(os.path.basename(info)[:-len(".dist-info")].rsplit("-", 1)[0]) in barred:
+                    raise SystemExit("%s: %s may not be shipped (it is a Get it component); something pulled it in." % (m["id"], os.path.basename(info)))
             machine = a.machine if native else "any"
             if native and m.get("machine", "any") == "any":
                 man = dict(json.load(open(os.path.join(stage, "meshfu-plugin.json"))), machine=a.machine)

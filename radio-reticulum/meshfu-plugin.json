@@ -34,5 +34,26 @@
  "requires": [],
  "optional": [],
  "on": false,
- "lite": false
+ "lite": false,
+ "components": [
+  {
+   "id": "lxst",
+   "name": "LXST",
+   "why": "make voice calls with Sideband, MeshChatX and Columba users (Loom Voice)",
+   "version": "0.6.1",
+   "license": "CC BY-NC-ND 4.0 (no commercial use, no changes)",
+   "license_url": "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+   "site": "https://pypi.org/project/lxst/0.6.1/",
+   "file_type": "the .whl file (one file, for any machine)",
+   "url": "https://files.pythonhosted.org/packages/87/70/c529861fbc98398195956c687994060c825eb5854c9e40d94492f47b54ad/lxst-0.6.1-py3-none-any.whl",
+   "sha256": "824abfb95a8ed38adf9eb81cf19f8b320ece8376992cc1528fb31e72c8798998",
+   "install": "wheel",
+   "needed_by": [
+    "voice_",
+    "rooms_",
+    "voicemail_"
+   ],
+   "module": "LXST"
+  }
+ ]
 }

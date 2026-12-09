@@ -11,6 +11,11 @@ def setup(ctx):
     viewer = ctx.need("viewer")
     tr = Translate(ctx.data_dir)
 
+    def add_model(path):                             # a model from a translation data pack (MeshFu's data packs)
+        a, b = tr.add_file(path)
+        return {"from": a, "to": b}
+    ctx.offer("add_model", add_model)
+
     @ctx.router.get("/api/translate")
     def status(who=viewer):
         """The engine, the installed language models and the languages they cover."""

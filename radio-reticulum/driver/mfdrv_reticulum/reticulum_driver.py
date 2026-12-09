@@ -112,8 +112,12 @@ class ReticulumDriver(Driver):
         env = dict(os.environ, LOOM_TOKEN=self.token,              # not on the command line, where any user could read it
                    MESHFU_PARENT_PID=str(os.getpid()))            # Loom stops when this process is gone, even mid-restart
         import meshfu_loom as _loom                              # where Loom is: a plugin's own site folder, as a rule
-        where = os.path.dirname(os.path.dirname(os.path.abspath(_loom.__file__)))
-        env["PYTHONPATH"] = where + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        where = [os.path.dirname(os.path.dirname(os.path.abspath(_loom.__file__)))]
+        try:                                                     # and the rest of the plugin's path (parts fetched with Get it, LXST)
+            where += [p for p in json.loads(os.environ.get("MESHFU_DRIVER") or "{}").get("paths", []) if p not in where]
+        except ValueError:
+            pass
+        env["PYTHONPATH"] = os.pathsep.join(where + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                      env=env, preexec_fn=_die_with_parent)
         self.ready = threading.Event()
