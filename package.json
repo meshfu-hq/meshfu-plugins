@@ -11,6 +11,7 @@
     "vite": "^6.0.0"
   },
   "dependencies": {
+    "maplibre-gl": "^4.7.1",
     "uplot": "^1.6.32"
   }
 }

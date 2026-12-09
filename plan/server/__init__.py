@@ -1,0 +1,290 @@
+"""Plan and print: route planning (BRouter, served from here), saved routes and their guidance, paper maps through the
+map print worker, offline map exports. Uses only ctx (interface version 2). Offers its routes and exports to other
+plugins and to MeshFu (services plan.routes, plan.route, plan.route_files, plan.exports, plan.export_path)."""
+import asyncio, json, os, re, threading, types
+
+from fastapi import Body, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+
+from . import maps as M
+from . import planner as P
+
+SCHEMA = ("CREATE TABLE IF NOT EXISTS routes (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, profile TEXT, stops TEXT NOT NULL, line TEXT NOT NULL, "
+          "length_m REAL, ascend_m REAL, time_s REAL, created REAL, who TEXT, planner TEXT, updated REAL)")
+
+
+class Db:
+    """The plugin's own database, with the few calls the map service uses (as MeshFu's store has them)."""
+
+    def __init__(self, db):
+        self.db, self.lock = db, threading.Lock()
+        db.execute(SCHEMA)
+        have = {r[1] for r in db.execute("PRAGMA table_info(routes)").fetchall()}
+        for col, kind in (("planner", "TEXT"), ("updated", "REAL")):        # a table taken over from an older MeshFu
+            if col not in have:
+                db.execute("ALTER TABLE routes ADD COLUMN %s %s" % (col, kind))
+
+    def _run(self, sql, args=()):
+        with self.lock:
+            return self.db.execute(sql, args)
+
+    def _all(self, sql, args=()):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(sql, args).fetchall()]
+
+    def _one(self, sql, args=()):
+        rows = self._all(sql, args)
+        return rows[0] if rows else None
+
+
+def setup(ctx):
+    viewer, operator = ctx.need("viewer"), ctx.need("operator")
+    M.CTX = ctx
+    dep = ctx.deployment()
+    conf = types.SimpleNamespace(router=dep.get("router") or "", printer=dep.get("printer") or "", tiles=bool(dep.get("tiles")), tiles_attribution=dep.get("tiles_attribution") or "",
+                                 export_dir=os.path.join(ctx.data_dir, "exports"), planner_base=ctx.data_dir, planner_site=dep.get("planner_site") or "",
+                                 planner_profiles=dep.get("planner_profiles") or "", routed=ctx.routed, tile=ctx.tile)
+    old_exports = os.path.join(os.path.dirname(os.path.dirname(ctx.data_dir)), "exports")
+    if os.path.isdir(old_exports) and not os.path.isdir(conf.export_dir):        # MeshFu's own export folder, taken over once
+        try:
+            os.rename(old_exports, conf.export_dir)
+        except OSError:
+            pass
+    maps = M.Maps(conf, Db(ctx.db()))
+
+    class Places:
+        @staticmethod
+        def search(q, limit=8):
+            try:
+                return ctx.places(q, limit)
+            except Exception:
+                return []
+
+        @staticmethod
+        def near(lat, lon):
+            try:
+                return ctx.place_near(lat, lon)
+            except Exception:
+                return None
+
+    def home():
+        try:
+            loc = ctx.location()
+            return {"lat": loc["lat"], "lon": loc["lon"]} if loc and loc.get("lat") is not None else None
+        except Exception:
+            return None
+    planner = P.Planner(conf, Places(), lambda: ctx.layers(), home, ctx.dark)
+    ctx.maps, ctx.planner = maps, planner                           # for tests
+
+    def job(fn):
+        try:
+            return fn()
+        except M.MapsError as e:
+            raise HTTPException(400, str(e))
+
+    async def ajob(coro):
+        try:
+            return await coro
+        except M.MapsError as e:
+            raise HTTPException(400, str(e))
+
+    def route_or_404(route_id):
+        r = maps.route(route_id)
+        if not r:
+            raise HTTPException(404, "Route not found.")
+        return r
+
+    # ---- services for other plugins and for MeshFu (TAK Server packages, Provisioner kits, instance files)
+    ctx.offer("routes", lambda: maps.routes())
+    ctx.offer("route", lambda route_id: maps.route(int(route_id)))
+    ctx.offer("route_files", lambda route_id: (lambda r: {"name": r["name"], "kml": M.kml(r), "gpx": M.gpx(r)} if r else None)(maps.route(int(route_id))))
+    ctx.offer("exports", lambda: maps.exports())
+    ctx.offer("export_path", lambda name: maps.export_path(name))
+
+    # ---- routes
+    @ctx.router.get("/api/plan/about")
+    def about(who=viewer):
+        """What this server can do for planning and printing (a route engine, a print worker, map tiles, printers), the
+        radios that take waypoints, and this server's position (if allowed)."""
+        radios = [{"id": r["id"], "label": r.get("label") or r["id"]} for r in ctx.radios() if "send_waypoint" in (r.get("extras") or []) and r.get("state") == "connected"]
+        return dict(maps.about(), tiles_url="/api/layers/server/{z}/{x}/{y}" if conf.tiles else "", tiles_attribution=conf.tiles_attribution, waypoint_radios=radios, here=home())
+
+    @ctx.router.post("/api/route")
+    async def plan(body: dict = Body(...), who=viewer):
+        """Plan a route through stops [[lon, lat, name?], ...]."""
+        return await ajob(maps.plan(body.get("stops") or [], body.get("profile") or "trekking", body.get("alt") or 0, body.get("nogos")))
+
+    @ctx.router.get("/api/routes")
+    def routes(who=viewer):
+        return maps.routes()
+
+    @ctx.router.post("/api/routes")
+    def save(body: dict = Body(...), who=operator):
+        return job(lambda: maps.route(maps.save_route(body, who["name"])))
+
+    @ctx.router.put("/api/routes/{route_id}")
+    def update(route_id: int, body: dict = Body(...), who=operator):
+        return job(lambda: maps.update_route(route_id, body, who["name"]))
+
+    @ctx.router.post("/api/routes/from-planner")
+    async def from_planner(body: dict = Body(...), who=operator):
+        """Save what the planner page shows as a route, or as the new shape of a saved route (`id`)."""
+        try:
+            parsed = P.parse_hash(body.get("hash"))
+        except P.PlannerError as e:
+            raise HTTPException(e.status, str(e))
+        found = await ajob(maps.plan_as_planned(parsed))
+        row = dict(found, stops=parsed["stops"], profile=parsed["profile"], planner=parsed["planner"], name=body.get("name"))
+        if body.get("id"):
+            return job(lambda: maps.update_route(int(body["id"]), row, who["name"]))
+        return job(lambda: maps.route(maps.save_route(row, who["name"])))
+
+    @ctx.router.get("/api/routes/{route_id}")
+    def route_get(route_id: int, format: str = "", who=viewer):
+        r = route_or_404(route_id)
+        if format in ("gpx", "kml"):
+            return Response((M.gpx if format == "gpx" else M.kml)(r), media_type="application/gpx+xml" if format == "gpx" else "application/vnd.google-earth.kml+xml",
+                            headers={"Content-Disposition": 'attachment; filename="route-%d.%s"' % (route_id, format)})
+        if format == "tak":
+            return Response(M.tak_package(r["name"], {"route.kml": M.kml(r).encode()}), media_type="application/zip",
+                            headers={"Content-Disposition": 'attachment; filename="route-%d-tak.zip"' % route_id})
+        return r
+
+    @ctx.router.post("/api/routes/{route_id}/send")
+    async def send(route_id: int, body: dict = Body(...), who=operator):
+        """Share a route's stops as waypoints on a radio's channel, a few seconds apart (radios:control)."""
+        r = route_or_404(route_id)
+        radio_id = str(body.get("radio") or "")
+        stops = r["stops"][:12]
+
+        async def go():
+            for i, s in enumerate(stops):
+                name = (str(s[2]) if len(s) > 2 and s[2] else ("Start" if i == 0 else "Destination" if i == len(stops) - 1 else "Stop %d" % (i + 1)))[:29]
+                try:
+                    await ctx.call(radio_id, "send_waypoint", name=name, lat=s[1], lon=s[0], description=r["name"][:90], icon="🚩" if i in (0, len(stops) - 1) else "📍",
+                                   expire_hours=float(body.get("hours") or 48), channel=int(body.get("channel") or 0))
+                except Exception:
+                    break
+                await asyncio.sleep(float(body.get("gap") or 4))
+        if not any(x["id"] == radio_id for x in ctx.radios()):
+            raise HTTPException(404, "Radio not found.")
+        asyncio.get_running_loop().create_task(go())
+        return {"stops": len(stops), "more": max(0, len(r["stops"]) - len(stops))}
+
+    @ctx.router.delete("/api/routes/{route_id}")
+    def delete(route_id: int, who=operator):
+        maps.delete_route(route_id)
+        return {"ok": True}
+
+    # ---- paper maps
+    @ctx.router.post("/api/print")
+    async def print_place(body: dict = Body(...), who=operator):
+        try:
+            return await ajob(maps.print_place(body))
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(400, "Provide a location (lat, lon) and a scale.")
+
+    @ctx.router.post("/api/routes/{route_id}/print")
+    async def print_route(route_id: int, body: dict = Body(default={}), who=operator):
+        return await ajob(maps.print_route(route_or_404(route_id), body))
+
+    @ctx.router.get("/api/print/jobs/{job_id}")
+    async def print_job(job_id: str, who=viewer):
+        return await ajob(maps.print_job(job_id))
+
+    @ctx.router.get("/api/print/files/{name}")
+    async def print_file(name: str, who=viewer):
+        return FileResponse(await ajob(maps.print_file(name)), media_type="application/pdf", filename=name)
+
+    @ctx.router.get("/api/paper")
+    async def paper(who=viewer):
+        return await maps.paper_printers()
+
+    @ctx.router.post("/api/print/files/{name}/paper")
+    async def to_paper(name: str, body: dict = Body(...), who=operator):
+        out = await ajob(maps.to_paper(name, body.get("printer"), body.get("copies") or 1))
+        ctx.audit("map sent to a printer: %s on %s" % (name, body.get("printer")), who["name"])
+        return {"text": out}
+
+    # ---- offline map exports
+    @ctx.router.post("/api/exports")
+    async def export_start(body: dict = Body(...), who=operator):
+        return job(lambda: maps.start_export(body))
+
+    @ctx.router.get("/api/exports/jobs/{job_id}")
+    def export_job(job_id: str, who=viewer):
+        if job_id not in maps.jobs:
+            raise HTTPException(404, "Job not found.")
+        return maps.jobs[job_id]
+
+    @ctx.router.get("/api/exports")
+    def exports(who=viewer):
+        return maps.exports()
+
+    @ctx.router.get("/api/exports/{name}")
+    def export_get(name: str, package: str = "", who=viewer):
+        path = job(lambda: maps.export_path(name))
+        if package == "tak":
+            return Response(M.tak_package(name.rsplit(".", 1)[0], {name: path}), media_type="application/zip",
+                            headers={"Content-Disposition": 'attachment; filename="%s-tak.zip"' % name.rsplit(".", 1)[0]})
+        return FileResponse(path, filename=name)
+
+    @ctx.router.delete("/api/exports/{name}")
+    def export_delete(name: str, who=operator):
+        os.remove(job(lambda: maps.export_path(name)))
+        return {"ok": True}
+
+    # ---- the route planner (BRouter-Web, served from here at /plan/)
+    def answer(out):
+        status, kind, data = out
+        return Response(data, status_code=status, media_type=kind.split(";")[0], headers={"Cache-Control": "no-store"})
+
+    async def pjob(fn):
+        try:
+            out = fn()
+            return await out if asyncio.iscoroutine(out) else out
+        except P.PlannerError as e:
+            raise HTTPException(e.status, str(e))
+
+    @ctx.router.get("/api/planner")
+    def planner_about(who=viewer):
+        return planner.about()
+
+    @ctx.router.get("/plan/config.js")
+    def planner_config(who=viewer):
+        return Response(planner.config_js(), media_type="text/javascript", headers={"Cache-Control": "no-store"})
+
+    @ctx.router.get("/plan/keys.js")
+    def planner_keys(who=viewer):
+        return Response(planner.keys_js(), media_type="text/javascript")
+
+    @ctx.router.api_route("/plan/route/{path:path}", methods=["GET", "POST"])
+    async def planner_route(path: str, request: Request, who=viewer):
+        data = await request.body() if request.method == "POST" else None
+        return answer(await pjob(lambda: planner.route(path, request.url.query, data, request.headers.get("content-type"))))
+
+    @ctx.router.get("/plan/tiles/{path:path}")
+    async def planner_tiles(path: str, request: Request, who=viewer):
+        return answer(await pjob(lambda: planner.tile_at(path, request.url.query)))
+
+    @ctx.router.api_route("/plan/print/{path:path}", methods=["GET", "POST"])
+    async def planner_print(path: str, request: Request, who=viewer):
+        data = await request.body() if request.method == "POST" else None
+        return answer(await pjob(lambda: planner.printer(path, data, request.headers.get("content-type"))))
+
+    @ctx.router.get("/plan/profiles2/{name}")
+    async def planner_profile(name: str, who=viewer):
+        return Response(await pjob(lambda: planner.profile(name)), media_type="text/plain")
+
+    @ctx.router.get("/plan/geocode/search")
+    def planner_geocode(q: str = "", limit: int = 8, who=viewer):
+        return planner.geocode(q, max(1, min(limit, 20)))
+
+    @ctx.router.get("/plan/geocode/reverse")
+    def planner_reverse(lat: float = 0, lon: float = 0, who=viewer):
+        return planner.reverse(lat, lon)
+
+    @ctx.router.get("/plan/{path:path}")
+    async def planner_file(path: str = "", who=viewer):
+        data, kind = await pjob(lambda: planner.file(path))
+        return Response(data, media_type=kind, headers={"Cache-Control": "no-cache"})
