@@ -424,6 +424,172 @@ class ReticulumDriver(Driver):
         self._api("POST", "/api/propagation/sync")
         return "Sync requested. Waiting messages will arrive from the propagation node."
 
+    # ---- the node's own settings: everything Loom lets its owner set, by section, plus each interface ------------
+    PRECISION_WORDS = {32: "Exact", 19: "About 45 m", 18: "About 90 m", 17: "About 180 m", 16: "About 360 m", 15: "About 730 m",
+                       14: "About 1.5 km", 13: "About 3 km", 12: "About 6 km", 11: "About 12 km", 10: "About 23 km"}
+    START_KEYS = ("transport", "public", "loglevel", "allow_pipe_interface")      # take effect when Loom restarts
+
+    @staticmethod
+    def _field(key, section, label, f, value):
+        """One of Loom's interface fields in MeshFu's settings form."""
+        kind = f.get("kind")
+        out = {"key": key, "section": section, "label": label, "value": value, "hint": f.get("help") or ""}
+        if kind == "bool":
+            out.update(kind="bool", value=bool(value if value is not None else f.get("default")))
+        elif kind == "choice":
+            ch = f.get("choices") or ()
+            ch = list(ch.items()) if isinstance(ch, dict) else ch
+            pairs = [[c[0], c[1]["title"] if isinstance(c[1], dict) else str(c[1])] if isinstance(c, (list, tuple)) else [c, str(c).replace("_", " ")] for c in ch]
+            out.update(kind="choice", choices=pairs, strings=any(isinstance(c[0], str) for c in pairs))
+            if value is None:
+                out["value"] = f.get("default")
+        elif kind in ("int", "float", "port"):
+            lo, hi = (1, 65535) if kind == "port" else (f.get("min", 0), f.get("max", 10 ** 10))
+            out.update(kind="number", min=lo if lo is not None else 0, max=hi if hi is not None else 10 ** 10, step=0.1 if kind == "float" else 1)
+            if value is None:
+                out["value"] = f.get("default")
+        elif kind == "secret":
+            out.update(kind="text", secret=True, value="", max=200)
+        elif kind == "list":
+            out.update(kind="text", value=", ".join(map(str, value or [])), max=500, list=True)
+            out["hint"] = ((out["hint"] or "") + " Separate them with commas.").strip()
+        else:
+            out.update(kind="text", value="" if value is None else str(value), max=200)
+        return out
+
+    def settings(self):
+        st = self._api("GET", "/api/settings")
+        loc = self._api("GET", "/api/location")
+        pr = self._api("GET", "/api/propagation")
+        stamps = self._api("GET", "/api/stamps")
+        types = self._api("GET", "/api/interfaces/types").get("types") or {}
+        restart = " Takes effect when the node restarts (MeshFu restarts it on saving)."
+        out = [
+            {"key": "name", "section": "Identity", "label": "Display name", "kind": "text", "value": st.get("name") or "", "max": 40,
+             "hint": "Announced with this node's address."},
+            {"key": "announce_every_min", "section": "Network", "label": "Announce every (minutes)", "kind": "number", "value": st.get("announce_every_min"), "min": 0, "max": 1440,
+             "hint": "0: only when announced by hand. Announces let others find this node; each one uses airtime on LoRa links."},
+            {"key": "transport", "section": "Network", "label": "Route for other nodes (transport)", "kind": "bool", "value": bool(st.get("transport")), "hint": "Off for most nodes." + restart},
+            {"key": "public", "section": "Network", "label": "Join the public Reticulum network", "kind": "bool", "value": bool(st.get("public")),
+             "hint": "Links to community hubs on the internet. Anyone on the public network can then reach this node." + restart},
+            {"key": "propagation_node", "section": "Propagation", "label": "Propagation node (address)", "kind": "text", "value": st.get("propagation_node") or "", "max": 32,
+             "hint": "Keeps messages for this node while it is away. Empty: none chosen." + (" In use now: %s." % pr["node"] if pr.get("node") else "")},
+            {"key": "propagation_auto", "section": "Propagation", "label": "Pick the nearest one heard when none is chosen", "kind": "bool", "value": bool(pr.get("auto"))},
+            {"key": "propagation_fallback", "section": "Propagation", "label": "Hand a message to it when the person cannot be reached", "kind": "bool", "value": bool(pr.get("fallback"))},
+            {"key": "sync_every_min", "section": "Propagation", "label": "Collect waiting messages every (minutes)", "kind": "number", "value": pr.get("sync_every_min"), "min": 0, "max": 1440,
+             "hint": "0: only by hand."},
+            {"key": "stamp_cost", "section": "Messages", "label": "Work asked of unknown senders (stamp cost)", "kind": "choice", "value": int(stamps.get("cost") or 0),
+             "choices": [[c, "Off" if c == 0 else str(c)] for c in stamps.get("choices") or (0, 8, 12, 16, 20)], "hint": stamps.get("explain") or ""},
+            {"key": "share_location", "section": "Location", "label": "Share this node's location", "kind": "bool", "value": bool(loc.get("share")),
+             "hint": "Off unless you choose it: then nothing about where this node is leaves it."},
+            {"key": "location_precision", "section": "Location", "label": "How exactly, for people with no setting of their own", "kind": "choice", "value": loc.get("precision"),
+             "choices": [[p["bits"], self.PRECISION_WORDS.get(p["bits"], "%s m" % p["meters"])] for p in loc.get("precisions") or []]},
+            {"key": "telemetry_answer", "section": "Location", "label": "Answer requests for it from", "kind": "choice", "value": loc.get("answer"), "strings": True,
+             "choices": [[a, {"nobody": "Nobody", "favorites": "Favorites only", "anyone": "Anyone"}.get(a, a)] for a in loc.get("answer_choices") or ()]},
+            {"key": "telemetry_with_messages", "section": "Location", "label": "Send it with every message", "kind": "bool", "value": bool(loc.get("with_messages"))},
+            {"key": "loglevel", "section": "Advanced", "label": "Log detail (0 to 7)", "kind": "number", "value": st.get("loglevel"), "min": 0, "max": 7, "hint": restart.strip()},
+            {"key": "allow_pipe_interface", "section": "Advanced", "label": "Allow Pipe interfaces (they start a program)", "kind": "bool", "value": bool(st.get("allow_pipe_interface")),
+             "hint": "Off unless you need one." + restart},
+        ]
+        for i in st.get("interfaces") or []:
+            t = types.get(i.get("type")) or {}
+            sec = "Interface: %s" % i.get("name")
+            out.append({"key": "if.%s.type" % i["name"], "section": sec, "label": "Kind", "kind": "text", "value": t.get("title") or i.get("type"),
+                        "off": "Interfaces are added and removed in Loom; their settings are changed here."})
+            for f in t.get("fields") or []:
+                if f.get("loom_only") and f["key"] != "region":
+                    continue
+                fl = self._field("if.%s.%s" % (i["name"], f["key"]), sec, f["label"], f, i.get(f["key"]))
+                if f.get("kind") == "secret":
+                    fl["kept"] = bool(i.get(f["key"] + "_set"))
+                fl["hint"] = ((fl.get("hint") or "") + restart).strip()
+                out.append(fl)
+        return out
+
+    def set_settings(self, values):
+        now = {f["key"]: f for f in self.settings()}
+        want = {}
+        for k, v in values.items():
+            f = now.get(k)
+            if f is None:
+                raise RadioError("Unknown setting: %s" % k)
+            if f.get("off"):
+                raise RadioError("%s cannot be changed here." % f["label"])
+            if f["kind"] == "bool":
+                v = bool(v)
+            elif f["kind"] == "number":
+                try:
+                    v = float(v)
+                except (TypeError, ValueError):
+                    raise RadioError("%s must be a number." % f["label"])
+                if not f["min"] <= v <= f["max"]:
+                    raise RadioError("%s must be %s to %s." % (f["label"], f["min"], f["max"]))
+                v = int(v) if v == int(v) else v
+            elif f["kind"] == "choice":
+                ok = [c[0] for c in f["choices"]]
+                if v not in ok:
+                    try:
+                        v = type(ok[0])(v) if ok else v
+                    except (TypeError, ValueError):
+                        pass
+                if v not in ok:
+                    raise RadioError("%s: choose one of the choices." % f["label"])
+            else:
+                v = str(v or "").strip()
+                if f.get("secret") and not v:
+                    continue
+                if f.get("list"):
+                    if len(v) > f.get("max", 200):
+                        raise RadioError("%s is too long." % f["label"])
+                    if v != f["value"]:
+                        want[k] = [x.strip() for x in v.split(",") if x.strip()]
+                    continue
+                if len(v) > f.get("max", 200):
+                    raise RadioError("%s is too long." % f["label"])
+            if v != f["value"] or f.get("secret"):
+                want[k] = v
+        if not want:
+            return []
+        done, restart = [], False
+        if "name" in want:
+            self._api("PUT", "/api/settings", {"name": want["name"]})
+            done.append("name")
+        plain = {k: want[k] for k in ("announce_every_min", "transport", "public", "loglevel", "allow_pipe_interface") if k in want}
+        if plain:
+            self._api("PUT", "/api/settings", plain)
+            done.append("network settings")
+            restart = restart or any(k in self.START_KEYS for k in plain)
+        prop = {"propagation_node": "node", "propagation_auto": "auto", "propagation_fallback": "fallback", "sync_every_min": "sync_every_min"}
+        if any(k in want for k in prop):
+            if want.get("propagation_node") and not HASH.match(want["propagation_node"]):
+                raise RadioError("A propagation node's address is 32 hexadecimal characters.")
+            self._api("PUT", "/api/propagation", {b: want[a] for a, b in prop.items() if a in want})
+            done.append("propagation")
+        if "stamp_cost" in want:
+            self._api("PUT", "/api/stamps", {"cost": want["stamp_cost"]})
+            done.append("stamp cost")
+        locs = {"share_location": "share", "location_precision": "precision", "telemetry_answer": "answer", "telemetry_with_messages": "with_messages"}
+        if any(k in want for k in locs):
+            self._api("PUT", "/api/location", {b: want[a] for a, b in locs.items() if a in want})
+            done.append("location sharing")
+        by_if = {}
+        for k, v in want.items():
+            if k.startswith("if."):
+                name, field = k[3:].rsplit(".", 1)
+                by_if.setdefault(name, {})[field] = v
+        if by_if:
+            current = {i["name"]: i for i in self._api("GET", "/api/interfaces").get("interfaces") or []}
+            for name, ch in by_if.items():
+                body = {k: v for k, v in (current.get(name) or {}).items() if k not in ("live", "passphrase", "passphrase_set")}
+                body.update(ch)
+                self._api("PUT", "/api/interfaces/" + urllib.parse.quote(name, safe=""), body)
+                done.append("interface " + name)
+            restart = True
+        if restart:
+            self._api("POST", "/api/restart")
+            done.append("restart of the node")
+        return done
+
     def action(self, name):
         if name != "announce":
             raise RadioError("Unknown action.")

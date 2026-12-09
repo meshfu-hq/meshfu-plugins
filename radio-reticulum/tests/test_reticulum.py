@@ -145,3 +145,43 @@ def test_messages_with_a_loopback_peer(tmp_path):
         asyncio.run(go())
     finally:
         peer.kill()
+
+
+def test_settings_of_the_node(tmp_path):
+    """Every Loom setting and each interface's fields, through the radio's settings; location stays off."""
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()     # nothing listens there: the node runs alone
+
+    async def go():
+        host = DriverHost(lambda rid, p: None, lambda *a: None, limits={"threads": 200})
+        r = host.add("rn1", "reticulum", "rns:127.0.0.1:%d" % port, {"dir": str(tmp_path / "me"), "name": "Tester"})
+        r.start()
+        for _ in range(300):
+            if r.status["state"] == "connected":
+                break
+            await asyncio.sleep(0.1)
+        assert r.status["state"] == "connected", r.status
+        f = {x["key"]: x for x in await r.call("settings")}
+        assert {x["section"] for x in f.values()} >= {"Identity", "Network", "Propagation", "Messages", "Location", "Advanced", "Interface: Reticulum node"}
+        assert f["share_location"]["value"] is False and f["telemetry_with_messages"]["value"] is False and f["allow_pipe_interface"]["value"] is False
+        assert f["if.Reticulum node.target_port"]["value"] == port and f["if.Reticulum node.type"]["off"]
+        done = await r.call("set_settings", values={"name": "Base", "announce_every_min": 60, "stamp_cost": 8, "telemetry_answer": "nobody", "sync_every_min": 5})
+        assert "restart of the node" not in done and "stamp cost" in done
+        f = {x["key"]: x for x in await r.call("settings")}
+        assert (f["name"]["value"], f["announce_every_min"]["value"], f["stamp_cost"]["value"], f["telemetry_answer"]["value"], f["sync_every_min"]["value"]) == ("Base", 60, 8, "nobody", 5)
+        for bad in ({"stamp_cost": 9}, {"announce_every_min": -1}, {"propagation_node": "xyz"}, {"if.Reticulum node.type": "x"}, {"nope": 1}):
+            with pytest.raises(RadioError):
+                await r.call("set_settings", values=bad)
+        done = await r.call("set_settings", values={"if.Reticulum node.target_port": port + 1 if port < 65535 else port - 1})
+        assert done[-1] == "restart of the node"
+        await asyncio.sleep(4)
+        for _ in range(300):                     # Loom restarts; the radio carries on with it
+            await asyncio.sleep(0.2)
+            try:
+                f = {x["key"]: x for x in await r.call("settings")}
+                break
+            except RadioError:
+                f = None
+        assert f and f["if.Reticulum node.target_port"]["value"] != port and f["name"]["value"] == "Base"
+        r.stop()
+
+    asyncio.run(go())
