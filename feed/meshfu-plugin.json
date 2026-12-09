@@ -1,0 +1,32 @@
+{
+  "manifest": 2,
+  "id": "feed",
+  "name": "Data feed",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/feed",
+  "about": "Hands what MeshFu hears to other tools: MQTT for Node-RED, Home Assistant and Grafana, and readings to Harbor Scale",
+  "icon": "📤",
+  "kind": ["server", "page"],
+  "routes": ["/api/feed"],
+  "requires": ["radios:read"],
+  "optional": [
+    {"scope": "messages:read", "why": "publish messages to your MQTT broker"},
+    {"scope": "nodes:read", "why": "publish node updates and name the nodes in Harbor Scale"},
+    {"scope": "packets:read", "why": "publish every packet, if you choose that"},
+    {"scope": "positions:read@all?precision=exact", "why": "include positions in the node updates it publishes (left out without this)"},
+    {"scope": "metrics:read", "why": "push readings (battery, temperature) to Harbor Scale"},
+    {"scope": "messages:send?rate=lora:6/h,hf:3/h,ip:60/h,other:10/h", "why": "let tools send messages through MeshFu, if you choose that"},
+    {"scope": "network:connect@local", "why": "reach an MQTT broker on this machine or your network"},
+    {"scope": "network:connect@any", "why": "reach an MQTT broker on the internet"},
+    {"scope": "internet:fetch@harborscale.com,telemetryharbor.com", "why": "push readings to Harbor Scale"}
+  ],
+  "adopts": ["pref:feed"],
+  "depends": [],
+  "on": false,
+  "lite": false
+}
