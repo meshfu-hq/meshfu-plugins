@@ -41,7 +41,8 @@ def test_on_the_page_and_over_the_mesh(tmp_path):
         c.delete("/api/board/posts/%d" % posts[0]["id"], headers=H)
         assert len(c.get("/api/board/roads", headers=H).json()) == 5
         # the Public page reads it through the board's services
-        assert [x["board"] for x in c.app.state.board.boards()] == ["general", "roads"] and len(c.app.state.board.posts("roads", 2)) == 2
+        svc = c.app.state.phost.services
+        assert [x["board"] for x in svc[("board", "boards")]()] == ["general", "roads"] and len(svc[("board", "posts")](board="roads", limit=2)) == 2
         # a radio that is not opted in is never answered; one that is, is
         rid = c.post("/api/radios", json={"protocol": "demo", "conn": "x", "options": {"period": 3600}}, headers=H).json()["id"]
         for _ in range(100):
