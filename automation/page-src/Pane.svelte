@@ -1,0 +1,137 @@
+<script lang="ts">
+  // The Automation plugin's pane: rules, areas and notification addresses. Administrators only.
+  // (a plugin now: it reaches MeshFu only through `meshfu`, the page interface, version 2; the radios, channels and
+  // nodes it offers come with its own view, as far as its grants allow)
+  let { meshfu }: { meshfu: any } = $props()
+  const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
+  const say = (t: string) => meshfu.say(t)
+  async function attempt<T>(fn: () => Promise<T>): Promise<T | null> { try { return await fn() } catch (e: any) { say(e?.message || String(e)); return null } }
+  const radios = $derived<any[]>(v?.radios || [])
+  const nodeName = (rid: string, id: string) => (v?.nodes?.[rid] || []).find((n: any) => n.id === id)?.name || id
+
+  let v: any = $state(null), edit: any = $state(null), area = $state({ name: '', where: '', radius_m: 500 }), dest = $state({ name: '', url: '' })
+  const admin = meshfu.me().role === 'admin'
+  const WHEN: [string, string][] = [['message', 'a message arrives'], ['new_node', 'a node is heard for the first time'], ['enter', 'a node enters an area'], ['leave', 'a node leaves an area'],
+    ['battery', 'a node\'s battery falls to a level'], ['alert', 'the server raises an operational alert']]
+  const THEN: [string, string][] = [['reply', 'answer the sender directly'], ['send', 'send a message'], ['alert', 'show an alert on the page'], ['notify', 'send a notification outside']]
+  const stamp = (t: number) => meshfu.format.date(t) + ' ' + meshfu.format.time(t)
+  async function load() { v = (await attempt(() => api('/api/automation'))) || v }
+  async function put(body: any, done = 'Saved.') { const out = await attempt(() => api('/api/automation', 'PUT', body)); if (out) { v = out; say(done) } return out }
+  $effect(() => { if (admin) load() })
+
+  const blank = () => ({ id: '', name: '', on: true, rest_s: 300, when: { type: 'message', radio: '', who: 'all', where: 'any', channel: 0, contains: '', sender: '', area: v?.areas[0]?.id || '', below: 20 },
+    then: { type: 'reply', text: '', radio: radios[0]?.id || '', channel: 1, peer: '', to: v?.notify[0]?.id || '', target: 'channel' } })
+  function open(r?: any) { edit = r ? { ...blank(), ...JSON.parse(JSON.stringify(r)), when: { ...blank().when, ...r.when }, then: { ...blank().then, ...r.then, target: r.then.peer ? 'node' : 'channel' } } : blank() }
+  async function saveRule(e: Event) {
+    e.preventDefault()
+    const r = JSON.parse(JSON.stringify(edit))
+    if (r.then.target === 'channel') r.then.peer = ''
+    const rules = r.id ? v.rules.map((x: any) => (x.id === r.id ? r : x)) : [...v.rules, r]
+    if (await put({ rules })) edit = null
+  }
+  const privateChannels = (rid: string) => ((radios.find((r: any) => r.id === rid)?.channels || []) as any[]).filter((c) => c.private)
+  const areaName = (id: string) => v.areas.find((a: any) => a.id === id)?.name || '?'
+  function words(r: any) {
+    const w = r.when, t = r.then, radio = w.radio ? ` on ${radios.find((x: any) => x.id === w.radio)?.label || w.radio}` : ''
+    const when = w.type === 'message' ? `a ${w.where === 'direct' ? 'direct ' : w.where === 'channel' ? 'channel ' : ''}message arrives${radio}${w.contains ? ` containing "${w.contains}"` : ''}${w.sender ? ` from "${w.sender}"` : ''}`
+      : w.type === 'new_node' ? `a node is first heard${radio}` : w.type === 'enter' ? `a node enters ${areaName(w.area)}` : w.type === 'leave' ? `a node leaves ${areaName(w.area)}`
+      : w.type === 'battery' ? `a battery falls to ${w.below}%` : 'the server raises an alert'
+    const then = t.type === 'reply' ? 'answer the sender' : t.type === 'send' ? `send to ${t.peer ? nodeName(t.radio, t.peer) : 'a private channel'}` : t.type === 'alert' ? 'show an alert' : `notify ${v.notify.find((n: any) => n.id === t.to)?.name || '?'}`
+    return `When ${when}, ${then}: "${t.text}"`
+  }
+  async function addArea(e: Event) {
+    e.preventDefault()
+    const m = area.where.split(/[,\s]+/).filter(Boolean).map(Number)
+    if (m.length !== 2 || m.some(isNaN)) return say('Enter the center as latitude, longitude. Example: 46.5, 7.9')
+    if (await put({ areas: [...v.areas, { name: area.name, lat: m[0], lon: m[1], radius_m: area.radius_m }] })) area = { name: '', where: '', radius_m: 500 }
+  }
+  async function addDest(e: Event) { e.preventDefault(); if (await put({ notify: [...v.notify, { name: dest.name, url: dest.url }] })) dest = { name: '', url: '' } }
+  const fix = $derived(v?.fix)
+</script>
+
+<div class="page">
+  <h2>Automation</h2>
+  {#if !admin}<p class="soft">An administrator sets up automation.</p>
+  {:else if !v}<p class="soft">Loading…</p>
+  {:else}
+    <p class="small soft">Rules that act by themselves. A rule never fires on what MeshFu itself sent or on another feature's commands, answers only the sender directly, and may send only to a private channel or to one node, never onto an open channel. Each rule rests at least a minute after firing. While MeshFu is dark nothing is sent.</p>
+    <div class="card">
+      <h3>Rules ({v.rules.length} of {v.limits.rules})</h3>
+      {#each v.rules as r (r.id)}
+        <div class="row line"><label class="row pick" title="On or off"><input type="checkbox" checked={r.on} onchange={(e) => put({ rules: v.rules.map((x: any) => (x.id === r.id ? { ...x, on: e.currentTarget.checked } : x)) }, e.currentTarget.checked ? 'Rule on.' : 'Rule off.')} /></label>
+          <div class="grow"><strong translate="no">{r.name}</strong><div class="small soft">{words(r)}</div></div>
+          <button onclick={() => open(r)}>Edit</button><button class="danger" onclick={() => { if (confirm(`Delete the rule "${r.name}"?`)) put({ rules: v.rules.filter((x: any) => x.id !== r.id) }, 'Deleted.') }}>Delete</button></div>
+      {:else}<p class="soft">No rules yet.</p>{/each}
+      {#if !edit}<button class="primary" onclick={() => open()}>New rule</button>
+      {:else}
+        <form class="rule" onsubmit={saveRule}>
+          <label for="rn">Name</label><input id="rn" bind:value={edit.name} maxlength="60" required />
+          <label for="rw">When</label>
+          <select id="rw" bind:value={edit.when.type} onchange={() => { if (edit.when.type !== 'message' && edit.then.type === 'reply') edit.then.type = 'alert' }}>{#each WHEN as [id, t]}<option value={id}>{t}</option>{/each}</select>
+          {#if edit.when.type !== 'alert'}<label for="rr">On radio</label><select id="rr" bind:value={edit.when.radio}><option value="">Any radio</option>{#each radios as r (r.id)}<option value={r.id}>{r.label || r.id}</option>{/each}</select>{/if}
+          {#if edit.when.type === 'message'}
+            <label for="rh">Kind of message</label><select id="rh" bind:value={edit.when.where}><option value="any">Any</option><option value="direct">Direct messages only</option><option value="channel">One channel</option></select>
+            {#if edit.when.where === 'channel'}<label for="rc">Channel number</label><input id="rc" type="number" min="0" max="255" bind:value={edit.when.channel} />{/if}
+            <label for="rt">Containing (optional)</label><input id="rt" bind:value={edit.when.contains} maxlength="80" placeholder="any text" />
+            <label for="rs">From a node whose name or identifier contains (optional)</label><input id="rs" bind:value={edit.when.sender} maxlength="80" placeholder="anyone" translate="no" />
+          {:else if edit.when.type === 'enter' || edit.when.type === 'leave'}
+            <label for="ra">Area</label><select id="ra" bind:value={edit.when.area}>{#each v.areas as a (a.id)}<option value={a.id}>{a.name}</option>{:else}<option value="">Make an area below first</option>{/each}</select>
+          {:else if edit.when.type === 'battery'}
+            <label for="rb">At or below (%)</label><input id="rb" type="number" min="1" max="99" bind:value={edit.when.below} />
+          {/if}
+          {#if edit.when.type !== 'message' && edit.when.type !== 'alert'}<label for="ro">Which nodes</label><select id="ro" bind:value={edit.when.who}><option value="all">Every node</option><option value="ours">Our own nodes and team members</option></select>{/if}
+          <label for="rd">Then</label>
+          <select id="rd" bind:value={edit.then.type}>{#each THEN.filter(([id]) => (id !== 'reply' || edit.when.type === 'message') && (id !== 'alert' || edit.when.type !== 'alert')) as [id, t]}<option value={id}>{t}</option>{/each}</select>
+          {#if edit.then.type === 'send'}
+            <label for="rx">On radio</label><select id="rx" bind:value={edit.then.radio}>{#each radios as r (r.id)}<option value={r.id}>{r.label || r.id}</option>{/each}</select>
+            <label for="ry">To</label><select id="ry" bind:value={edit.then.target}><option value="channel">A private channel</option><option value="node">One node</option></select>
+            {#if edit.then.target === 'channel'}<label for="rz">Channel</label><select id="rz" bind:value={edit.then.channel} translate="no">{#each privateChannels(edit.then.radio) as c (c.index)}<option value={c.index}>{c.name || 'channel ' + c.index}</option>{:else}<option value={-1}>This radio has no private channel</option>{/each}</select>
+            {:else}<label for="rp">Node</label><select id="rp" bind:value={edit.then.peer} translate="no"><option value="">Choose…</option>{#each v.nodes?.[edit.then.radio] || [] as n (n.id)}<option value={n.id}>{n.name}</option>{/each}</select>{/if}
+          {:else if edit.then.type === 'notify'}
+            <label for="rq">To</label><select id="rq" bind:value={edit.then.to}>{#each v.notify as n (n.id)}<option value={n.id}>{n.name}</option>{:else}<option value="">Add a notification address below first</option>{/each}</select>
+          {/if}
+          <label for="re">Text</label><input id="re" bind:value={edit.then.text} maxlength="180" required placeholder={'{node} ...'} />
+          <p class="small soft">Filled in when the rule fires: <code>{'{node}'}</code> <code>{'{id}'}</code> <code>{'{text}'}</code> <code>{'{area}'}</code> <code>{'{battery}'}</code> <code>{'{radio}'}</code> <code>{'{time}'}</code>.</p>
+          <label for="rf">Rest after firing (seconds, 60 or more)</label><input id="rf" type="number" min="60" max="86400" bind:value={edit.rest_s} style="max-width:10em" />
+          <div class="row"><button class="primary">Save rule</button><button type="button" onclick={() => (edit = null)}>Cancel</button></div>
+        </form>
+      {/if}
+    </div>
+    <div class="card">
+      <h3>Areas</h3>
+      {#each v.areas as a (a.id)}
+        <div class="row line"><span class="grow"><strong translate="no">{a.name}</strong> <span class="small soft">· within {a.radius_m >= 1000 ? (a.radius_m / 1000).toFixed(1) + ' km' : a.radius_m + ' m'} of {a.lat.toFixed(4)}, {a.lon.toFixed(4)}</span></span>
+          <button class="danger" onclick={() => { if (confirm(`Delete the area "${a.name}"? Rules that use it are switched off.`)) put({ areas: v.areas.filter((x: any) => x.id !== a.id) }, 'Deleted.') }}>Delete</button></div>
+      {:else}<p class="soft">No areas yet. An area is a circle; rules can act when a node enters or leaves it.</p>{/each}
+      <form class="row wrap" onsubmit={addArea}>
+        <input bind:value={area.name} placeholder="Name" maxlength="40" required aria-label="Area name" style="max-width:12em" />
+        <input bind:value={area.where} placeholder="Latitude, longitude" required aria-label="Center: latitude, longitude" style="max-width:16em" />
+        <select bind:value={area.radius_m} aria-label="Radius" style="width:auto">{#each [100, 250, 500, 1000, 2000, 5000, 10000, 25000] as m}<option value={m}>{m >= 1000 ? m / 1000 + ' km' : m + ' m'}</option>{/each}</select>
+        {#if fix}<button type="button" onclick={() => (area.where = fix.lat.toFixed(5) + ', ' + fix.lon.toFixed(5))}>Use the home base</button>{/if}
+        <button class="primary">Add area</button></form>
+    </div>
+    <div class="card">
+      <h3>Notifications outside</h3>
+      <p class="small soft">One address per place to notify, in the form the Apprise project uses (for example <code>ntfy://topic</code>, <code>mailto://user:password@example.com</code>, <code>signal://…</code>, <code>matrix://…</code>). An address can hold a password: it is stored sealed and never shown again. {#if !v.apprise}<strong>The apprise package is not installed on this server, so nothing can be sent yet.</strong>{/if}</p>
+      {#each v.notify as n (n.id)}
+        <div class="row line"><span class="grow" translate="no">{n.name}</span>
+          <button onclick={async () => { if (await attempt(() => api(`/api/automation/notify/${n.id}/test`, 'POST'))) say('Test notification sent.') }}>Send a test</button>
+          <button class="danger" onclick={() => { if (confirm(`Delete "${n.name}"? Rules that notify it are switched off.`)) put({ notify: v.notify.filter((x: any) => x.id !== n.id) }, 'Deleted.') }}>Delete</button></div>
+      {:else}<p class="soft">None yet.</p>{/each}
+      <form class="row wrap" onsubmit={addDest}><input bind:value={dest.name} placeholder="Name (for example My phone)" maxlength="40" required aria-label="Name" style="max-width:14em" />
+        <input bind:value={dest.url} placeholder="service://…" required aria-label="Notification address" autocomplete="off" translate="no" /><button class="primary">Add</button></form>
+    </div>
+    <div class="card">
+      <h3>What the rules did <button class="mini" onclick={load}>Refresh</button></h3>
+      {#each v.log as l (l.t + l.rule)}<div class="line small"><span class="soft">{stamp(l.t)}</span> <strong translate="no">{l.rule}</strong>: {l.what}</div>{:else}<p class="soft">Nothing yet since the server started.</p>{/each}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .page { flex: 1; overflow-y: auto; padding: 1em; display: flex; flex-direction: column; gap: 0.8em; max-width: 52em; }
+  .line { padding: 0.35em 0; border-bottom: 1px solid var(--line); } .line button { padding: 0.15em 0.6em; }
+  .pick { margin: 0; } .pick input { width: auto; } .wrap { flex-wrap: wrap; }
+  .rule { border: 1px solid var(--line); border-radius: 8px; padding: 0.7em; margin-top: 0.6em; display: flex; flex-direction: column; gap: 0.25em; } .rule label { margin: 0.4em 0 0; }
+  form { margin-top: 0.6em; }
+</style>

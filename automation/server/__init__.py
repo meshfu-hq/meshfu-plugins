@@ -1,0 +1,394 @@
+"""The Automation plugin: things MeshFu does by itself when something happens. Off by default; every rule is off until made.
+
+  rules       when ... then ...
+              when:  a message arrives (on a radio, a channel or direct, containing some words, from some node)
+                     a node is heard for the first time
+                     a node enters or leaves an area
+                     a node's battery falls to a level
+                     the server raises an operational alert
+              then:  answer the sender directly, send a message to a channel or a node, raise an alert on the page,
+                     or send a notification outside (below)
+  areas       named circles on the map (geofences) for the enter and leave rules
+  outside     notifications through Apprise (github.com/caronc/apprise, BSD), which reaches e-mail, ntfy, Signal,
+              Matrix, Telegram, Pushover and many more from one address each. Addresses hold secrets and are sealed.
+
+What keeps this from becoming a nuisance on the air:
+  - a rule never fires on what MeshFu itself sent, on a bridged message, or on a message that is a command of another
+    feature (MECP reports, bulletin board commands, game moves);
+  - an answer to a message goes to its sender directly, never back onto a channel;
+  - a message may only be sent to a private channel or to one node, never onto an open channel;
+  - each rule rests at least a minute after it fired (longer if set), and everything sent goes through the radio's
+    airtime gate as automatic traffic;
+  - while MeshFu is dark nothing is sent and nothing is notified.
+
+In a text, {node} is the name of the node concerned, {id} its identifier, {text} the message, {area} the area,
+{battery} the level, {radio} the radio, {time} the time.
+
+Uses only ctx (interface version 2): what it hears and does follows its grants; notifications reach outside through
+connections MeshFu opens and checks (ctx.routed, network:connect); addresses are sealed for this plugin alone.
+"""
+import asyncio, json, math, re, secrets, time
+
+from fastapi import Body, HTTPException
+
+WHEN = ("message", "new_node", "enter", "leave", "battery", "alert")
+THEN = ("reply", "send", "alert", "notify")
+DEFAULTS = {"rules": [], "areas": [], "notify": []}
+MAX_RULES, MAX_AREAS, MAX_NOTIFY, MIN_REST_S = 40, 30, 8, 60
+NOT_OURS = re.compile(r"^(MECP/|BB( |$)|CHESS |CHECKERS |invite(_accepted|_rejected)?\b|left_game$|playAgain|[XO]:[0-8]$)", re.I)
+
+
+class AutomationError(Exception):
+    pass
+
+
+def meters(lat1, lon1, lat2, lon2):
+    p = math.pi / 180
+    h = math.sin((lat2 - lat1) * p / 2) ** 2 + math.cos(lat1 * p) * math.cos(lat2 * p) * math.sin((lon2 - lon1) * p / 2) ** 2
+    return 12742017.6 * math.asin(min(1, math.sqrt(h)))
+
+
+def _int(v, lo, hi, default):
+    try:
+        return max(lo, min(hi, int(float(v))))
+    except (TypeError, ValueError):
+        return default
+
+
+class Automation:
+    def __init__(self, ctx, notifier=None):
+        self.ctx, self._notifier = ctx, notifier
+        self._loop, self._fired, self._inside, self._known, self._battery = None, {}, {}, None, {}
+        self.log = []                               # the last things done: [{t, rule, what}]
+        self.running = False
+        db = self.db = ctx.db()
+        db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)")
+        if not db.execute("SELECT 1 FROM kv WHERE key='conf'").fetchone():
+            try:
+                old = db.execute("SELECT value FROM adopted WHERE name='automation'").fetchone()
+            except Exception:
+                old = None
+            if old:
+                db.execute("INSERT INTO kv (key, value) VALUES ('conf', ?)", (old[0],))
+        for kind in ("message", "node", "alert"):
+            ctx.on(kind, lambda radio, data, kind=kind: self._on_event(radio, kind, data))
+
+    def start(self):
+        self._loop = asyncio.get_running_loop()
+        self.running = True
+        known = set()
+        for r in self._radios():
+            try:
+                known |= {(r["id"], n["node_id"]) for n in self.ctx.nodes(r["id"])}
+            except Exception:
+                pass
+        self._known = known
+
+    def stop(self):
+        self.running = False
+
+    def _radios(self):
+        try:
+            return self.ctx.radios()
+        except Exception:
+            return []
+
+    def _radio(self, rid):
+        return next((r for r in self._radios() if r["id"] == rid), None)
+
+    # ---- settings
+    def conf(self):
+        row = self.db.execute("SELECT value FROM kv WHERE key='conf'").fetchone()
+        c = dict(DEFAULTS, **(json.loads(row[0]) if row else {}))
+        return {"rules": list(c["rules"]), "areas": list(c["areas"]), "notify": list(c["notify"])}
+
+    def choices(self):
+        """What the page offers to choose from: radios with their private channels, and nodes heard lately."""
+        radios, nodes, since = [], {}, time.time() - 30 * 86400
+        for r in self._radios():
+            try:
+                chans = [{"index": c["index"], "name": c.get("name") or "", "private": bool(c.get("private"))} for c in self.ctx.channels(r["id"]) if c.get("index") is not None]
+            except Exception:
+                chans = []
+            radios.append({"id": r["id"], "label": r.get("label") or r["id"], "channels": chans})
+            try:
+                nodes[r["id"]] = sorted(({"id": n["node_id"], "name": n.get("nickname") or n.get("long_name") or n.get("short_name") or n["node_id"]}
+                                         for n in self.ctx.nodes(r["id"]) if (n.get("last_heard") or 0) > since), key=lambda x: x["name"].lower())[:500]
+            except Exception:
+                nodes[r["id"]] = []
+        try:
+            loc = self.ctx.location()
+            fix = {"lat": loc["lat"], "lon": loc["lon"]} if loc and loc.get("lat") is not None else None
+        except Exception:
+            fix = None
+        return {"radios": radios, "nodes": nodes, "fix": fix}
+
+    def view(self):
+        c = self.conf()
+        try:
+            import apprise      # noqa: F401
+            have = True
+        except ImportError:
+            have = False
+        return dict({"rules": c["rules"], "areas": c["areas"], "notify": [{"id": n["id"], "name": n["name"]} for n in c["notify"]], "log": self.log[-40:][::-1], "apprise": have,
+                     "limits": {"rules": MAX_RULES, "areas": MAX_AREAS, "notify": MAX_NOTIFY, "rest_s": MIN_REST_S}, "granted": self.ctx.granted()}, **self.choices())
+
+    def _channel_ok(self, radio_id, index):
+        ch = next((c for c in self.ctx.channels(radio_id) if c["index"] == index), None)
+        if ch is None:
+            raise AutomationError("That channel is not on the radio.")
+        if not ch.get("private"):
+            raise AutomationError("A rule may send to a private channel or to one node, never onto an open channel.")
+
+    def _rule(self, body, areas, notify):
+        when, then = body.get("when") or {}, body.get("then") or {}
+        if when.get("type") not in WHEN or then.get("type") not in THEN:
+            raise AutomationError("Choose what the rule waits for and what it then does.")
+        name = str(body.get("name") or "").strip()[:60]
+        if not name:
+            raise AutomationError("Give the rule a name.")
+        w = {"type": when["type"], "radio": str(when.get("radio") or "")[:20], "who": when.get("who") if when.get("who") in ("ours", "all") else "all"}
+        if w["radio"] and not self._radio(w["radio"]):
+            raise AutomationError("That radio no longer exists.")
+        if w["type"] == "message":
+            w.update(where=when.get("where") if when.get("where") in ("any", "direct", "channel") else "any", contains=str(when.get("contains") or "").strip()[:80], sender=str(when.get("sender") or "").strip()[:80])
+            if w["where"] == "channel":
+                w["channel"] = _int(when.get("channel"), 0, 255, 0)
+        if w["type"] in ("enter", "leave"):
+            w["area"] = str(when.get("area") or "")
+            if w["area"] not in {a["id"] for a in areas}:
+                raise AutomationError("Choose an area for the rule.")
+        if w["type"] == "battery":
+            w["below"] = _int(when.get("below"), 1, 99, 20)
+        t = {"type": then["type"], "text": " ".join(str(then.get("text") or "").split())[:180]}
+        if t["type"] == "reply" and w["type"] != "message":
+            raise AutomationError("Only a message can be answered.")
+        if t["type"] in ("reply", "send", "alert", "notify") and not t["text"]:
+            raise AutomationError("Write the text the rule sends or shows.")
+        if t["type"] == "send":
+            t["radio"], t["peer"] = str(then.get("radio") or ""), str(then.get("peer") or "").strip()[:80] or None
+            if not self._radio(t["radio"]):
+                raise AutomationError("Choose the radio to send on.")
+            if not t["peer"]:
+                t["channel"] = _int(then.get("channel"), 0, 255, 0)
+                self._channel_ok(t["radio"], t["channel"])
+        if t["type"] == "notify":
+            t["to"] = str(then.get("to") or "")
+            if t["to"] not in {n["id"] for n in notify}:
+                raise AutomationError("Choose where the notification goes.")
+        return {"id": re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("id") or ""))[:24] or "r" + secrets.token_hex(6), "name": name, "on": bool(body.get("on", True)), "when": w, "then": t,
+                "rest_s": _int(body.get("rest_s"), MIN_REST_S, 86400, 300)}
+
+    def save(self, body):
+        """Take the whole of rules, areas or notification addresses, whichever are given."""
+        c = self.conf()
+        if "areas" in body:
+            areas = []
+            for a in (body["areas"] or [])[:MAX_AREAS]:
+                try:
+                    lat, lon, r = float(a["lat"]), float(a["lon"]), float(a["radius_m"])
+                except (KeyError, TypeError, ValueError):
+                    raise AutomationError("An area needs a center and a radius.")
+                name = str(a.get("name") or "").strip()[:40]
+                if not name or abs(lat) > 90 or abs(lon) > 180 or not 20 <= r <= 500000:
+                    raise AutomationError("An area needs a name, a position, and a radius from 20 m to 500 km.")
+                areas.append({"id": re.sub(r"[^A-Za-z0-9_-]", "", str(a.get("id") or ""))[:24] or "a" + secrets.token_hex(6), "name": name, "lat": lat, "lon": lon, "radius_m": round(r)})
+            c["areas"] = areas
+            self._inside = {}
+        if "notify" in body:
+            old, out = {n["id"]: n for n in c["notify"]}, []
+            for n in (body["notify"] or [])[:MAX_NOTIFY]:
+                nid, name, url = str(n.get("id") or ""), str(n.get("name") or "").strip()[:40], str(n.get("url") or "").strip()
+                if not name:
+                    raise AutomationError("Give the notification address a name.")
+                if url:
+                    if not re.match(r"^[a-z][a-z0-9+]{1,20}://\S+$", url) or len(url) > 600:
+                        raise AutomationError("A notification address looks like service://... (see the Apprise list of services).")
+                    sealed = self.ctx.seal(url)
+                elif nid in old:
+                    sealed = old[nid]["url"]            # kept as it was: the page never gets an address back
+                else:
+                    raise AutomationError("Enter the notification address.")
+                out.append({"id": re.sub(r"[^A-Za-z0-9_-]", "", nid)[:24] or "n" + secrets.token_hex(6), "name": name, "url": sealed})
+            c["notify"] = out
+        if "rules" in body:
+            c["rules"] = [self._rule(r, c["areas"], c["notify"]) for r in (body["rules"] or [])[:MAX_RULES]]
+            seen = set()
+            for r in c["rules"]:                        # each rule rests by its own identifier, so no two may share one
+                if r["id"] in seen:
+                    r["id"] = "r" + secrets.token_hex(6)
+                seen.add(r["id"])
+        else:                                           # an area or an address that went away takes its rules' switch with it
+            areas, notes = {a["id"] for a in c["areas"]}, {n["id"] for n in c["notify"]}
+            for r in c["rules"]:
+                if (r["when"].get("area") and r["when"]["area"] not in areas) or (r["then"].get("to") and r["then"]["to"] not in notes):
+                    r["on"] = False
+        self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
+        return self.view()
+
+    # ---- what happens
+    def _on_event(self, radio_id, kind, data):
+        if self._loop is None or self._known is None or not isinstance(data, dict):
+            return
+        new = False
+        if kind == "node" and radio_id and data.get("node_id"):         # kept up even while the plugin is off, so switching it on greets nobody twice
+            new = (radio_id, data["node_id"]) not in self._known
+            self._known.add((radio_id, data["node_id"]))
+        if not self.running:
+            return
+        try:
+            if kind == "message":
+                self._message(radio_id, data)
+            elif kind == "node" and radio_id:
+                self._node(radio_id, data, new)
+            elif kind == "alert":
+                self._match("alert", data.get("radio"), {"node": "", "id": data.get("node_id") or "", "text": "%s: %s" % (data.get("title"), data.get("text"))}, alert=True)
+        except Exception:
+            pass
+
+    def _name(self, radio_id, node_id):
+        n = next((x for x in self.ctx.nodes(radio_id) if x["node_id"] == node_id), None) if node_id else None
+        return (n and (n.get("nickname") or n.get("long_name") or n.get("short_name"))) or node_id or ""
+
+    def _message(self, radio_id, m):
+        text = (m.get("text") or "").strip()
+        if m.get("direction") != "rx" or m.get("emoji") or m.get("relay") or not text or NOT_OURS.match(text) or not m.get("from_id"):
+            return
+        self._match("message", radio_id, {"node": m.get("from_name") or self._name(radio_id, m["from_id"]), "id": m["from_id"], "text": text}, message=m)
+
+    def _node(self, radio_id, n, new=False):
+        key, nid = (radio_id, n.get("node_id")), n.get("node_id")
+        if not nid:
+            return
+        facts = {"node": n.get("nickname") or n.get("long_name") or n.get("short_name") or nid, "id": nid, "text": "", "ours": bool(n.get("owned") or n.get("team"))}
+        if new:
+            self._match("new_node", radio_id, facts)
+        b = n.get("battery")
+        if b is not None:
+            before = self._battery.get(key)
+            self._battery[key] = b
+            for r in self._rules("battery", radio_id):
+                if b <= r["when"]["below"] and (before is None or before > r["when"]["below"]):
+                    self._fire(r, radio_id, dict(facts, battery="%d%%" % round(b)))
+        if n.get("lat") is not None and n.get("lon") is not None:
+            for a in self.conf()["areas"]:
+                inside, was = meters(n["lat"], n["lon"], a["lat"], a["lon"]) <= a["radius_m"], self._inside.get((key, a["id"]))
+                self._inside[(key, a["id"])] = inside
+                if was is None or was == inside:
+                    continue                            # the first position only says where it is; a change is the event
+                for r in self._rules("enter" if inside else "leave", radio_id):
+                    if r["when"]["area"] == a["id"]:
+                        self._fire(r, radio_id, dict(facts, area=a["name"]))
+
+    def _rules(self, kind, radio_id):
+        return [r for r in self.conf()["rules"] if r["on"] and r["when"]["type"] == kind and (not r["when"].get("radio") or r["when"]["radio"] == radio_id)]
+
+    def _match(self, kind, radio_id, facts, message=None, alert=False):
+        for r in self._rules(kind, radio_id):
+            w = r["when"]
+            if message is not None:
+                direct = bool(message.get("peer"))
+                if (w["where"] == "direct" and not direct) or (w["where"] == "channel" and (direct or message.get("channel") != w.get("channel"))):
+                    continue
+                if w["contains"] and w["contains"].lower() not in facts["text"].lower():
+                    continue
+                if w["sender"] and w["sender"].lower() not in ("%s %s" % (facts["node"], facts["id"])).lower():
+                    continue
+            if alert and r["then"]["type"] == "alert":
+                continue                                # an alert that raises an alert would never end
+            self._fire(r, radio_id, facts, message)
+
+    def _fire(self, r, radio_id, facts, message=None):
+        if r["when"].get("who") == "ours" and r["when"]["type"] != "message" and not facts.get("ours", True):
+            return
+        now = time.time()
+        if now - self._fired.get(r["id"], 0) < max(MIN_REST_S, r["rest_s"]):
+            return
+        self._fired[r["id"]] = now
+        words = dict(facts, radio=radio_id or "", time=time.strftime("%H:%M"))
+        text = re.sub(r"\{(\w+)\}", lambda m: str(words.get(m.group(1), m.group(0))), r["then"]["text"])[:200]
+        self._loop.call_soon_threadsafe(lambda: self._loop.create_task(self._do(r, radio_id, text, message)))
+
+    def _note(self, rule, what):
+        self.log.append({"t": time.time(), "rule": rule["name"], "what": what})
+        del self.log[:-200]
+
+    async def _do(self, r, radio_id, text, message):
+        t = r["then"]
+        try:
+            if t["type"] == "alert":
+                self.ctx.alert("rule", text, title=r["name"], radio=radio_id)
+                return self._note(r, "alert shown")
+            if self.ctx.dark():
+                return self._note(r, "not done: MeshFu is dark")
+            if t["type"] == "reply":
+                await self.ctx.send(radio_id, text, peer=message["from_id"])
+                return self._note(r, "answered %s" % (message.get("from_name") or message["from_id"]))
+            if t["type"] == "send":
+                if not t.get("peer"):
+                    self._channel_ok(t["radio"], t["channel"])          # the channel may have been made open since the rule was saved
+                await self.ctx.send(t["radio"], text, channel=t.get("channel") or 0, peer=t.get("peer"))
+                return self._note(r, "message sent")
+            if t["type"] == "notify":
+                dest = next((n for n in self.conf()["notify"] if n["id"] == t["to"]), None)
+                if not dest:
+                    return self._note(r, "not done: the notification address is gone")
+                ok = await self._loop.run_in_executor(None, self._notify, self.ctx.unseal(dest["url"]), r["name"], text)
+                return self._note(r, "notification sent to %s" % dest["name"] if ok else "the notification to %s was not accepted" % dest["name"])
+        except Exception as e:
+            self._note(r, "not done: %s" % (str(e)[:120] or e.__class__.__name__))
+
+    def _notify(self, url, title, text):
+        if self._notifier:
+            return self._notifier(url, title, text)
+        import apprise
+        a = apprise.Apprise()
+        if not a.add(url):
+            return False
+        with self.ctx.routed():                         # its connections are opened by MeshFu, as network:connect allows
+            return bool(a.notify(title="MeshFu: " + title, body=text))
+
+    async def test_notify(self, nid):
+        dest = next((n for n in self.conf()["notify"] if n["id"] == nid), None)
+        if not dest:
+            raise AutomationError("That notification address no longer exists.")
+        if self.ctx.dark():
+            raise AutomationError("MeshFu is dark: nothing is sent outside.")
+        try:
+            ok = await asyncio.get_running_loop().run_in_executor(None, self._notify, self.ctx.unseal(dest["url"]), "test", "This is a test notification from MeshFu.")
+        except ImportError:
+            raise AutomationError("Notifications need the apprise package on the server (pip install apprise).")
+        if not ok:
+            raise AutomationError("The service did not accept the notification. Check the address.")
+        return {"ok": True}
+
+
+def setup(ctx):
+    admin = ctx.need("admin")
+    a = Automation(ctx)
+    ctx.automation = a                                # for tests
+    ctx.on_start(a.start)
+    ctx.on_stop(a.stop)
+
+    @ctx.router.get("/api/automation")
+    def view(who=admin):
+        """Rules, areas, notification addresses (names only), the last things done, and what the page may choose from."""
+        return a.view()
+
+    @ctx.router.put("/api/automation")
+    def change(body: dict = Body(...), who=admin):
+        """Replace the rules, the areas or the notification addresses, whichever are given."""
+        try:
+            out = a.save(body)
+        except AutomationError as e:
+            raise HTTPException(400, str(e))
+        ctx.audit("automation changed: " + ", ".join(k for k in ("rules", "areas", "notify") if k in body), who.get("name"))
+        return out
+
+    @ctx.router.post("/api/automation/notify/{nid}/test")
+    async def test(nid: str, who=admin):
+        """Send a test notification to one address."""
+        try:
+            return await a.test_notify(nid)
+        except AutomationError as e:
+            raise HTTPException(400, str(e))
