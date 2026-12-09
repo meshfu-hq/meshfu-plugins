@@ -1,0 +1,50 @@
+<!-- name: Signal log -->
+<!-- about: Signal quality for each node: the latest packets with their signal readings, and a summary by node -->
+<!-- icon: 📶 -->
+<!-- needs: nodes packets -->
+<h2>Signal log</h2>
+<div class="row small" style="margin-bottom:0.6em"><select id="radio" style="width:auto"></select><span class="soft grow" id="note"></span><button id="csv">Export CSV</button></div>
+<table><thead><tr><th>Node</th><th>Packets</th><th>Latest SNR</th><th>Best</th><th>Worst</th><th>Latest RSSI</th><th>Hops</th><th>Last heard</th></tr></thead><tbody id="rows"></tbody></table>
+<p class="soft" id="none"></p>
+<script>
+  const $ = (id) => document.getElementById(id)
+  let log = [], names = {}
+  const clock = (t) => meshfu.clock(t)
+  function draw() {
+    const by = {}
+    for (const p of log) {
+      if (p.dir !== 'rx' || !p.src || p.snr == null) continue
+      const r = by[p.src] ||= { id: p.src, n: 0, best: -99, worst: 99, snr: null, rssi: null, hops: null, t: 0 }
+      r.n++; r.best = Math.max(r.best, p.snr); r.worst = Math.min(r.worst, p.snr)
+      if (p.t >= r.t) { r.t = p.t; r.snr = p.snr; r.rssi = p.rssi; r.hops = p.hops }
+    }
+    const list = Object.values(by).sort((a, b) => b.t - a.t), rows = $('rows'); rows.textContent = ''
+    $('none').textContent = list.length ? '' : 'No packets with a signal reading yet. Radios that do not report signal readings (for example Reticulum) show nothing here.'
+    $('note').textContent = log.length + ' packets analyzed'
+    for (const r of list) {
+      const tr = document.createElement('tr')
+      for (const t of [names[r.id] || r.id, r.n, r.snr + ' dB', r.best + ' dB', r.worst + ' dB', r.rssi != null ? r.rssi + ' dBm' : '', r.hops == null ? '' : r.hops === 0 ? 'direct' : r.hops, clock(r.t)]) { const td = document.createElement('td'); td.textContent = t; tr.append(td) }
+      if (tr.firstChild) { tr.firstChild.textContent = ''; tr.firstChild.append(meshfu.nodeLink({ radio: $('radio').value, id: r.id, name: names[r.id] || r.id })) }
+      tr.style.cursor = 'pointer'; tr.onclick = () => meshfu.open({ node: { radio: $('radio').value, id: r.id } })
+      rows.append(tr)
+    }
+  }
+  async function load() {
+    const rid = $('radio').value
+    if (!rid) return
+    const [pk, nodes] = await Promise.all([meshfu.packets({ radio: rid, limit: 500 }), meshfu.nodes()])
+    names = {}; for (const n of nodes) if (n.radio === rid) names[n.id] = n.name
+    log = pk; draw()
+  }
+  $('csv').onclick = () => {
+    const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"'
+    const text = 'time,node,name,snr_db,rssi_dbm,hops,kind\n' + log.filter((p) => p.dir === 'rx' && p.snr != null).map((p) => [new Date(p.t * 1000).toISOString(), p.src, names[p.src] || '', p.snr, p.rssi, p.hops, p.kind].map(q).join(',')).join('\n') + '\n'
+    const a = document.createElement('a'); a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(text); a.download = 'signal-log.csv'; a.click()
+  }
+  meshfu.radios().then((rs) => {
+    for (const r of rs) { const o = document.createElement('option'); o.value = r.id; o.textContent = r.name; $('radio').append(o) }
+    $('radio').onchange = load; load()
+  })
+  let t = null
+  meshfu.on('packet', (p) => { if (p.radio_id && p.radio_id !== $('radio').value) return; log.unshift(p); if (log.length > 2000) log.length = 1500; if (!t) t = setTimeout(() => { t = null; draw() }, 2000) })
+</script>

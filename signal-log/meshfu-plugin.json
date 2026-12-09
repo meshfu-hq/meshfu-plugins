@@ -1,0 +1,25 @@
+{
+  "manifest": 2,
+  "id": "signal-log",
+  "name": "Signal log",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/signal-log",
+  "about": "Signal quality for each node: the latest packets with their signal readings, and a summary by node",
+  "icon": "📶",
+  "kind": [
+    "frame"
+  ],
+  "requires": [
+    "nodes:read",
+    "packets:read"
+  ],
+  "optional": [],
+  "on": true,
+  "lite": false,
+  "depends": []
+}

@@ -1,0 +1,44 @@
+<!-- name: Trip -->
+<!-- about: Trip odometer for this server: distance, time and speed since you pressed Start -->
+<!-- icon: 🛣️ -->
+<!-- needs: location -->
+<h2>Trip</h2>
+<div class="card">
+  <div class="row"><div class="grow"><div class="soft small">Distance</div><div class="big" id="dist">0.00</div></div>
+    <div class="grow"><div class="soft small">Moving time</div><div class="big" id="time">0:00</div></div>
+    <div class="grow"><div class="soft small">Average moving speed</div><div class="big" id="avg">–</div></div></div>
+  <p class="row"><button class="primary" id="go">Start</button><button id="reset">Reset</button>
+    <select id="unit" style="width:auto"><option value="km">km</option><option value="mi">mi</option></select></p>
+  <p class="small soft" id="note"></p>
+</div>
+<p class="small soft">The trip is recorded while this plugin is open in a browser. It is saved to your account, so it continues after a reload. Movements of less than 15 m are treated as standing still.</p>
+<script>
+  const $ = (id) => document.getElementById(id)
+  let trip = { on: false, m: 0, s: 0, last: null }, unit = meshfu.units === 'metric' ? 'km' : 'mi'
+  const save = () => meshfu.store.set('trip', trip)
+  function show() {
+    const k = unit === 'mi' ? 1609.344 : 1000, d = trip.m / k
+    $('dist').textContent = d.toFixed(d < 100 ? 2 : 1) + ' ' + (unit === 'mi' ? 'mi' : 'km')
+    const s = Math.round(trip.s); $('time').textContent = Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0')
+    $('avg').textContent = trip.s > 30 ? (d / (trip.s / 3600)).toFixed(1) + (unit === 'mi' ? ' mph' : ' km/h') : '–'
+    $('go').textContent = trip.on ? 'Pause' : trip.m ? 'Resume' : 'Start'
+  }
+  function fix(f) {
+    if (!f) { $('note').textContent = 'This server has no position, so the trip cannot be recorded.'; return }
+    $('note').textContent = 'Position from ' + f.source + '.'
+    if (!trip.on) return
+    const now = f.t || Date.now() / 1000
+    if (trip.last) {
+      const m = meshfu.distance(trip.last, f), dt = now - trip.last.t
+      if (m < 15) return                               // standing still, or the position only wandering
+      if (dt > 0 && dt < 900 && m / dt < 70) { trip.m += m; trip.s += dt }      // a jump or a long gap is not counted
+    }
+    trip.last = { lat: f.lat, lon: f.lon, t: now }
+    save(); show()
+  }
+  $('go').onclick = () => { trip.on = !trip.on; trip.last = null; save(); show(); meshfu.here().then(fix) }
+  $('reset').onclick = () => { trip = { on: false, m: 0, s: 0, last: null }; save(); show() }
+  $('unit').onchange = () => { unit = $('unit').value; meshfu.store.set('unit', unit); show() }
+  Promise.all([meshfu.store.get('trip', trip), meshfu.store.get('unit', meshfu.units === 'metric' ? 'km' : 'mi')]).then(([t, u]) => { trip = t; unit = u; $('unit').value = u; show(); meshfu.here().then(fix) })
+  meshfu.on('location', fix)
+</script>

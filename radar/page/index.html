@@ -1,0 +1,63 @@
+<!-- name: Radar -->
+<!-- about: Nodes near this server on a radar-style display, north up -->
+<!-- icon: 🎯 -->
+<!-- needs: nodes location -->
+<!-- option: range | Default range | select:0=Fit all,1=1 km,5=5 km,20=20 km,50=50 km,200=200 km | 20 | quick -->
+<style>body { padding: 0; display: flex; flex-direction: column; } canvas { flex: 1; min-height: 0; width: 100%; } .bar { padding: 0.5em 0.8em; }</style>
+<div class="bar row small"><strong>Radar</strong><span class="grow soft" id="note"></span>
+  <select id="range"><option value="0">Fit all</option><option value="1">1 km</option><option value="5">5 km</option><option value="20">20 km</option><option value="50">50 km</option><option value="200">200 km</option></select></div>
+<canvas id="c"></canvas>
+<script>
+  const c = document.getElementById('c'), g = c.getContext('2d'), note = document.getElementById('note'), range = document.getElementById('range')
+  let here = null, nodes = [], spots = []
+  const mi = meshfu.units !== 'metric'
+  const v = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim()
+  function draw() {
+    const w = c.clientWidth, h = c.clientHeight, s = devicePixelRatio || 1
+    c.width = w * s; c.height = h * s; g.setTransform(s, 0, 0, s, 0, 0)
+    g.fillStyle = v('--bg'); g.fillRect(0, 0, w, h)
+    const R = Math.max(40, Math.min(w, h) / 2 - 26), cx = w / 2, cy = h / 2
+    spots = []
+    if (!here) { note.textContent = 'This server has no position yet.'; return }
+    const list = nodes.filter((n) => n.lat != null && !n.mine).map((n) => ({ n, m: meshfu.distance(here, n), b: meshfu.bearing(here, n) }))
+    const far = list.reduce((a, x) => Math.max(a, x.m), 0)
+    const top = +range.value ? range.value * 1000 : [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000, 20000].map((k) => k * 1000).find((k) => k >= far) || 20000000
+    g.strokeStyle = v('--line'); g.fillStyle = v('--soft'); g.font = '12px system-ui'; g.textAlign = 'center'
+    for (let i = 1; i <= 4; i++) { g.beginPath(); g.arc(cx, cy, R * i / 4, 0, 6.2832); g.stroke(); { const d = top * i / 4 / (mi ? 1609.344 : 1000); g.fillText((d < 10 ? d.toFixed(1) : Math.round(d)) + (mi ? ' mi' : ' km'), cx, cy - R * i / 4 + 13) } }
+    g.beginPath(); g.moveTo(cx - R, cy); g.lineTo(cx + R, cy); g.moveTo(cx, cy - R); g.lineTo(cx, cy + R); g.stroke()
+    g.fillStyle = v('--ink'); g.font = '600 13px system-ui'
+    g.fillText('N', cx, cy - R - 8); g.fillText('S', cx, cy + R + 18); g.fillText('E', cx + R + 12, cy + 4); g.fillText('W', cx - R - 12, cy + 4)
+    let out = 0
+    for (const { n, m, b } of list) {
+      if (m > top) { out++; continue }
+      const r = R * m / top, a = b * Math.PI / 180, x = cx + r * Math.sin(a), y = cy - r * Math.cos(a)
+      const old = n.heard ? (Date.now() / 1000 - n.heard) / 3600 : 999
+      g.globalAlpha = old < 1 ? 1 : old < 24 ? 0.7 : 0.35
+      g.fillStyle = n.color || v('--accent'); g.beginPath(); g.arc(x, y, 6, 0, 6.2832); g.fill()
+      g.fillStyle = v('--ink'); g.font = '12px system-ui'; g.textAlign = 'left'; g.fillText(n.short || n.name.slice(0, 10), x + 9, y + 4)
+      g.globalAlpha = 1
+      spots.push({ x, y, n })
+    }
+    g.fillStyle = v('--ink'); g.beginPath(); g.moveTo(cx, cy - 8); g.lineTo(cx + 6, cy + 6); g.lineTo(cx - 6, cy + 6); g.fill()
+    note.textContent = list.length - out + ' shown' + (out ? ', ' + out + ' out of range' : '') + '. Fainter dots were heard longer ago. Click a node for details.'
+  }
+  async function load() { [here, nodes] = await Promise.all([meshfu.here(), meshfu.nodes()]); draw() }
+  c.onclick = (e) => { const r = c.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; const hit = spots.find((s) => Math.hypot(s.x - x, s.y - y) < 12); if (hit) meshfu.open({ node: hit.n }) }
+  let t = null; const soon = () => { if (!t) t = setTimeout(() => { t = null; load() }, 1500) }
+  // zoom with the wheel or with two fingers: one step of the range list at a time
+  function step(by) { const i = Math.max(0, Math.min(range.options.length - 1, (range.selectedIndex || (by < 0 ? range.options.length : 0)) + by)); if (i !== range.selectedIndex) { range.selectedIndex = i; draw() } }
+  c.addEventListener('wheel', (e) => { e.preventDefault(); step(e.deltaY > 0 ? 1 : -1) }, { passive: false })
+  let pinch = 0
+  c.addEventListener('touchmove', (e) => {
+    if (e.touches.length !== 2) return
+    e.preventDefault()
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY)
+    if (!pinch) pinch = d
+    else if (d > pinch * 1.25) { step(-1); pinch = d } else if (d < pinch / 1.25) { step(1); pinch = d }
+  }, { passive: false })
+  c.addEventListener('touchend', () => { pinch = 0 })
+  range.onchange = draw; addEventListener('resize', draw)
+  meshfu.on('node', soon); meshfu.on('location', soon); meshfu.on('theme', draw)
+  meshfu.options().then((o) => { range.value = String(o.range ?? 20); load() }, load)
+  meshfu.on('options', (o) => { if (o && o.range != null) { range.value = String(o.range); draw() } })
+</script>

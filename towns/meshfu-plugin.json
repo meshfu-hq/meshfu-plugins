@@ -1,0 +1,25 @@
+{
+  "manifest": 2,
+  "id": "towns",
+  "name": "Town locator",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/towns",
+  "about": "Towns near this server with distance and bearing, and search for a town by name",
+  "icon": "🏘️",
+  "kind": [
+    "frame"
+  ],
+  "requires": [
+    "places:read",
+    "location:read"
+  ],
+  "optional": [],
+  "on": true,
+  "lite": false,
+  "depends": []
+}

@@ -1,0 +1,24 @@
+{
+  "manifest": 2,
+  "id": "trip",
+  "name": "Trip",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/trip",
+  "about": "Trip odometer for this server: distance, time and speed since you pressed Start",
+  "icon": "🛣️",
+  "kind": [
+    "frame"
+  ],
+  "requires": [
+    "location:read"
+  ],
+  "optional": [],
+  "on": true,
+  "lite": false,
+  "depends": []
+}

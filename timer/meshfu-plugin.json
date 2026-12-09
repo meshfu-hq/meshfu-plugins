@@ -1,0 +1,22 @@
+{
+  "manifest": 2,
+  "id": "timer",
+  "name": "Stopwatch and timer",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/timer",
+  "about": "A stopwatch with laps and a countdown timer with an alarm sound",
+  "icon": "⏱️",
+  "kind": [
+    "frame"
+  ],
+  "requires": [],
+  "optional": [],
+  "on": true,
+  "lite": false,
+  "depends": []
+}

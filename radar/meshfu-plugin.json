@@ -1,0 +1,26 @@
+{
+  "manifest": 2,
+  "id": "radar",
+  "name": "Radar",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radar",
+  "about": "Nodes near this server on a radar-style display, north up",
+  "icon": "🎯",
+  "kind": [
+    "frame"
+  ],
+  "requires": [
+    "nodes:read",
+    "positions:read",
+    "location:read"
+  ],
+  "optional": [],
+  "on": true,
+  "lite": false,
+  "depends": []
+}
