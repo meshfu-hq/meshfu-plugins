@@ -1,0 +1,24 @@
+{
+  "manifest": 2,
+  "id": "irc",
+  "name": "Chat apps (IRC)",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/irc",
+  "about": "Use the mesh from Pidgin, HexChat or any chat app that speaks IRC: every channel is a room, nodes are nicknames, direct messages are private messages. People sign in with their MeshFu name and password",
+  "icon": "💬",
+  "kind": ["server", "page"],
+  "routes": ["/api/irc"],
+  "requires": ["radios:read", "messages:read", "nodes:read", "network:listen", "signin:check"],
+  "optional": [
+    {"scope": "messages:send?rate=lora:6/h,hf:3/h,ip:60/h,other:10/h&per=account", "why": "let people send what they type (viewers never can)"}
+  ],
+  "adopts": ["pref:irc"],
+  "depends": [],
+  "on": false,
+  "lite": false
+}
