@@ -1,0 +1,22 @@
+{
+  "manifest": 2,
+  "id": "weather",
+  "name": "Weather",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/weather",
+  "about": "Rain radar, precipitation, temperature, clouds, fronts, wildfires and wind on the map; the forecast anywhere you point; the warnings in force. Fetched from public services through this server",
+  "icon": "🌦️",
+  "kind": ["server", "page"],
+  "routes": ["/api/weather"],
+  "requires": ["map:draw", "internet:fetch@mesonet.agron.iastate.edu,api.rainviewer.com,tilecache.rainviewer.com,api.open-meteo.com,api.weather.gov,services3.arcgis.com,mapservices.weather.noaa.gov,nowcoast.noaa.gov"],
+  "optional": [],
+  "adopts": ["pref:weather"],
+  "depends": [],
+  "on": false,
+  "lite": false
+}
