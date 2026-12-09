@@ -1,32 +1,54 @@
 {
-  "manifest": 2,
-  "id": "radio-meshcom",
-  "name": "MeshCom",
-  "version": "1.0.0",
-  "api": 2,
-  "meshfu": ">=0.99",
-  "machine": "any",
-  "author": "The MeshFu project",
-  "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-meshcom",
-  "about": "MeshCom nodes (receive and send through their UDP interface)",
-  "icon": "📶",
-  "kind": [
-    "driver"
-  ],
-  "protocols": {
-    "meshcom": {
-      "name": "MeshCom",
-      "prefix": "mx",
-      "module": "mfdrv_meshcom.meshcom_driver",
-      "class": "MeshComDriver"
+ "manifest": 2,
+ "id": "radio-meshcom",
+ "name": "MeshCom",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-meshcom",
+ "about": "MeshCom nodes (receive and send through their UDP interface)",
+ "icon": "📶",
+ "kind": [
+  "driver"
+ ],
+ "protocols": {
+  "meshcom": {
+   "name": "MeshCom",
+   "prefix": "mx",
+   "module": "mfdrv_meshcom.meshcom_driver",
+   "class": "MeshComDriver",
+   "settings": [
+    {
+     "key": "call",
+     "label": "Call sign",
+     "kind": "text",
+     "hint": "Your amateur call sign, to send. Empty: listen only."
+    },
+    {
+     "key": "node",
+     "label": "Node to send through",
+     "kind": "text",
+     "hint": "Address of the MeshCom node that sends for MeshFu."
+    },
+    {
+     "key": "node_port",
+     "label": "Node's port",
+     "kind": "number",
+     "min": 1,
+     "max": 65535,
+     "default": 1799
     }
-  },
-  "depends": [
-    "radio-aprs"
-  ],
-  "requires": [],
-  "optional": [],
-  "on": false,
-  "lite": false
+   ]
+  }
+ },
+ "depends": [
+  "radio-aprs"
+ ],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false
 }

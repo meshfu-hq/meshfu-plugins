@@ -1,30 +1,38 @@
 {
-  "manifest": 2,
-  "id": "radio-reticulum",
-  "name": "Reticulum radios",
-  "version": "1.0.0",
-  "api": 2,
-  "meshfu": ">=0.99",
-  "machine": "any",
-  "author": "The MeshFu project",
-  "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-reticulum",
-  "about": "Reticulum over LoRa, the local network and the internet, through MeshFu Loom",
-  "icon": "🕸️",
-  "kind": [
-    "driver"
-  ],
-  "protocols": {
-    "reticulum": {
-      "name": "Reticulum",
-      "prefix": "rn",
-      "module": "mfdrv_reticulum.reticulum_driver",
-      "class": "ReticulumDriver"
+ "manifest": 2,
+ "id": "radio-reticulum",
+ "name": "Reticulum radios",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-reticulum",
+ "about": "Reticulum over LoRa, the local network and the internet, through MeshFu Loom",
+ "icon": "🕸️",
+ "kind": [
+  "driver"
+ ],
+ "protocols": {
+  "reticulum": {
+   "name": "Reticulum",
+   "prefix": "rn",
+   "module": "mfdrv_reticulum.reticulum_driver",
+   "class": "ReticulumDriver",
+   "settings": [
+    {
+     "key": "token",
+     "label": "Loom token (for a Loom elsewhere)",
+     "kind": "secret",
+     "hint": "Only for an address of the form loom:http://…: the token in that Loom's data folder."
     }
-  },
-  "depends": [],
-  "requires": [],
-  "optional": [],
-  "on": false,
-  "lite": false
+   ]
+  }
+ },
+ "depends": [],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false
 }

@@ -1,30 +1,57 @@
 {
-  "manifest": 2,
-  "id": "radio-aprs",
-  "name": "APRS",
-  "version": "1.0.0",
-  "api": 2,
-  "meshfu": ">=0.99",
-  "machine": "any",
-  "author": "The MeshFu project",
-  "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-aprs",
-  "about": "APRS through a TNC, APRS-IS or Dire Wolf",
-  "icon": "📍",
-  "kind": [
-    "driver"
-  ],
-  "protocols": {
-    "aprs": {
-      "name": "APRS",
-      "prefix": "ap",
-      "module": "mfdrv_aprs.aprs_driver",
-      "class": "AprsDriver"
+ "manifest": 2,
+ "id": "radio-aprs",
+ "name": "APRS",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-aprs",
+ "about": "APRS through a TNC, APRS-IS or Dire Wolf",
+ "icon": "📍",
+ "kind": [
+  "driver"
+ ],
+ "protocols": {
+  "aprs": {
+   "name": "APRS",
+   "prefix": "ap",
+   "module": "mfdrv_aprs.aprs_driver",
+   "class": "AprsDriver",
+   "settings": [
+    {
+     "key": "call",
+     "label": "Call sign",
+     "kind": "text",
+     "hint": "Your amateur call sign (W1AW or W1AW-7) to send, or a GMRS call sign with a radio modem. Empty: listen only."
+    },
+    {
+     "key": "passcode",
+     "label": "APRS-IS passcode",
+     "kind": "secret",
+     "hint": "Worked out from the call sign when left empty."
+    },
+    {
+     "key": "filter",
+     "label": "Server filter",
+     "kind": "text",
+     "hint": "APRS-IS filter, for example r/44.2/-72.5/50 for 50 km around a point."
+    },
+    {
+     "key": "path",
+     "label": "Digipeater path",
+     "kind": "text",
+     "default": "WIDE1-1,WIDE2-1",
+     "hint": "Up to four hops, separated by commas."
     }
-  },
-  "depends": [],
-  "requires": [],
-  "optional": [],
-  "on": false,
-  "lite": false
+   ]
+  }
+ },
+ "depends": [],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false
 }

@@ -1,33 +1,45 @@
 {
-  "manifest": 2,
-  "id": "radio-lora-sdr",
-  "name": "LoRa by SDR",
-  "version": "1.0.0",
-  "api": 2,
-  "meshfu": ">=0.99",
-  "machine": "any",
-  "author": "The MeshFu project",
-  "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-lora-sdr",
-  "about": "Receive Meshtastic LoRa traffic with a software-defined radio (receive only)",
-  "icon": "📻",
-  "kind": [
-    "driver"
-  ],
-  "protocols": {
-    "lora-sdr": {
-      "name": "LoRa by SDR (receive only)",
-      "prefix": "sd",
-      "module": "mfdrv_lora_sdr.lora_sdr",
-      "class": "LoraSdrDriver"
+ "manifest": 2,
+ "id": "radio-lora-sdr",
+ "name": "LoRa by SDR",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-lora-sdr",
+ "about": "Receive Meshtastic LoRa traffic with a software-defined radio (receive only)",
+ "icon": "📻",
+ "kind": [
+  "driver"
+ ],
+ "protocols": {
+  "lora-sdr": {
+   "name": "LoRa by SDR (receive only)",
+   "prefix": "sd",
+   "module": "mfdrv_lora_sdr.lora_sdr",
+   "class": "LoraSdrDriver",
+   "settings": [
+    {
+     "key": "name",
+     "label": "Name shown for this listener",
+     "kind": "text"
+    },
+    {
+     "key": "channels",
+     "label": "Channels to decode",
+     "kind": "channels"
     }
-  },
-  "depends": [
-    "radio-meshtastic",
-    "radio-meshtastic-mqtt"
-  ],
-  "requires": [],
-  "optional": [],
-  "on": false,
-  "lite": false
+   ]
+  }
+ },
+ "depends": [
+  "radio-meshtastic",
+  "radio-meshtastic-mqtt"
+ ],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false
 }

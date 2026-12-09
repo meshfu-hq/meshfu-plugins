@@ -1,32 +1,67 @@
 {
-  "manifest": 2,
-  "id": "radio-meshtastic-mqtt",
-  "name": "Meshtastic over MQTT",
-  "version": "1.0.0",
-  "api": 2,
-  "meshfu": ">=0.99",
-  "machine": "any",
-  "author": "The MeshFu project",
-  "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-meshtastic-mqtt",
-  "about": "Meshtastic channels through an MQTT broker, with no radio",
-  "icon": "☁️",
-  "kind": [
-    "driver"
-  ],
-  "protocols": {
-    "meshtastic-mqtt": {
-      "name": "Meshtastic over MQTT",
-      "prefix": "mq",
-      "module": "mfdrv_meshtastic_mqtt.meshtastic_mqtt",
-      "class": "MeshtasticMqttDriver"
+ "manifest": 2,
+ "id": "radio-meshtastic-mqtt",
+ "name": "Meshtastic over MQTT",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-meshtastic-mqtt",
+ "about": "Meshtastic channels through an MQTT broker, with no radio",
+ "icon": "☁️",
+ "kind": [
+  "driver"
+ ],
+ "protocols": {
+  "meshtastic-mqtt": {
+   "name": "Meshtastic over MQTT",
+   "prefix": "mq",
+   "module": "mfdrv_meshtastic_mqtt.meshtastic_mqtt",
+   "class": "MeshtasticMqttDriver",
+   "settings": [
+    {
+     "key": "root",
+     "label": "Topic root",
+     "kind": "text",
+     "default": "msh",
+     "hint": "For example msh/US for the public US broker."
+    },
+    {
+     "key": "name",
+     "label": "Name shown for this listener",
+     "kind": "text"
+    },
+    {
+     "key": "user",
+     "label": "Broker user name",
+     "kind": "text"
+    },
+    {
+     "key": "password",
+     "label": "Broker password",
+     "kind": "secret"
+    },
+    {
+     "key": "channels",
+     "label": "Channels to decode",
+     "kind": "channels"
+    },
+    {
+     "key": "listen_only",
+     "label": "Listen only (never publish)",
+     "kind": "bool",
+     "default": false
     }
-  },
-  "depends": [
-    "radio-meshtastic"
-  ],
-  "requires": [],
-  "optional": [],
-  "on": false,
-  "lite": false
+   ]
+  }
+ },
+ "depends": [
+  "radio-meshtastic"
+ ],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false
 }
