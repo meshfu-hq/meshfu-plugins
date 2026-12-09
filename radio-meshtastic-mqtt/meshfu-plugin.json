@@ -1,0 +1,32 @@
+{
+  "manifest": 2,
+  "id": "radio-meshtastic-mqtt",
+  "name": "Meshtastic over MQTT",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-meshtastic-mqtt",
+  "about": "Meshtastic channels through an MQTT broker, with no radio",
+  "icon": "☁️",
+  "kind": [
+    "driver"
+  ],
+  "protocols": {
+    "meshtastic-mqtt": {
+      "name": "Meshtastic over MQTT",
+      "prefix": "mq",
+      "module": "mfdrv_meshtastic_mqtt.meshtastic_mqtt",
+      "class": "MeshtasticMqttDriver"
+    }
+  },
+  "depends": [
+    "radio-meshtastic"
+  ],
+  "requires": [],
+  "optional": [],
+  "on": false,
+  "lite": false
+}

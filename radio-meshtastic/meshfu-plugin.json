@@ -1,0 +1,30 @@
+{
+  "manifest": 2,
+  "id": "radio-meshtastic",
+  "name": "Meshtastic radios",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-meshtastic",
+  "about": "Meshtastic radios over USB, the network or Bluetooth",
+  "icon": "📡",
+  "kind": [
+    "driver"
+  ],
+  "protocols": {
+    "meshtastic": {
+      "name": "Meshtastic",
+      "prefix": "mt",
+      "module": "mfdrv_meshtastic.meshtastic_driver",
+      "class": "MeshtasticDriver"
+    }
+  },
+  "depends": [],
+  "requires": [],
+  "optional": [],
+  "on": true,
+  "lite": true
+}

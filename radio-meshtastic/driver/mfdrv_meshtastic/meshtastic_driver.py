@@ -1,0 +1,666 @@
+"""Meshtastic: a node on a serial port (serial:/dev/ttyUSB0), on the network (tcp:HOST or tcp:HOST:PORT, which is
+also how a Linux-native meshtasticd is reached) or over Bluetooth (ble:ADDRESS). Uses the official meshtastic
+library.
+
+One radio, one process: when the link is lost or cannot be opened, the driver reports why and ends. The host
+starts a fresh process after a pause, so nothing the library leaves behind can pile up."""
+import base64, os, re, threading, time
+
+from meshfu.drivers.base import Driver, RadioError, fingerprint
+from . import meshtastic_settings as S
+
+BROADCAST = 0xFFFFFFFF
+MAX_CHANNELS = 8
+DEFAULT_KEY = bytes.fromhex("d4f1bb3a20290759f0bcffabcf4e6901")   # the well-known key behind the one-byte "default" settings
+PORT_KIND = {"TEXT_MESSAGE_APP": "text", "POSITION_APP": "position", "NODEINFO_APP": "nodeinfo", "TELEMETRY_APP": "telemetry",
+             "ROUTING_APP": "routing", "TRACEROUTE_APP": "traceroute", "NEIGHBORINFO_APP": "neighbors", "WAYPOINT_APP": "waypoint",
+             "STORE_FORWARD_APP": "store_forward", "RANGE_TEST_APP": "range_test", "ADMIN_APP": "admin", "MAP_REPORT_APP": "map_report",
+             "ATAK_PLUGIN": "atak", "ATAK_FORWARDER": "atak", "DETECTION_SENSOR_APP": "detection", "PAXCOUNTER_APP": "paxcounter"}
+METRIC_SETS = ("deviceMetrics", "environmentMetrics", "powerMetrics", "airQualityMetrics", "localStats", "healthMetrics")
+METRIC_NAMES = {"batteryLevel": "battery"}
+
+
+def node_id(num):
+    return "!%08x" % num
+
+
+def is_private(psk):
+    """A channel is private only with a real key of its own: not empty, not a one-byte stand-in for the well-known
+    default key, and not that default key (or one of its numbered variants) written out in full."""
+    return len(psk) > 1 and not (len(psk) == 16 and psk[:15] == DEFAULT_KEY[:15])
+
+
+def parse_conn(conn):
+    """-> ("serial", device), ("tcp", host, port) or ("ble", address)."""
+    conn = (conn or "").strip()
+    if conn.startswith("tcp:"):
+        host, _, port = conn[4:].rpartition(":")
+        if not host:
+            host, port = port, ""
+        if not host or (port and not port.isdigit()):
+            raise RadioError("Enter a network radio as tcp:HOST or tcp:HOST:PORT.")
+        return ("tcp", host, int(port or 4403))
+    if conn.startswith("serial:") and conn[7:]:
+        return ("serial", conn[7:])
+    if conn.startswith("ble:") and conn[4:].strip():
+        return ("ble", conn[4:].strip())
+    raise RadioError("Enter a Meshtastic radio as serial:/dev/ttyUSB0, tcp:HOST or ble:ADDRESS.")
+
+
+def snake(name):
+    return METRIC_NAMES.get(name) or re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+
+
+def _plain(v, depth=0):
+    """A decoded part of a packet as something JSON can carry, without the library's raw objects or long byte strings."""
+    if isinstance(v, dict) and depth < 4:
+        return {k: _plain(x, depth + 1) for k, x in v.items() if k != "raw"}
+    if isinstance(v, (list, tuple)) and depth < 4:
+        return [_plain(x, depth + 1) for x in v][:64]
+    if isinstance(v, (bytes, bytearray)):
+        return base64.b64encode(bytes(v)[:64]).decode()
+    if isinstance(v, (str, int, float, bool)) or v is None:
+        return v
+    return str(v)[:120]
+
+
+def read_packet(packet, my_num):
+    """A packet as the library hands it over -> the packet event for the core (see base.py), or None to ignore it."""
+    frm, to = packet.get("from"), packet.get("to")
+    if frm is None:
+        return None
+    d = packet.get("decoded") or {}
+    port = d.get("portnum")
+    nid = node_id(frm)
+    ch = packet.get("channel", 0) or 0
+    hop_start, hop_limit = packet.get("hopStart"), packet.get("hopLimit")
+    hops = None if hop_start is None else hop_start - (hop_limit or 0)
+    direct = to not in (None, BROADCAST)
+    raw = packet.get("raw")
+    try:
+        raw = raw.SerializeToString() if raw is not None else b""
+    except Exception:
+        raw = b""
+    out = {"t": packet.get("rxTime") or time.time(), "dir": "rx", "via": "mqtt" if packet.get("viaMqtt") else "radio", "src": nid,
+           "dst": node_id(to) if direct else "^all", "channel": ch, "kind": PORT_KIND.get(port) or (str(port).lower() if port else "encrypted"),
+           "packet_id": packet.get("id"), "hops": hops, "hop_limit": hop_limit, "snr": packet.get("rxSnr"), "rssi": packet.get("rxRssi"),
+           "raw_b64": base64.b64encode(raw).decode() if raw else None, "size": len(raw) or None,
+           "info": {k: v for k, v in (("want_ack", packet.get("wantAck")), ("relay_node", packet.get("relayNode")), ("next_hop", packet.get("nextHop")),
+                                      ("request_id", d.get("requestId")), ("pki", packet.get("pkiEncrypted"))) if v}}
+    facts = out["facts"] = []
+    if frm != my_num:
+        facts.append({"fact": "node", "node_id": nid, "snr": packet.get("rxSnr"), "rssi": packet.get("rxRssi"), "hops": hops, "via": out["via"]})
+    if port == "TEXT_MESSAGE_APP":
+        if direct and to != my_num:
+            return out                          # a direct message between two other nodes: logged, not shown as chat
+        text = d.get("text")
+        if text is None:
+            text = (d.get("payload") or b"").decode("utf-8", "replace")
+        facts.append({"fact": "message", "direction": "rx", "channel": None if direct else ch, "peer": nid if direct else None, "from_id": nid,
+                      "text": text, "reply_to": d.get("replyId") or None, "emoji": bool(d.get("emoji"))})
+    elif port == "POSITION_APP":
+        p = d.get("position") or {}
+        if p.get("latitude") is not None and p.get("longitude") is not None:
+            facts.append({"fact": "position", "node_id": nid, "lat": p["latitude"], "lon": p["longitude"], "alt": p.get("altitude"),
+                          "channel": ch, "precision": p.get("precisionBits")})
+    elif port == "NODEINFO_APP":
+        u = d.get("user") or {}
+        facts.append({"fact": "node", "node_id": nid, "long_name": u.get("longName"), "short_name": u.get("shortName"), "hw": u.get("hwModel"),
+                      "role": u.get("role"), "public_key": u.get("publicKey")})
+    elif port == "TELEMETRY_APP":
+        tm = d.get("telemetry") or {}
+        values = {}
+        for name in METRIC_SETS:
+            for k, v in (tm.get(name) or {}).items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    values[snake(k)] = v
+        if values:
+            facts.append({"fact": "metric", "node_id": nid, "values": values})
+        dm = tm.get("deviceMetrics") or {}
+        if dm.get("batteryLevel") is not None or dm.get("voltage") is not None:
+            facts.append({"fact": "node", "node_id": nid, "battery": dm.get("batteryLevel"), "voltage": dm.get("voltage"), "heard": frm != my_num})
+    elif port == "WAYPOINT_APP":
+        w = d.get("waypoint") or {}
+        if w.get("id"):
+            lat, lon = (w.get("latitudeI") or 0) * 1e-7, (w.get("longitudeI") or 0) * 1e-7
+            icon = w.get("icon")
+            facts.append({"fact": "waypoint", "wp_id": w["id"], "name": w.get("name"), "description": w.get("description"), "lat": lat, "lon": lon,
+                          "icon": chr(icon) if isinstance(icon, int) and icon > 0 else None, "expire": w.get("expire"), "from_id": nid,
+                          "locked_to": node_id(w["lockedTo"]) if w.get("lockedTo") else None, "deleted": not w.get("expire") or (lat == 0 and lon == 0)})
+    elif port == "ROUTING_APP":
+        rid = d.get("requestId")
+        if rid:
+            err = (d.get("routing") or {}).get("errorReason", "NONE")
+            # an answer from this radio itself only means "sent"; from another node it means "received"
+            facts.append({"fact": "ack", "packet_id": rid, "ack": ("delivered" if frm != my_num else "sent") if err == "NONE" else "failed: " + str(err)})
+    if port and port not in ("TEXT_MESSAGE_APP", "ROUTING_APP"):
+        body = next((v for k, v in d.items() if isinstance(v, dict) and k != "raw"), None)
+        if body:
+            out["info"]["decoded"] = _plain(body)
+    return out
+
+
+def nodedb_facts(n):
+    """What the radio already knows about a node when we connect, as facts (not a packet: nothing was heard just now)."""
+    num = n.get("num")
+    if num is None:
+        return []
+    u, pos, dm = n.get("user") or {}, n.get("position") or {}, n.get("deviceMetrics") or {}
+    nid = node_id(num)
+    facts = [{"fact": "node", "node_id": nid, "long_name": u.get("longName"), "short_name": u.get("shortName"), "hw": u.get("hwModel"), "role": u.get("role"),
+              "public_key": u.get("publicKey"), "snr": n.get("snr"), "hops": n.get("hopsAway"), "battery": dm.get("batteryLevel"), "voltage": dm.get("voltage"),
+              "last_heard": n.get("lastHeard"), "heard": bool(n.get("lastHeard"))}]
+    if pos.get("latitude") is not None and pos.get("longitude") is not None and (pos.get("time") or n.get("lastHeard")):
+        facts.append({"fact": "position", "node_id": nid, "lat": pos["latitude"], "lon": pos["longitude"], "alt": pos.get("altitude"),
+                      "precision": pos.get("precisionBits"), "source": "nodedb", "t": pos.get("time") or n.get("lastHeard"), "once": True})
+    return facts
+
+
+class MeshtasticDriver(Driver):
+    protocol, title, mark = "meshtastic", "Meshtastic", "MT"
+    capabilities = ("channels", "direct", "position", "acks", "replies", "reactions", "telemetry", "mqtt_marks", "waypoints", "store_forward")
+    extras = ("send_waypoint", "delete_waypoint", "store_forward_history", "remote_sections", "remote_settings", "remote_set", "remote_action", "silence")
+    max_text = 200
+    key_lengths, max_name, slots_shift = (0, 1, 16, 32), 11, True
+    DEFAULT_PRECISION = 12                  # a new channel shares the position to within about 6 km until told otherwise
+    node_tools = (("position", "Request position"), ("trace", "Trace route"), ("device", "Request device readings"),
+                  ("sensors", "Request sensor readings"), ("power", "Request power readings"), ("air", "Request air quality"))
+    actions = (("reboot", "Restart radio", "Restart this radio now?"),
+               ("shutdown", "Shut down radio", "Shut down this radio? It must then be turned on again manually."),
+               ("nodedb_reset", "Clear radio node list", "Clear the node list stored on the radio itself? It fills again as nodes are heard."),
+               ("factory_reset", "Factory reset", "Reset this radio to factory settings? Its channels, keys and settings will be lost. Create a backup first."))
+    backup_parts = (("owner", "Names"), ("channels", "Channels and keys"), ("config", "Device settings"), ("module_config", "Module settings"))
+
+    def start(self):
+        self.kind = parse_conn(self.conn)
+        self.iface, self.my_num = None, None
+        self.lock = threading.RLock()            # one conversation with the radio at a time
+        self.set_state("connecting")
+        threading.Thread(target=self._open, daemon=True, name="meshtastic-open").start()
+
+    def stop(self):
+        self._stopping = True
+        iface, self.iface = self.iface, None
+        if iface is not None:
+            try:
+                iface.close()
+            except Exception:
+                pass
+        self.set_state("disconnected")
+
+    def _end(self, why):
+        """Say why and end the process; the host starts a fresh one after a pause."""
+        self.set_state("error", why)
+        time.sleep(0.2)                           # let the line out
+        os._exit(3)
+
+    def _open(self):
+        try:
+            from pubsub import pub
+            import meshtastic.serial_interface, meshtastic.tcp_interface
+            pub.subscribe(self._on_receive, "meshtastic.receive")
+            pub.subscribe(self._on_lost, "meshtastic.connection.lost")
+            if self.kind[0] == "tcp":
+                iface = meshtastic.tcp_interface.TCPInterface(hostname=self.kind[1], portNumber=self.kind[2])
+            elif self.kind[0] == "ble":
+                import meshtastic.ble_interface
+                iface = meshtastic.ble_interface.BLEInterface(self.kind[1])
+            else:
+                iface = meshtastic.serial_interface.SerialInterface(devPath=self.kind[1])
+            for _ in range(120):
+                if iface.myInfo is not None and iface.localNode and iface.localNode.localConfig is not None:
+                    break
+                time.sleep(0.25)
+            else:
+                raise RadioError("The radio did not send its settings.")
+            self.my_num = iface.myInfo.my_node_num
+            u = (iface.getMyNodeInfo() or {}).get("user") or {}
+            self.me = {"id": node_id(self.my_num), "name": u.get("longName") or node_id(self.my_num), "short_name": u.get("shortName"), "hw": u.get("hwModel")}
+            facts = [f for n in list((iface.nodes or {}).values()) for f in nodedb_facts(n)]
+            self.emit("packet", {"nolog": True, "t": time.time(), "facts": facts})
+            self.iface = iface
+            self.set_state("connected")
+        except Exception as e:
+            self._end(str(e)[:200] or e.__class__.__name__)
+
+    def _on_lost(self, interface=None):
+        if not getattr(self, "_stopping", False):
+            self._end("connection lost")
+
+    def _on_receive(self, packet, interface=None):
+        try:
+            ev = read_packet(packet, self.my_num)
+            if ev:
+                self.emit("packet", ev)
+        except Exception as e:
+            self.emit("log", {"level": "warning", "text": "packet not read: %s" % e})
+
+    def _iface(self):
+        if self.state != "connected" or self.iface is None:
+            raise RadioError("The radio is not connected.")
+        return self.iface
+
+    def send_text(self, text, channel=0, peer=None, reply_to=None, emoji=False):
+        if not text:
+            raise RadioError("The message is empty.")
+        if len(text.encode()) > self.max_text:
+            raise RadioError("That message is too long for one packet (%d bytes maximum)." % self.max_text)
+        with self.lock:
+            iface = self._iface()
+            if emoji:                            # a reaction: the library's own sendText cannot mark one, so the packet is built here
+                from meshtastic.protobuf import mesh_pb2, portnums_pb2
+                if not reply_to:
+                    raise RadioError("A reaction must be a reply to a message.")
+                pkt = mesh_pb2.MeshPacket()
+                pkt.channel = int(channel or 0)
+                pkt.decoded.portnum = portnums_pb2.PortNum.TEXT_MESSAGE_APP
+                pkt.decoded.payload = text.encode("utf-8")
+                pkt.decoded.reply_id = int(reply_to)
+                pkt.decoded.emoji = 1
+                pkt = iface._sendPacket(pkt, peer or "^all", wantAck=True)
+            else:
+                more = {"replyId": int(reply_to)} if reply_to else {}
+                pkt = iface.sendText(text, destinationId=peer or "^all", wantAck=True, channelIndex=int(channel or 0), **more)
+        return {"packet_id": getattr(pkt, "id", None) or None, "from_id": self.me["id"], "from_name": self.me["name"]}
+
+    def _preset(self, iface):
+        """The radio's modem preset as its apps write it: LongFast, MediumSlow, ... or Custom."""
+        try:
+            lora = iface.localNode.localConfig.lora
+            if not lora.use_preset and (lora.bandwidth or lora.spread_factor):
+                return "Custom"
+            name = lora.DESCRIPTOR.fields_by_name["modem_preset"].enum_type.values_by_number[lora.modem_preset].name
+            return "".join(w.capitalize() for w in name.split("_"))
+        except Exception:
+            return "LongFast"
+
+    def channels(self):
+        """Every slot, WITH keys: the core strips them for anyone below administrator."""
+        with self.lock:
+            iface = self._iface()
+            preset, out = self._preset(iface), []
+            chans = iface.localNode.channels or []
+            for i in range(MAX_CHANNELS):
+                c = chans[i] if i < len(chans) else None
+                used = c is not None and c.role != 0
+                psk = bytes(c.settings.psk) if used else b""
+                private = used and is_private(psk)
+                out.append({"index": i, "used": used, "name": c.settings.name if used else "", "primary": bool(used and c.role == 1), "private": private,
+                            "key_b64": base64.b64encode(psk).decode() if used else "", "fp": fingerprint(psk) if used else "",
+                            "precision": int(c.settings.module_settings.position_precision) if used else None,
+                            # a channel with no name of its own goes by the radio's preset, as in Meshtastic's own apps
+                            "title": "" if not used or c.settings.name else preset + ("" if private else " (public)")})
+            return out
+
+    def set_channel(self, index, name, key_b64, precision=None):
+        from meshtastic.protobuf import channel_pb2
+        key, index = base64.b64decode(key_b64 or ""), int(index)
+        self.check_channel(name, key)
+        if not 0 <= index < MAX_CHANNELS:
+            raise RadioError("Meshtastic channel slots are 0 to %d." % (MAX_CHANNELS - 1))
+        if precision is not None and not 0 <= int(precision) <= 32:
+            raise RadioError("Position precision must be 0 (not shared) to 32 (exact).")
+        with self.lock:
+            node = self._iface().localNode
+            if index > 0 and any(node.channels[i].role == 0 for i in range(1, index)):
+                raise RadioError("Meshtastic channels must be contiguous. Fill the lower empty slot first.")
+            ch = node.channels[index]
+            if precision is None and ch.role == 0:
+                precision = self.DEFAULT_PRECISION
+            ch.index = index
+            ch.role = channel_pb2.Channel.Role.PRIMARY if index == 0 else channel_pb2.Channel.Role.SECONDARY
+            ch.settings.name, ch.settings.psk = name, key
+            if precision is not None:
+                ch.settings.module_settings.position_precision = int(precision)
+            node.writeChannel(index)
+            time.sleep(1.0)
+        return self.channels()
+
+    def clear_channel(self, index):
+        index = int(index)
+        if index == 0:
+            raise RadioError("Slot 0 is the primary channel. Edit it instead of removing it.")
+        with self.lock:
+            node = self._iface().localNode
+            if not 0 < index < len(node.channels) or node.channels[index].role == 0:
+                raise RadioError("Slot %d is already empty." % index)
+            node.deleteChannel(index)            # the library moves the channels above it down by one
+            time.sleep(1.0)
+        return self.channels()
+
+    def silence(self, on):
+        """Stop (or allow again) every transmission by the radio itself, beacons included. The radio restarts to apply it."""
+        with self.lock:
+            node = self._iface().localNode
+            if bool(node.localConfig.lora.tx_enabled) == (not on):
+                return "already " + ("silent" if on else "transmitting")
+            node.localConfig.lora.tx_enabled = not on
+            node.writeConfig("lora")
+            time.sleep(1.0)
+        return "transmitter " + ("off" if on else "on")
+
+    # ---- asking a node
+    def node_tool(self, name, node_id):
+        nid = node_id
+        from meshtastic.protobuf import mesh_pb2, portnums_pb2, telemetry_pb2
+        if name not in ("position", "trace") and name not in S.READINGS:
+            raise RadioError("Unknown request.")
+        if nid == self.me.get("id"):
+            raise RadioError("That node is this radio itself.")
+        with self.lock:
+            iface = self._iface()
+            ch = int(((iface.nodes or {}).get(nid) or {}).get("channel") or 0)
+            answer = lambda p: self._tool_answer(name, nid, p)
+
+            def asked(pkt, kind):               # the question itself goes in the packet log, beside its answer
+                self.emit("packet", {"t": time.time(), "dir": "tx", "src": self.me["id"], "dst": nid, "channel": ch, "kind": kind,
+                                     "packet_id": getattr(pkt, "id", None) or None, "info": {"want_response": True}, "facts": []})
+            if name == "position":
+                asked(iface.sendData(mesh_pb2.Position(), destinationId=nid, portNum=portnums_pb2.PortNum.POSITION_APP, wantResponse=True, onResponse=answer, channelIndex=ch), "position")
+                return "Position requested. The response will appear on the map."
+            if name in S.READINGS:
+                ask = telemetry_pb2.Telemetry()
+                getattr(ask, S.READINGS[name][0]).SetInParent()          # an empty set of that kind says which kind is wanted
+                asked(iface.sendData(ask, destinationId=nid, portNum=portnums_pb2.PortNum.TELEMETRY_APP, wantResponse=True, onResponse=answer, channelIndex=ch), "telemetry")
+                return "Requested its %s. The response can take a minute." % S.READINGS[name][1]
+            hops = int(iface.localNode.localConfig.lora.hop_limit or 3)
+            asked(iface.sendData(mesh_pb2.RouteDiscovery(), destinationId=nid, portNum=portnums_pb2.PortNum.TRACEROUTE_APP, wantResponse=True, onResponse=answer,
+                                 channelIndex=ch, hopLimit=hops), "traceroute")
+            return "Route trace sent. The response can take a minute."
+
+    def _tool_answer(self, tool, nid, p):
+        try:
+            d = p.get("decoded") or {}
+            say = lambda **more: self.emit("tool", dict({"tool": tool, "node_id": nid, "t": time.time()}, **more))
+            if d.get("portnum") == "ROUTING_APP":
+                err = (d.get("routing") or {}).get("errorReason", "NONE")
+                if err != "NONE":
+                    say(ok=False, text="No response: " + str(err))
+            elif tool == "position":
+                say(ok=True, text="position received")
+            elif tool in S.READINGS:
+                tm = d.get("telemetry") or {}
+                rows = S.reading_rows(next((v for v in tm.values() if isinstance(v, dict)), {}))
+                say(ok=True, rows=rows, text=", ".join("%s %s" % (r["label"], r["value"]) for r in rows) or "It has no %s to report." % S.READINGS[tool][1])
+            else:
+                say(ok=True, hops=S.route_hops(p, self.my_num), text="route found")
+        except Exception as e:
+            self.emit("log", {"level": "warning", "text": "answer to %s not read: %s" % (tool, e)})
+
+    def forget_node(self, node_id):
+        with self.lock:
+            self._iface().localNode.removeNode(node_id)
+        return True
+
+    def set_position(self, lat, lon, alt=None):
+        with self.lock:
+            self._iface().localNode.setFixedPosition(float(lat), float(lon), int(round(alt or 0)))
+        self.emit("packet", {"nolog": True, "t": time.time(), "facts": [
+            {"fact": "position", "node_id": node_id(self.my_num), "lat": float(lat), "lon": float(lon), "alt": alt, "precision": 32, "source": "station"}]})
+        return True
+
+    # ---- the radio's own settings
+    def settings(self):
+        """Every setting the radio holds, in the sections its own app shows them in. The list is read from the
+        radio's settings as the library describes them, so newer firmware settings show up without work here."""
+        with self.lock:
+            iface = self._iface()
+            u = (iface.getMyNodeInfo() or {}).get("user") or {}
+            node = iface.localNode
+            out = [{"key": "long_name", "section": "Names", "label": "Name", "kind": "text", "value": u.get("longName") or "", "max": 39},
+                   {"key": "short_name", "section": "Names", "label": "Short name", "kind": "text", "value": u.get("shortName") or "", "max": 4,
+                    "hint": "Up to 4 characters, shown on small screens."}]
+            for where, name, title in S.SECTIONS:
+                root = getattr(node, "localConfig" if where == "local" else "moduleConfig", None)
+                if root is not None and name in root.DESCRIPTOR.fields_by_name:
+                    S._describe(getattr(root, name), name, title, "", out)
+                if name == "position":           # how closely the position is given is set for each channel
+                    for i, c in enumerate(node.channels or []):
+                        if c.role != 0:
+                            now = int(c.settings.module_settings.position_precision)
+                            extra = [] if any(p[0] == now for p in S.PRECISIONS) else [[now, "%d bits" % now]]
+                            out.append({"key": "channel.%d.precision" % i, "section": title, "kind": "choice", "value": now, "choices": extra + [list(p) for p in S.PRECISIONS],
+                                        "label": "Position shared on channel %d%s" % (i, ": " + c.settings.name if c.settings.name else " (default channel)" if i == 0 else ""),
+                                        "hint": "How precisely this radio's position is shared with people on this channel."})
+            meta = getattr(iface, "metadata", None)          # settings for hardware the radio says it lacks are shown but locked
+            if meta is not None:
+                for f in out:
+                    for prefix, has, why in (("bluetooth.", "hasBluetooth", "This radio reports that it has no Bluetooth."),
+                                             ("network.wifi_", "hasWifi", "This radio reports that it has no Wi-Fi."),
+                                             ("network.eth_", "hasEthernet", "This radio reports that it has no Ethernet.")):
+                        if f["key"].startswith(prefix) and not getattr(meta, has, True):
+                            f["off"] = why
+            for f in out:
+                if f.get("secret") and f.get("value"):
+                    f["value"], f["kept"] = "", True     # passwords are never sent to the page; empty means "leave as it is"
+            return out
+
+    def set_settings(self, values):
+        now = {f["key"]: f for f in self.settings()}
+        want = {}
+        for k, v in values.items():
+            f = now.get(k)
+            if f is None:
+                raise RadioError("Unknown setting: %s" % k)
+            if f.get("off"):
+                raise RadioError("%s: %s" % (f["label"], f["off"]))
+            if f.get("kept") and v == "":
+                continue
+            v = S._checked(f, v)
+            if v != f["value"]:
+                want[k] = v
+        done = []
+        with self.lock:
+            node = self._iface().localNode
+            if "long_name" in want or "short_name" in want:
+                node.setOwner(long_name=want.get("long_name", now["long_name"]["value"]), short_name=want.get("short_name", now["short_name"]["value"]))
+                self.me = dict(self.me, name=want.get("long_name", self.me.get("name")), short_name=want.get("short_name", self.me.get("short_name")))
+                done.append("names")
+                time.sleep(0.6)
+            parts = [(where, name, title, [k for k in want if k.startswith(name + ".")]) for where, name, title in S.SECTIONS]
+            parts = [p for p in parts if p[3]]
+            for k in [k for k in want if k.startswith("channel.")]:
+                i = int(k.split(".")[1])
+                node.channels[i].settings.module_settings.position_precision = want[k]
+                node.writeChannel(i)
+                done.append("position shared on channel %d" % i)
+                time.sleep(1.0)
+            if len(parts) > 1:
+                node.beginSettingsTransaction()          # several sections: the radio applies them together, with one restart
+            for where, name, title, keys in parts:
+                root = node.localConfig if where == "local" else node.moduleConfig
+                for k in keys:
+                    obj, path = root, k.split(".")
+                    for step in path[:-1]:
+                        obj = getattr(obj, step)
+                    setattr(obj, path[-1], S._ip_number(want[k]) if now[k].get("ip") else want[k])
+                if "lora.modem_preset" in keys:
+                    root.lora.use_preset = True
+                node.writeConfig(name)
+                done.append(title)
+                time.sleep(0.6)
+            if len(parts) > 1:
+                node.commitSettingsTransaction()
+            if parts:
+                done.append("the radio may restart to apply them")
+        if done:
+            self.emit("status", {"state": self.state, "error": self.error, "me": self.me})
+        return done
+
+    def notify_rules(self):
+        try:
+            en = self._iface().localNode.moduleConfig.external_notification
+        except Exception:
+            return None
+        on = bool(en.enabled)
+        return {"message": on and bool(en.alert_message or en.alert_message_vibra or en.alert_message_buzzer),
+                "bell": on and bool(en.alert_bell or en.alert_bell_vibra or en.alert_bell_buzzer)}
+
+    def action(self, name):
+        with self.lock:
+            node = self._iface().localNode
+            if name == "reboot":
+                node.reboot(2)
+                return "The radio will restart shortly."
+            if name == "shutdown":
+                node.shutdown(2)
+                return "The radio will shut down shortly."
+            if name == "nodedb_reset":
+                node.resetNodeDb()
+                return "The radio's node list was cleared."
+            if name == "factory_reset":
+                node.factoryReset()
+                return "The radio was reset to factory settings and is restarting."
+        raise RadioError("Unknown action.")
+
+    # ---- backup and restore
+    def snapshot(self, with_private_key=False):
+        from google.protobuf import json_format
+        dump = lambda m: json_format.MessageToDict(m, preserving_proto_field_name=True, always_print_fields_with_no_presence=True)
+        with self.lock:
+            iface = self._iface()
+            node = iface.localNode
+            u = (iface.getMyNodeInfo() or {}).get("user") or {}
+            cfg = dump(node.localConfig)
+            if not with_private_key:
+                (cfg.get("security") or {}).pop("private_key", None)
+            return {"node_id": node_id(self.my_num), "name": u.get("longName"),
+                    "owner": {"long_name": u.get("longName"), "short_name": u.get("shortName"), "is_licensed": bool(u.get("isLicensed"))},
+                    "config": cfg, "module_config": dump(node.moduleConfig), "channels": [dump(c) for c in (node.channels or [])],
+                    "has_private_key": bool(with_private_key and (cfg.get("security") or {}).get("private_key"))}
+
+    def restore(self, snap, parts):
+        from google.protobuf import json_format
+        done = []
+        with self.lock:
+            node = self._iface().localNode
+            if "owner" in parts and snap.get("owner"):
+                o = snap["owner"]
+                node.setOwner(long_name=o.get("long_name") or None, short_name=o.get("short_name") or None, is_licensed=bool(o.get("is_licensed")))
+                done.append("names")
+            if "channels" in parts and snap.get("channels"):
+                for c in snap["channels"]:
+                    idx = int(c.get("index", 0) or 0)
+                    if 0 <= idx < len(node.channels):
+                        ch = node.channels[idx]
+                        ch.Clear()
+                        json_format.ParseDict(c, ch, ignore_unknown_fields=True)
+                        ch.index = idx
+                        node.writeChannel(idx)
+                        time.sleep(0.6)
+                done.append("channels")
+            for kind, root in (("module_config", node.moduleConfig), ("config", node.localConfig)):
+                if kind not in parts or not snap.get(kind):
+                    continue
+                node.beginSettingsTransaction()
+                for section, values in snap[kind].items():
+                    if section == "version" or not isinstance(values, dict) or section not in root.DESCRIPTOR.fields_by_name:
+                        continue
+                    sub = getattr(root, section)
+                    keep = (bytes(sub.private_key), bytes(sub.public_key)) if section == "security" and "private_key" not in values else None
+                    sub.Clear()
+                    json_format.ParseDict(values, sub, ignore_unknown_fields=True)
+                    if keep is not None:             # a backup taken without the identity key leaves the radio's own key pair in place
+                        sub.private_key, sub.public_key = keep
+                    node.writeConfig(section)
+                    time.sleep(0.4)
+                node.commitSettingsTransaction()
+                done.append("device settings (the radio restarts)" if kind == "config" else "module settings")
+        return done
+
+    # ---- waypoints, and catching up from a store-and-forward node
+    def send_waypoint(self, name, lat, lon, description="", icon="", expire_hours=24, channel=0, wp_id=None):
+        name = str(name or "").strip()
+        if not name or len(name.encode()) > 29:
+            raise RadioError("A waypoint name must be 1 to 29 characters.")
+        if not (-90 <= float(lat) <= 90 and -180 <= float(lon) <= 180):
+            raise RadioError("Those coordinates are out of range.")
+        expire = int(time.time() + max(1, min(float(expire_hours or 24), 24 * 365)) * 3600)
+        with self.lock:
+            pkt = self._iface().sendWaypoint(name, str(description or "")[:99], ord(icon[0]) if icon else 0, expire, waypoint_id=int(wp_id) if wp_id else None,
+                                             latitude=float(lat), longitude=float(lon), channelIndex=int(channel or 0), wantAck=False)
+        from meshtastic.protobuf import mesh_pb2
+        w = mesh_pb2.Waypoint()
+        w.ParseFromString(pkt.decoded.payload)
+        self.emit("packet", {"t": time.time(), "dir": "tx", "src": self.me["id"], "dst": "^all", "channel": int(channel or 0), "kind": "waypoint", "packet_id": pkt.id,
+                             "facts": [{"fact": "waypoint", "wp_id": w.id, "name": name, "description": description, "lat": float(lat), "lon": float(lon), "icon": icon[:1] or None,
+                                        "expire": expire, "from_id": self.me["id"]}]})
+        return {"wp_id": w.id}
+
+    def delete_waypoint(self, wp_id, channel=0):
+        with self.lock:
+            self._iface().deleteWaypoint(int(wp_id), channelIndex=int(channel or 0), wantAck=False)
+        self.emit("packet", {"nolog": True, "t": time.time(), "facts": [{"fact": "waypoint", "wp_id": int(wp_id), "lat": 0, "lon": 0, "deleted": True}]})
+        return True
+
+    def store_forward_history(self, server_id, minutes=240):
+        """Ask a store-and-forward node to send again what was said while this radio was away."""
+        from meshtastic.protobuf import portnums_pb2, storeforward_pb2
+        ask = storeforward_pb2.StoreAndForward(rr=storeforward_pb2.StoreAndForward.RequestResponse.CLIENT_HISTORY)
+        ask.history.window = max(1, min(int(minutes), 7 * 24 * 60))
+        with self.lock:
+            self._iface().sendData(ask, destinationId=server_id, portNum=portnums_pb2.PortNum.STORE_FORWARD_APP, wantAck=True)
+        return "Requested the last %d minutes. Stored messages will arrive as regular messages." % ask.history.window
+
+    # ---- settings of ANOTHER node, through this radio (it must list this radio's key among its administrators)
+    def remote_sections(self):
+        return [[name, title] for _, name, title in S.SECTIONS]
+
+    def _remote(self, node_id, section):
+        """The far node and one section of its settings, freshly asked for. One section at a time: each is a packet both ways."""
+        if node_id == self.me["id"]:
+            raise RadioError("That node is this radio itself. Use its own settings page.")
+        where = next((w for w, name, _ in S.SECTIONS if name == section), None)
+        if where is None:
+            raise RadioError("Unknown section.")
+        iface = self._iface()
+        node = iface.getNode(node_id, False)
+        root = node.localConfig if where == "local" else node.moduleConfig
+        try:
+            node.requestConfig(root.DESCRIPTOR.fields_by_name[section])
+            iface.waitForAckNak()
+        except Exception as e:
+            raise RadioError("The node did not respond (%s). It responds only to a radio whose key it lists as an administrator." % (str(e)[:80] or e.__class__.__name__))
+        return node, root
+
+    def remote_settings(self, node_id, section):
+        with self.lock:
+            node, root = self._remote(node_id, section)
+            out = []
+            S._describe(getattr(root, section), section, dict((n, t) for _, n, t in S.SECTIONS)[section], "", out)
+            for f in out:
+                if f.get("secret") and f.get("value"):
+                    f["value"], f["kept"] = "", True
+            return out
+
+    def remote_set(self, node_id, section, values):
+        with self.lock:
+            node, root = self._remote(node_id, section)
+            now = []
+            S._describe(getattr(root, section), section, section, "", now)
+            now = {f["key"]: f for f in now}
+            changed = []
+            for k, v in (values or {}).items():
+                f = now.get(k)
+                if f is None:
+                    raise RadioError("Unknown setting: %s" % k)
+                if f.get("secret") and v == "":
+                    continue
+                v = S._checked(f, v)
+                if v != f["value"]:
+                    obj, path = root, k.split(".")
+                    for step in path[:-1]:
+                        obj = getattr(obj, step)
+                    setattr(obj, path[-1], S._ip_number(v) if f.get("ip") else v)
+                    changed.append(f["label"])
+            if changed:
+                node.writeConfig(section)
+            return changed
+
+    def remote_action(self, node_id, name):
+        if name not in ("reboot", "shutdown"):
+            raise RadioError("Unknown action.")
+        with self.lock:
+            node = self._iface().getNode(node_id, False)
+            (node.reboot if name == "reboot" else node.shutdown)(5)
+        return "Requested it to %s in 5 seconds." % ("restart" if name == "reboot" else "shut down")

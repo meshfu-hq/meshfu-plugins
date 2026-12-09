@@ -1,0 +1,106 @@
+import asyncio
+import pytest
+from meshfu.core.store import Store
+from meshfu.drivers.base import RadioError
+from meshfu.drivers.host import DriverHost
+from meshfu.drivers.base import fingerprint
+from mfdrv_meshtastic.meshtastic_driver import is_private, nodedb_facts, parse_conn, read_packet
+
+ME = 0x11111111
+
+
+def pkt(port, body=None, **more):
+    d = {"portnum": port}
+    d.update(body or {})
+    return dict({"from": 0xAABBCCDD, "to": 0xFFFFFFFF, "id": 77, "channel": 1, "rxTime": 1000, "rxSnr": 5.25, "rxRssi": -90, "hopStart": 3, "hopLimit": 1, "decoded": d}, **more)
+
+
+def facts(ev, kind):
+    return [f for f in ev["facts"] if f["fact"] == kind]
+
+
+def test_conn_forms():
+    assert parse_conn("tcp:10.0.0.1") == ("tcp", "10.0.0.1", 4403)
+    assert parse_conn("tcp:host:4404") == ("tcp", "host", 4404)
+    assert parse_conn("serial:/dev/ttyUSB0") == ("serial", "/dev/ttyUSB0")
+    assert parse_conn("ble:AA:BB") == ("ble", "AA:BB")
+    for bad in ("", "tcp:", "tcp:h:x", "usb:1"):
+        with pytest.raises(RadioError):
+            parse_conn(bad)
+
+
+def test_private_channels_and_fingerprints():
+    default = bytes.fromhex("d4f1bb3a20290759f0bcffabcf4e6901")
+    assert not is_private(b"") and not is_private(b"\x01") and not is_private(default) and not is_private(default[:15] + b"\x05")
+    assert is_private(bytes(range(16))) and is_private(bytes(32))
+    assert fingerprint(bytes(range(16))) != fingerprint(bytes(32)) and bytes(range(16)).hex() not in fingerprint(bytes(range(16)))
+
+
+def test_channel_text_becomes_a_message():
+    ev = read_packet(pkt("TEXT_MESSAGE_APP", {"text": "hello", "replyId": 5, "emoji": 1}), ME)
+    assert (ev["src"], ev["dst"], ev["kind"], ev["hops"], ev["snr"], ev["rssi"], ev["via"]) == ("!aabbccdd", "^all", "text", 2, 5.25, -90, "radio")
+    m = facts(ev, "message")[0]
+    assert (m["channel"], m["peer"], m["text"], m["reply_to"], m["emoji"]) == (1, None, "hello", 5, True)
+    assert facts(ev, "node")[0]["hops"] == 2
+
+
+def test_direct_text_is_ours_only_when_addressed_to_us():
+    ours = read_packet(pkt("TEXT_MESSAGE_APP", {"text": "psst"}, to=ME), ME)
+    assert facts(ours, "message")[0]["peer"] == "!aabbccdd" and facts(ours, "message")[0]["channel"] is None
+    theirs = read_packet(pkt("TEXT_MESSAGE_APP", {"text": "psst"}, to=0x22222222), ME)
+    assert facts(theirs, "message") == [] and theirs["dst"] == "!22222222"
+
+
+def test_position_telemetry_nodeinfo_and_mqtt():
+    ev = read_packet(pkt("POSITION_APP", {"position": {"latitude": 47.1, "longitude": 8.5, "altitude": 300, "precisionBits": 13}}, viaMqtt=True), ME)
+    p = facts(ev, "position")[0]
+    assert (p["lat"], p["precision"], p["channel"], ev["via"]) == (47.1, 13, 1, "mqtt")
+    ev = read_packet(pkt("TELEMETRY_APP", {"telemetry": {"deviceMetrics": {"batteryLevel": 71, "voltage": 3.9, "airUtilTx": 1.5}, "environmentMetrics": {"temperature": 4.0, "flag": True}}}), ME)
+    assert facts(ev, "metric")[0]["values"] == {"battery": 71, "voltage": 3.9, "air_util_tx": 1.5, "temperature": 4.0}
+    assert [f for f in facts(ev, "node") if f.get("battery") == 71]
+    ev = read_packet(pkt("NODEINFO_APP", {"user": {"longName": "Alpha", "shortName": "ALFA", "hwModel": "HELTEC_V3", "raw": object()}}), ME)
+    assert facts(ev, "node")[1]["long_name"] == "Alpha" and "raw" not in ev["info"]["decoded"]
+
+
+def test_acks_encrypted_and_missing_sender():
+    assert facts(read_packet(pkt("ROUTING_APP", {"requestId": 9, "routing": {"errorReason": "NONE"}}), ME), "ack")[0]["ack"] == "delivered"
+    assert facts(read_packet(pkt("ROUTING_APP", {"requestId": 9, "routing": {"errorReason": "NONE"}}, **{"from": ME}), ME), "ack")[0]["ack"] == "sent"
+    assert facts(read_packet(pkt("ROUTING_APP", {"requestId": 9, "routing": {"errorReason": "MAX_RETRANSMIT"}}), ME), "ack")[0]["ack"] == "failed: MAX_RETRANSMIT"
+    enc = dict(pkt(None), decoded=None, encrypted=b"\x00\x01")
+    assert read_packet(enc, ME)["kind"] == "encrypted"
+    assert read_packet({"to": 1}, ME) is None
+
+
+def test_what_the_radio_already_knew_goes_in_without_a_packet_or_a_false_heard():
+    s = Store(":memory:")
+    f = nodedb_facts({"num": 0xAABBCCDD, "user": {"longName": "Alpha"}, "lastHeard": 500, "position": {"latitude": 1.0, "longitude": 2.0, "time": 400}})
+    f += nodedb_facts({"num": 0xAABBCCDE, "user": {"longName": "Never heard"}})
+    for _ in range(2):                           # connecting twice must not double the trail
+        s.record_packet("mt1", {"nolog": True, "facts": f})
+    assert s.packets("mt1") == [] and len(s.tracks("mt1", hours=1e9)) == 1
+    assert s.node("mt1", "!aabbccdd")["last_heard"] == 500 and s.node("mt1", "!aabbccde")["last_heard"] is None
+    s.record_packet("mt1", read_packet(pkt("TEXT_MESSAGE_APP", {"text": "hi"}), ME))
+    assert s.messages("mt1", channel=1)[0]["from_name"] == "Alpha"
+
+
+def test_a_radio_that_cannot_be_reached_says_why_and_is_tried_again():
+    async def go():
+        host = DriverHost(lambda *a: None, lambda *a: None, backoff_scale=0.01)
+        r = host.add("mt1", "meshtastic", "tcp:127.0.0.1:1")
+        r.start()
+        for _ in range(400):
+            if r.restarts >= 2:
+                break
+            await asyncio.sleep(0.05)
+        assert r.restarts >= 2 and ("refused" in r.status["error"].lower() or r.status["state"] == "connecting"), r.status
+        await host.close()
+    asyncio.run(go())
+
+
+def test_a_meshtastic_waypoint_packet_is_read():
+    from mfdrv_meshtastic.meshtastic_driver import read_packet
+    pkt = {"from": 0xAABBCCDD, "to": 0xFFFFFFFF, "id": 5, "channel": 1, "decoded": {"portnum": "WAYPOINT_APP", "waypoint": {"id": 99, "latitudeI": 470000000, "longitudeI": 80000000, "expire": 2000000000, "name": "Hut", "icon": 127968}}}
+    f = [x for x in read_packet(pkt, 1)["facts"] if x["fact"] == "waypoint"][0]
+    assert (f["wp_id"], f["name"], round(f["lat"], 3), f["icon"], f["deleted"]) == (99, "Hut", 47.0, "🏠", False)
+    gone = dict(pkt, decoded={"portnum": "WAYPOINT_APP", "waypoint": {"id": 99}})
+    assert [x for x in read_packet(gone, 1)["facts"] if x["fact"] == "waypoint"][0]["deleted"] is True
