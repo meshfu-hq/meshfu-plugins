@@ -36,7 +36,7 @@
   }
   function picked() {
     const f = file?.files?.[0]
-    const m = f?.name.match(/^([a-z]{2}-[a-z0-9]{1,3})-contours\.pmtiles$/i)
+    const m = f?.name.match(/^([a-z]{2}-[a-z0-9]{1,3}(?:-[a-z]{1,12})?)-contours\.pmtiles$/i)
     if (m && !fileCode) fileCode = m[1].toLowerCase()
   }
   async function fromFile() {

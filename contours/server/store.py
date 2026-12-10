@@ -8,8 +8,8 @@ and the lines along a state line are drawn once.
 import gzip, hashlib, json, os, re, shutil, struct, tempfile, threading
 
 CATALOG = "https://github.com/Contournado/contournado/releases/latest/download/states.json"
-CREDIT = "Contours: Contournado (CC0) from Mapterhorn elevation, USGS 3DEP"
-CODE = re.compile(r"^[a-z]{2}-[a-z0-9]{1,3}$")
+CREDIT = "Contours: Contournado (CC BY 4.0) from Mapterhorn elevation, USGS 3DEP"
+CODE = re.compile(r"^[a-z]{2}-[a-z0-9]{1,3}(-[a-z]{1,12})?$")     # us-vt, or a piece of a large state: us-ca-north
 STEPS_FT = (100, 200, 500, 1000)
 STEPS_M = (20, 50, 100, 200)
 

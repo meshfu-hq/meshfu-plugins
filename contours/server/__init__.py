@@ -14,7 +14,7 @@ def setup(ctx):
 
     def offer():
         s = co.settings()
-        ctx.overlay("lines", "Contour lines", "tiles", tile=co.tile, attribution=CREDIT, minzoom=9, maxzoom=14,
+        ctx.overlay("lines", "Contour lines", "tiles", tile=co.tile, attribution=CREDIT, minzoom=9, maxzoom=14, color="#a0826a", opacity=0.5,
                     vector_layers=["contours"], contour_step={"ft": s["step_ft"], "m": s["step_m"]})
     offer()
 
