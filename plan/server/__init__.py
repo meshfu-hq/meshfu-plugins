@@ -6,6 +6,7 @@ import asyncio, json, os, re, threading, types
 from fastapi import Body, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
+from . import engine as E
 from . import maps as M
 from . import planner as P
 
@@ -50,6 +51,14 @@ def setup(ctx):
             os.rename(old_exports, conf.export_dir)
         except OSError:
             pass
+    old_planner = os.path.join(os.path.dirname(os.path.dirname(ctx.data_dir)), "planner")
+    for name in ("site", "profiles2", "layers.json"):           # MeshFu's own planner folder (before 0.99), taken over once
+        src, dst = os.path.join(old_planner, name), os.path.join(ctx.data_dir, name)
+        if os.path.exists(src) and not os.path.exists(dst):
+            try:
+                os.rename(src, dst)
+            except OSError:
+                pass
     maps = M.Maps(conf, Db(ctx.db()))
 
     class Places:
@@ -234,6 +243,110 @@ def setup(ctx):
         os.remove(job(lambda: maps.export_path(name)))
         return {"ok": True}
 
+    # ---- the route planner's own engine (BRouter, with its Java runtime), fetched with one press and run here
+    engine = E.Engine(ctx, ctx.data_dir, planner.site, planner.profiles)
+    admin = ctx.need("admin")
+
+    def use_router():
+        """The engine run here when it runs, else the deployment's (MESHFU_ROUTER)."""
+        conf.router = engine.address() or dep.get("router") or ""
+
+    def start_engine():
+        try:
+            engine.start()
+        except Exception as e:
+            engine.job = {"step": "failed", "error": str(e)[:200]}
+        use_router()
+    threading.Thread(target=start_engine, daemon=True).start()      # also while dark: it routes from data already here
+    ctx.on_stop(engine.stop)
+
+    def busy():
+        return bool(engine.job and engine.job.get("step") not in ("done", "failed"))
+
+    def missing():
+        """The permissions the one-press install needs that an administrator has not allowed (Plugin manager)."""
+        have = ctx.granted()
+        out = []
+        if not any(g.startswith("internet:fetch") and ("brouter.de" in g or g in ("internet:fetch", "internet:fetch@all")) for g in have):
+            out.append("Reach the internet through this server (GitHub and brouter.de)")
+        if not can_route():
+            out.append("Open network connections through this server (this machine and private networks)")
+        if not any(g.startswith("location:read") for g in have):
+            out.append("Read this server's position")
+        return out
+
+    def can_route():
+        return any(g in ("network:connect", "network:connect@local", "network:connect@any", "network:connect@all") for g in ctx.granted())
+
+    def ready_to_fetch():
+        if ctx.dark():
+            raise HTTPException(409, "MeshFu is dark, so nothing is downloaded.")
+        if busy():
+            raise HTTPException(409, "Something is still being downloaded.")
+        need = missing()
+        if need:
+            raise HTTPException(409, "Allow these for Plan and print first (Plugin manager): " + "; ".join(need) + ".")
+
+    def here():
+        try:
+            loc = ctx.location()
+        except Exception:
+            loc = None
+        if not loc:
+            raise HTTPException(409, "Set the home base first (Settings, Location): the routing data is fetched for the area around it.")
+        return (loc["lat"], loc["lon"])
+
+    def background(fn, done_text, who_name):
+        def run():
+            try:
+                fn()
+                ctx.audit(done_text, who_name)
+            except Exception:
+                pass
+            use_router()
+        threading.Thread(target=run, daemon=True).start()
+
+    @ctx.router.get("/api/planner/engine")
+    def engine_status(who=viewer):
+        use_router()
+        return dict(engine.status(), router=conf.router and ("here" if engine.running() else "elsewhere"), missing=missing(), can_route=can_route(), dark=ctx.dark())
+
+    @ctx.router.post("/api/planner/install")
+    def engine_install(body: dict = Body(default={}), who=admin):
+        """One press: BRouter-Web, BRouter, a Java runtime and the routing data around the home base (km, 100 by default)."""
+        ready_to_fetch()
+        center, km = here(), max(10, min(int(body.get("km") or 100), 500))
+        engine.job = {"step": "Starting", "done": 0, "total": 0, "error": ""}
+        background(lambda: engine.install(center, km), "route planner installed (BRouter, its Java runtime, routing data around the home base)", who["name"])
+        return engine.status()
+
+    @ctx.router.post("/api/planner/area")
+    def engine_area(body: dict = Body(default={}), who=admin):
+        """More routing data: the squares around the home base, to km (100 by default), not here yet."""
+        ready_to_fetch()
+        center, km = here(), max(10, min(int(body.get("km") or 100), 1000))
+        engine.job = {"step": "Starting", "done": 0, "total": 0, "error": ""}
+
+        def more():
+            try:
+                engine.add_area(center, km)
+                engine.stop()
+                engine.start()                            # it reads its routing data when it starts
+                engine.job.update(step="done")
+            except Exception as e:
+                engine.job.update(step="failed", error=str(e)[:200] or e.__class__.__name__)
+                raise
+        background(more, "routing data added for %d km around the home base" % km, who["name"])
+        return engine.status()
+
+    @ctx.router.delete("/api/planner/engine")
+    def engine_remove(who=admin):
+        """The engine, its Java runtime and routing data removed (the planner page stays)."""
+        engine.remove()
+        use_router()
+        ctx.audit("route engine removed", who["name"])
+        return engine.status()
+
     # ---- the route planner (BRouter-Web, served from here at /plan/)
     def answer(out):
         status, kind, data = out
@@ -248,6 +361,7 @@ def setup(ctx):
 
     @ctx.router.get("/api/planner")
     def planner_about(who=viewer):
+        use_router()
         return planner.about()
 
     @ctx.router.get("/plan/config.js")

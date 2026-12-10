@@ -1,29 +1,68 @@
 {
-  "manifest": 2,
-  "id": "plan",
-  "name": "Plan and print",
-  "version": "1.0.0",
-  "api": 2,
-  "meshfu": ">=0.99",
-  "machine": "any",
-  "author": "The MeshFu project",
-  "license": "GPL-3.0-only",
-  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/plan",
-  "about": "Plan routes, print routes and maps, and share routes and offline map exports with users and TAK devices",
-  "icon": "🧭",
-  "kind": ["server", "page"],
-  "routes": ["/api/plan", "/api/route", "/api/routes", "/api/print", "/api/paper", "/api/exports", "/api/planner", "/plan"],
-  "requires": ["maps:use", "radios:read"],
-  "optional": [
-    {"scope": "location:read", "why": "start the planner and new maps at this server's position"},
-    {"scope": "places:read", "why": "search for places by name"},
-    {"scope": "network:connect@local", "why": "reach the route engine and the map print worker on this machine or your network"},
-    {"scope": "radios:control", "why": "send a route's stops to radios as waypoints"},
-    {"scope": "devices:print", "why": "print maps on this machine's printers"}
-  ],
-  "adopts": ["routes", "dir:planner"],
-  "instance": ["routes"],
-  "depends": [],
-  "on": true,
-  "lite": false
+ "manifest": 2,
+ "id": "plan",
+ "name": "Plan and print",
+ "version": "1.1.0",
+ "api": 2,
+ "meshfu": ">=0.99",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/plan",
+ "about": "Plan routes, print routes and maps, and share routes and offline map exports with users and TAK devices",
+ "icon": "🧭",
+ "kind": [
+  "server",
+  "page"
+ ],
+ "routes": [
+  "/api/plan",
+  "/api/route",
+  "/api/routes",
+  "/api/print",
+  "/api/paper",
+  "/api/exports",
+  "/api/planner",
+  "/plan"
+ ],
+ "requires": [
+  "maps:use",
+  "radios:read"
+ ],
+ "optional": [
+  {
+   "scope": "location:read",
+   "why": "start the planner and new maps at this server's position"
+  },
+  {
+   "scope": "places:read",
+   "why": "search for places by name"
+  },
+  {
+   "scope": "network:connect@local",
+   "why": "reach the route engine and the map print worker on this machine or your network"
+  },
+  {
+   "scope": "radios:control",
+   "why": "send a route's stops to radios as waypoints"
+  },
+  {
+   "scope": "devices:print",
+   "why": "print maps on this machine's printers"
+  },
+  {
+   "scope": "internet:fetch@github.com,objects.githubusercontent.com,release-assets.githubusercontent.com,brouter.de",
+   "why": "fetch the route planner with one press: BRouter-Web, the BRouter engine and a Java runtime from their GitHub releases, and routing data from brouter.de"
+  }
+ ],
+ "adopts": [
+  "routes",
+  "dir:planner"
+ ],
+ "instance": [
+  "routes"
+ ],
+ "depends": [],
+ "on": true,
+ "lite": false
 }
