@@ -1,0 +1,280 @@
+"""The contour lines kept on this server: one Contournado file (PMTiles of vector tiles, layer "contours") per state,
+read here without any library, and served as one map layer.
+
+States are cut on the web map's tile grid, so neighbouring states hold the tiles along their shared line, and those
+tiles are the same in both (Contournado makes them so). A tile is therefore taken from the first state that has it,
+and the lines along a state line are drawn once.
+"""
+import gzip, hashlib, json, os, re, shutil, struct, tempfile, threading
+
+CATALOG = "https://github.com/Contournado/contournado/releases/latest/download/states.json"
+CREDIT = "Contours: Contournado (CC0) from Mapterhorn elevation, USGS 3DEP"
+CODE = re.compile(r"^[a-z]{2}-[a-z0-9]{1,3}$")
+STEPS_FT = (100, 200, 500, 1000)
+STEPS_M = (20, 50, 100, 200)
+
+
+class ContourError(Exception):
+    pass
+
+
+def varint(b, i):
+    v = s = 0
+    while True:
+        c = b[i]
+        i += 1
+        v |= (c & 0x7F) << s
+        s += 7
+        if c < 0x80:
+            return v, i
+
+
+def tile_id(z, x, y):
+    acc = ((1 << (2 * z)) - 1) // 3
+    s = 1 << (z - 1) if z else 0
+    while s > 0:
+        rx = 1 if x & s else 0
+        ry = 1 if y & s else 0
+        acc += s * s * ((3 * rx) ^ ry)
+        x &= s - 1
+        y &= s - 1
+        if ry == 0:
+            if rx == 1:
+                x, y = s - 1 - x, s - 1 - y
+            x, y = y, x
+        s >>= 1
+    return acc
+
+
+class Archive:
+    """A PMTiles v3 file, read with pread (safe from several threads at once)."""
+
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDONLY)
+        h = os.pread(self.fd, 127, 0)
+        if len(h) < 127 or h[:7] != b"PMTiles" or h[7] != 3:
+            os.close(self.fd)
+            raise ContourError("That is not a PMTiles file (version 3).")
+        (self.root_off, self.root_len, self.meta_off, self.meta_len, self.leaf_off, _, self.data_off, _, _, _, _) = struct.unpack("<11Q", h[8:96])
+        self.icomp, self.tcomp, self.ttype, self.minzoom, self.maxzoom = h[97], h[98], h[99], h[100], h[101]
+        self.bounds = [v / 1e7 for v in struct.unpack("<4i", h[102:118])]
+        self.dirs, self.lock = {}, threading.Lock()
+
+    def close(self):
+        os.close(self.fd)
+
+    def _bytes(self, off, length, comp):
+        b = os.pread(self.fd, length, off)
+        return gzip.decompress(b) if comp == 2 else b
+
+    def metadata(self):
+        try:
+            return json.loads(self._bytes(self.meta_off, self.meta_len, self.icomp) or b"{}")
+        except ValueError:
+            return {}
+
+    def _dir(self, off, length):
+        key = (off, length)
+        d = self.dirs.get(key)
+        if d is None:
+            b = self._bytes(off, length, self.icomp)
+            n, i = varint(b, 0)
+            ids, runs, lens, offs = [], [], [], []
+            last = 0
+            for _ in range(n):
+                v, i = varint(b, i)
+                last += v
+                ids.append(last)
+            for _ in range(n):
+                v, i = varint(b, i)
+                runs.append(v)
+            for _ in range(n):
+                v, i = varint(b, i)
+                lens.append(v)
+            for k in range(n):
+                v, i = varint(b, i)
+                offs.append(offs[k - 1] + lens[k - 1] if v == 0 and k > 0 else v - 1)
+            d = (ids, runs, lens, offs)
+            with self.lock:
+                if len(self.dirs) > 256:
+                    self.dirs.clear()
+                self.dirs[key] = d
+        return d
+
+    def tile(self, z, x, y):
+        """The tile's bytes as stored (gzip for Contournado's), or None."""
+        if z < self.minzoom or z > self.maxzoom:
+            return None
+        t = tile_id(z, x, y)
+        off, length = self.root_off, self.root_len
+        for _ in range(4):
+            ids, runs, lens, offs = self._dir(off, length)
+            lo, hi, k = 0, len(ids) - 1, -1
+            while lo <= hi:
+                m = (lo + hi) // 2
+                if ids[m] <= t:
+                    k, lo = m, m + 1
+                else:
+                    hi = m - 1
+            if k < 0:
+                return None
+            if runs[k] == 0:
+                off, length = self.leaf_off + offs[k], lens[k]
+                continue
+            return os.pread(self.fd, lens[k], self.data_off + offs[k]) if t < ids[k] + runs[k] else None
+        return None
+
+
+class Contours:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.folder = os.path.join(ctx.data_dir, "states")
+        os.makedirs(self.folder, exist_ok=True)
+        self.job = None
+        self.open = {}
+        self.lock = threading.Lock()
+        self._reopen()
+
+    # ---- settings
+    def settings(self):
+        try:
+            with open(os.path.join(self.ctx.data_dir, "settings.json")) as fh:
+                s = json.load(fh)
+        except (OSError, ValueError):
+            s = {}
+        ft, m = s.get("step_ft"), s.get("step_m")
+        return {"step_ft": ft if ft in STEPS_FT else 100, "step_m": m if m in STEPS_M else 50}
+
+    def set_settings(self, body):
+        s = self.settings()
+        for k, allowed in (("step_ft", STEPS_FT), ("step_m", STEPS_M)):
+            if k in body:
+                try:
+                    v = int(body[k])
+                except (TypeError, ValueError):
+                    raise ContourError("Choose one of the offered heights.")
+                if v not in allowed:
+                    raise ContourError("Choose one of the offered heights.")
+                s[k] = v
+        path = os.path.join(self.ctx.data_dir, "settings.json")
+        with open(path + ".part", "w") as fh:
+            json.dump(s, fh)
+        os.replace(path + ".part", path)
+        return s
+
+    # ---- the states kept here
+    def _reopen(self):
+        with self.lock:
+            for a in self.open.values():
+                a.close()
+            self.open = {}
+            for f in sorted(os.listdir(self.folder)):
+                if f.endswith(".pmtiles"):
+                    try:
+                        self.open[f[:-8]] = Archive(os.path.join(self.folder, f))
+                    except (OSError, ContourError):
+                        pass
+
+    def states(self):
+        out = []
+        for code, a in sorted(self.open.items()):
+            try:
+                with open(os.path.join(self.folder, code + ".json")) as fh:
+                    about = json.load(fh)
+            except (OSError, ValueError):
+                about = {}
+            out.append({"code": code, "name": about.get("name") or code.upper(), "bytes": os.path.getsize(os.path.join(self.folder, code + ".pmtiles")),
+                        "made": about.get("made", ""), "bounds": a.bounds})
+        return out
+
+    def tile(self, z, x, y):
+        n = 1 << z
+        for code, a in list(self.open.items()):
+            w, s, e, nn = a.bounds          # a quick look first: most states are nowhere near
+            if (x + 1) / n * 360 - 180 < w or x / n * 360 - 180 > e:
+                continue
+            data = a.tile(z, x, y)
+            if data is not None:
+                return (gzip.decompress(data) if a.tcomp == 2 else data), "application/x-protobuf"
+        return b"", "application/x-protobuf"          # no lines here: an empty tile
+
+    def check(self, path):
+        """A Contournado contour file: PMTiles of vector tiles holding the layer "contours"."""
+        a = Archive(path)
+        try:
+            if a.ttype != 1:
+                raise ContourError("That file holds pictures, not contour lines.")
+            layers = [v.get("id") for v in a.metadata().get("vector_layers") or [] if isinstance(v, dict)]
+            if "contours" not in layers:
+                raise ContourError('That file has no "contours" layer: it is not a Contournado contour file.')
+            return a.bounds
+        finally:
+            a.close()
+
+    def take(self, code, path, about=None):
+        code = str(code or "").strip().lower()
+        if not CODE.match(code):
+            raise ContourError("Name the state by its code, for example us-vt.")
+        self.check(path)
+        dest = os.path.join(self.folder, code + ".pmtiles")
+        shutil.move(path, dest + ".part")
+        os.replace(dest + ".part", dest)
+        with open(os.path.join(self.folder, code + ".json"), "w") as fh:
+            json.dump(about or {"code": code}, fh)
+        self._reopen()
+        return {"code": code, "bytes": os.path.getsize(dest)}
+
+    def remove(self, code):
+        code = str(code or "").lower()
+        if not CODE.match(code):
+            raise ContourError("No such state.")
+        for ext in (".pmtiles", ".json"):
+            p = os.path.join(self.folder, code + ext)
+            if os.path.exists(p):
+                os.remove(p)
+        self._reopen()
+
+    # ---- Contournado's list and downloads
+    def offered(self):
+        status, _, body = self.ctx.fetch(CATALOG, timeout=30)
+        if status != 200:
+            raise ContourError("Contournado's list of states isn't published yet (HTTP %d)." % status)
+        data = json.loads(body)
+        rows = data.get("states") if isinstance(data, dict) else data
+        out = []
+        for r in rows or []:
+            f = next((f for f in r.get("files", []) if str(f.get("name", "")).endswith("-contours.pmtiles")), None)
+            if f and CODE.match(str(r.get("code", ""))):
+                out.append({"code": r["code"], "name": r.get("name") or r["code"].upper(), "bytes": f.get("bytes", 0), "file": f["name"],
+                            "sha256": f.get("sha256", ""), "made": r.get("made", "")})
+        return sorted(out, key=lambda r: r["name"])
+
+    def get(self, code):
+        row = next((r for r in self.offered() if r["code"] == code), None)
+        if not row:
+            self.job.update(step="failed", error="Contournado has no such state.")
+            raise ContourError("no such state")
+        self.job.update(total=row["bytes"])
+        url = CATALOG.rsplit("/", 1)[0] + "/" + row["file"]
+        fd, tmp = tempfile.mkstemp(prefix="get-", dir=self.ctx.data_dir)
+        os.close(fd)
+        try:
+            h = hashlib.sha256()
+
+            def progress(done, total=None):
+                self.job["done"] = done
+            self.ctx.download(url, os.path.basename(tmp), progress=progress)
+            with open(tmp, "rb") as fh:
+                for c in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(c)
+            if row["sha256"] and h.hexdigest() != row["sha256"]:
+                raise ContourError("The download did not match its checksum.")
+            self.job["step"] = "checking"
+            self.take(code, tmp, {"code": code, "name": row["name"], "made": row["made"]})
+            self.job["step"] = "done"
+        except Exception as e:
+            self.job.update(step="failed", error=str(e)[:160] or e.__class__.__name__)
+            raise
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)

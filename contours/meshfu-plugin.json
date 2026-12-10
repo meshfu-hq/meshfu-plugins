@@ -1,0 +1,21 @@
+{
+ "manifest": 2,
+ "id": "contours",
+ "name": "Contour lines",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/contours",
+ "about": "Contour lines from Contournado, sharp at any zoom and laid over any base map, with heights on them in feet or meters. Download the states you need; it works offline after that",
+ "icon": "⛰️",
+ "kind": ["server", "page"],
+ "routes": ["/api/contours"],
+ "requires": ["map:draw", "internet:fetch@github.com,objects.githubusercontent.com,release-assets.githubusercontent.com"],
+ "optional": [],
+ "depends": [],
+ "on": false,
+ "lite": false
+}
