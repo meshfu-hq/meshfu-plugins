@@ -8,7 +8,7 @@
  "machine": "any",
  "author": "The MeshFu project",
  "license": "GPL-3.0-only",
- "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-meshcom",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-meshcom",
  "about": "MeshCom nodes (receive and send through their UDP interface)",
  "icon": "📶",
  "kind": [

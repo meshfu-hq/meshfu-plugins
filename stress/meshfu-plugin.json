@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/stress",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/stress",
   "about": "How stable a private network is: route requests or test messages to chosen nodes, round after round, with how many answered and how fast",
   "icon": "📈",
   "kind": ["server", "page"],

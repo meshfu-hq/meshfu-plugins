@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/wardrive",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/wardrive",
   "about": "Map where the mesh reaches: while a session runs, every packet heard is logged with this server's position and how well it was heard. Receiving only",
   "icon": "🚗",
   "kind": ["server", "page"],

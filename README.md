@@ -1,6 +1,6 @@
 # MeshFu plugins
 
-The official plugins for [MeshFu](https://github.com/arugulax/meshfu), written for interface version 2
+The official plugins for [MeshFu](https://github.com/meshfu-hq/meshfu), written for interface version 2
 (see MeshFu's `docs/PLUGIN-HOST.md`). One folder per plugin, each versioned on its own:
 
     <id>/meshfu-plugin.json   the manifest

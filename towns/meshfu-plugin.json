@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/towns",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/towns",
   "about": "Towns near this server with distance and bearing, and search for a town by name",
   "icon": "🏘️",
   "kind": [

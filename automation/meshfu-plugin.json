@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/automation",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/automation",
   "about": "Things MeshFu does by itself: when a message arrives, a node is first heard, enters or leaves an area, or runs low, answer, send, show an alert or notify you outside (e-mail, ntfy, Signal and more through Apprise)",
   "icon": "🤖",
   "kind": [

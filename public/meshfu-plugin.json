@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/public",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/public",
   "about": "A read-only page for people without an account: chosen nodes, places rounded as you choose, chosen bulletin boards, behind a long random link you can renew",
   "icon": "🌐",
   "kind": [

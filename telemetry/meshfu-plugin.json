@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/telemetry",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/telemetry",
   "about": "What nodes report about themselves (battery, temperature and more), across the fleet and over time",
   "icon": "📈",
   "kind": ["server", "page"],

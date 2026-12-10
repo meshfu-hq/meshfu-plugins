@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/coverage",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/coverage",
   "about": "Estimate where each node's signal reaches, from the terrain and the node's hardware, and draw it on the map. Elevation data is downloaded once per area",
   "icon": "📶",
   "kind": ["server", "page"],

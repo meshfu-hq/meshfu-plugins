@@ -8,7 +8,7 @@
  "machine": "any",
  "author": "The MeshFu project",
  "license": "GPL-3.0-only",
- "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-reticulum",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-reticulum",
  "about": "Reticulum over LoRa, the local network and the internet, through MeshFu Loom",
  "icon": "🕸️",
  "kind": [

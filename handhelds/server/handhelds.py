@@ -38,7 +38,7 @@ DEFAULTS = {"Duplex": "", "Offset": "0.000000", "Tone": "", "rToneFreq": "88.5",
             "URCALL": "", "RPT1CALL": "", "RPT2CALL": "", "DVCODE": ""}
 ID = re.compile(r"^[a-z0-9]{12}$")
 KEEP_HISTORY, KEEP_BACKUPS, MAX_ROWS = 10, 60, 2000
-PACKS_URL = "https://github.com/arugulax/meshfu/releases/download/chirp-pack/"
+PACKS_URL = "https://github.com/meshfu-hq/meshfu/releases/download/chirp-pack/"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SAMPLES = os.path.join(HERE, "handhelds_samples")
 PIN_FILE = os.path.join(HERE, "handhelds_pin.json")

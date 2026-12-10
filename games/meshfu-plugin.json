@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/games",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/games",
   "about": "Tic-tac-toe, checkers and chess with people on the mesh, played by direct messages (tic-tac-toe also with the Mesh-Tac-Toe app)",
   "icon": "♟️",
   "kind": ["server", "page"],

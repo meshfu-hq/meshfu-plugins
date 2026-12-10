@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/board",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/board",
   "about": "Notices that stay: named boards of short posts, read and written on the page, and by nodes on the mesh with direct messages (BB LIST, BB READ, BB POST) to a radio you opt in",
   "icon": "📌",
   "kind": [

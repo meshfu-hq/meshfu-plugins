@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/plan",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/plan",
   "about": "Plan routes, print routes and maps, and share routes and offline map exports with users and TAK devices",
   "icon": "🧭",
   "kind": ["server", "page"],

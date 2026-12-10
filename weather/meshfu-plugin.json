@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/weather",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/weather",
   "about": "Rain radar, precipitation, temperature, clouds, fronts, wildfires and wind on the map; the forecast anywhere you point; the warnings in force. Fetched from public services through this server",
   "icon": "🌦️",
   "kind": [

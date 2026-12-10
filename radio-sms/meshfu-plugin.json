@@ -8,7 +8,7 @@
  "machine": "any",
  "author": "The MeshFu project",
  "license": "GPL-3.0-only",
- "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-sms",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-sms",
  "about": "Text messages through a cellular modem on this server",
  "icon": "💬",
  "kind": [

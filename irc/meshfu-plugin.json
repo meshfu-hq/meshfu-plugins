@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/irc",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/irc",
   "about": "Use the mesh from Pidgin, HexChat or any chat app that speaks IRC: every channel is a room, nodes are nicknames, direct messages are private messages. People sign in with their MeshFu name and password",
   "icon": "💬",
   "kind": [

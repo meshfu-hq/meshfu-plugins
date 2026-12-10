@@ -8,7 +8,7 @@
  "machine": "any",
  "author": "The MeshFu project",
  "license": "GPL-3.0-only",
- "project": "https://github.com/arugulax/meshfu-plugins/tree/main/structures",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/structures",
  "about": "Schools, fire and police stations, hospitals, government buildings, campgrounds and shelters from the USGS National Structures Dataset, with FEMA building outlines if wanted. Download the states you need; it works offline after that",
  "icon": "🏫",
  "kind": ["server", "page"],

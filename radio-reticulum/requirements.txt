@@ -1,6 +1,6 @@
-meshfu-loom @ https://github.com/arugulax/meshfu-loom/releases/download/v0.98.0/meshfu_loom-0.98.0-py3-none-any.whl
-meshfu-loom-voice @ https://github.com/arugulax/meshfu-loom-voice/releases/download/v0.98.0/meshfu_loom_voice-0.98.0-py3-none-any.whl
-meshfu-loom-library @ https://github.com/arugulax/meshfu-loom-library/releases/download/v0.98.0/meshfu_loom_library-0.98.0-py3-none-any.whl
+meshfu-loom @ https://github.com/meshfu-hq/meshfu-loom/releases/download/v0.98.0/meshfu_loom-0.98.0-py3-none-any.whl
+meshfu-loom-voice @ https://github.com/meshfu-hq/meshfu-loom-voice/releases/download/v0.98.0/meshfu_loom_voice-0.98.0-py3-none-any.whl
+meshfu-loom-library @ https://github.com/meshfu-hq/meshfu-loom-library/releases/download/v0.98.0/meshfu_loom_library-0.98.0-py3-none-any.whl
 # what LXST needs (LXST itself is fetched with Get it: its license forbids shipping it)
 pycodec2>=4.1.0
 audioop-lts>=0.2.1

@@ -8,7 +8,7 @@
  "machine": "any",
  "author": "The MeshFu project",
  "license": "GPL-3.0-only",
- "project": "https://github.com/arugulax/meshfu-plugins/tree/main/radio-aprs",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-aprs",
  "about": "APRS through a TNC, APRS-IS or Dire Wolf",
  "icon": "📍",
  "kind": [

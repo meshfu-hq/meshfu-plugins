@@ -8,7 +8,7 @@
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
-  "project": "https://github.com/arugulax/meshfu-plugins/tree/main/resources",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/resources",
   "about": "What MeshFu costs this machine: processor and memory of the server, of each radio, and of the TAK, voice and video servers it manages",
   "icon": "📊",
   "kind": ["server", "page"],
