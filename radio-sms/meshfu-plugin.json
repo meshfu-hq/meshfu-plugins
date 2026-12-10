@@ -9,7 +9,7 @@
  "author": "The MeshFu project",
  "license": "GPL-3.0-only",
  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-sms",
- "about": "Text messages through a cellular modem on this server",
+ "about": "Text messages through a cellular modem on this server. Carrier texting and data rates apply",
  "icon": "💬",
  "kind": [
   "driver"

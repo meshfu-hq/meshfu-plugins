@@ -5,7 +5,7 @@ The modem is driven by ModemManager's own tool, mmcli, which most Linux systems 
 Written sms:mm (the first modem found) or sms:mm:N (modem number N as `mmcli -L` lists it).
 
 Messages are read every few seconds; one that has been read is left on the modem unless the radio is set to delete
-them. A text costs what the SIM's plan says it costs: nothing is sent here except what a person or an automatic
+them. Carrier texting and data rates apply: nothing is sent here except what a person or an automatic
 feature of MeshFu sends to a number. With a list of allowed numbers set, texts from anyone else are logged and
 not shown, and nothing can be sent to anyone else.
 
