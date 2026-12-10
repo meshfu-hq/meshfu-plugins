@@ -177,9 +177,15 @@ def main():
                 man = dict(json.load(open(os.path.join(stage, "meshfu-plugin.json"))), machine=a.machine)
                 with open(os.path.join(stage, "meshfu-plugin.json"), "w") as fh:
                     json.dump(man, fh, indent=2, ensure_ascii=False)
-            P.sign_folder(stage, key)
             name = "%s-%s-%s.mfp" % (m["id"], m["version"], machine)
-            P.pack(stage, os.path.join(out, name))
+            # a plugin for every machine type is the same file in each machine's list: when another machine's run made
+            # it already, that very file is taken (a release holds one file of that name, checked by its SHA-256)
+            other = [f for f in glob.glob(os.path.join(a.out, "*", name)) if os.path.dirname(f) != out] if machine == "any" else []
+            if other:
+                shutil.copyfile(other[0], os.path.join(out, name))
+            else:
+                P.sign_folder(stage, key)
+                P.pack(stage, os.path.join(out, name))
             made.append({"id": m["id"], "version": m["version"], "machine": machine, "lite": bool(m.get("lite")), "file": name, "sha256": sha256(os.path.join(out, name)),
                          "bytes": os.path.getsize(os.path.join(out, name)),
                          # what MeshFu shows before installing it: what it is and what it may do
