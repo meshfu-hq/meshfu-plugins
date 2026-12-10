@@ -1,0 +1,21 @@
+{
+ "manifest": 2,
+ "id": "structures",
+ "name": "USGS structures",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/arugulax/meshfu-plugins/tree/main/structures",
+ "about": "Schools, fire and police stations, hospitals, government buildings, campgrounds and shelters from the USGS National Structures Dataset, with FEMA building outlines if wanted. Download the states you need; it works offline after that",
+ "icon": "🏫",
+ "kind": ["server", "page"],
+ "routes": ["/api/structures"],
+ "requires": ["map:draw", "internet:fetch@tnmaccess.nationalmap.gov,prd-tnm.s3.amazonaws.com"],
+ "optional": [],
+ "depends": [],
+ "on": false,
+ "lite": false
+}
