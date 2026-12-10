@@ -1,36 +1,322 @@
 {
-  "manifest": 2,
-  "id": "radio-traffic",
-  "name": "Aircraft and ships",
-  "version": "1.0.0",
-  "api": 2,
-  "meshfu": ">=0.99",
-  "machine": "any",
-  "author": "The MeshFu project",
-  "license": "GPL-3.0-only",
-  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-traffic",
-  "about": "Aircraft (ADS-B) and ships (AIS) from decoders on the network",
-  "icon": "✈️",
-  "kind": [
-    "driver"
-  ],
-  "protocols": {
-    "adsb": {
-      "name": "Aircraft (ADS-B)",
-      "prefix": "ac",
-      "module": "mfdrv_traffic.traffic",
-      "class": "AdsbDriver"
+ "manifest": 2,
+ "id": "radio-traffic",
+ "name": "Aircraft and ships",
+ "version": "1.1.0",
+ "api": 2,
+ "meshfu": ">=0.99.1",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-traffic",
+ "about": "Aircraft (ADS-B) and ships (AIS) from decoders on the network, or from free online services (adsb.lol, adsb.fi, Open Waters)",
+ "icon": "✈️",
+ "kind": [
+  "driver"
+ ],
+ "protocols": {
+  "adsb": {
+   "name": "Aircraft (ADS-B)",
+   "prefix": "ac",
+   "module": "mfdrv_traffic.traffic",
+   "class": "AdsbDriver",
+   "services": [
+    {
+     "id": "adsb.lol",
+     "name": "adsb.lol",
+     "key": "optional",
+     "site": "https://www.adsb.lol",
+     "terms": "https://api.adsb.lol/docs",
+     "credit": "Aircraft from adsb.lol, open data under the ODbL 1.0.",
+     "personal_only": false,
+     "url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{radius_nm}",
+     "key_header": "x-api-key",
+     "max_radius_km": 463,
+     "tiers": [
+      {
+       "id": "none",
+       "name": "No key: 500 requests a day",
+       "min_every_s": 180
+      },
+      {
+       "id": "free",
+       "name": "Free key: 1,000 a day",
+       "min_every_s": 90
+      },
+      {
+       "id": "feeder",
+       "name": "Feeder key: 7,200 a day",
+       "min_every_s": 15
+      }
+     ]
     },
-    "ais": {
-      "name": "Ships (AIS)",
-      "prefix": "sh",
-      "module": "mfdrv_traffic.traffic",
-      "class": "AisDriver"
+    {
+     "id": "adsb.fi",
+     "name": "adsb.fi",
+     "key": "none",
+     "site": "https://adsb.fi",
+     "terms": "https://github.com/adsbfi/opendata",
+     "credit": "Aircraft from adsb.fi (https://adsb.fi), for personal, non-commercial use.",
+     "personal_only": true,
+     "url": "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{radius_nm}",
+     "max_radius_km": 463,
+     "tiers": [
+      {
+       "id": "none",
+       "name": "No key: one request a second at most",
+       "min_every_s": 10
+      }
+     ]
     }
+   ],
+   "settings": [
+    {
+     "key": "key",
+     "label": "API key (optional)",
+     "kind": "secret",
+     "conn": "adsb:online:adsb.lol",
+     "section": "Online service",
+     "hint": "From adsb.lol's request form, or as a feeder. Leave empty to use it without a key."
+    },
+    {
+     "key": "tier",
+     "label": "Key type",
+     "kind": "choice",
+     "conn": "adsb:online:adsb.lol",
+     "section": "Online service",
+     "default": "none",
+     "choices": [
+      [
+       "none",
+       "No key: 500 requests a day"
+      ],
+      [
+       "free",
+       "Free key: 1,000 a day"
+      ],
+      [
+       "feeder",
+       "Feeder key: 7,200 a day"
+      ]
+     ]
+    },
+    {
+     "key": "every_s",
+     "label": "Ask every",
+     "kind": "choice",
+     "conn": "adsb:online:adsb.lol",
+     "section": "Online service",
+     "default": 180,
+     "choices": [
+      [
+       15,
+       "15 seconds (feeder key)"
+      ],
+      [
+       30,
+       "30 seconds (feeder key)"
+      ],
+      [
+       90,
+       "1½ minutes (with a key)"
+      ],
+      [
+       180,
+       "3 minutes"
+      ],
+      [
+       300,
+       "5 minutes"
+      ],
+      [
+       600,
+       "10 minutes"
+      ]
+     ],
+     "hint": "MeshFu never asks more often than the key type allows."
+    },
+    {
+     "key": "every_s",
+     "label": "Ask every",
+     "kind": "choice",
+     "conn": "adsb:online:adsb.fi",
+     "section": "Online service",
+     "default": 30,
+     "choices": [
+      [
+       10,
+       "10 seconds"
+      ],
+      [
+       30,
+       "30 seconds"
+      ],
+      [
+       60,
+       "1 minute"
+      ],
+      [
+       300,
+       "5 minutes"
+      ]
+     ]
+    },
+    {
+     "key": "radius_km",
+     "label": "Area around the home base",
+     "kind": "choice",
+     "conn": "adsb:online:",
+     "section": "Online service",
+     "default": 100,
+     "choices": [
+      [
+       25,
+       "25 km"
+      ],
+      [
+       50,
+       "50 km"
+      ],
+      [
+       100,
+       "100 km"
+      ],
+      [
+       250,
+       "250 km"
+      ],
+      [
+       460,
+       "460 km (the most these services take)"
+      ]
+     ]
+    }
+   ]
   },
-  "depends": [],
-  "requires": [],
-  "optional": [],
-  "on": false,
-  "lite": false
+  "ais": {
+   "name": "Ships (AIS)",
+   "prefix": "sh",
+   "module": "mfdrv_traffic.traffic",
+   "class": "AisDriver",
+   "services": [
+    {
+     "id": "openwaters",
+     "name": "Open Waters",
+     "key": "optional",
+     "site": "https://openwaters.io/ais/",
+     "terms": "https://openwaters.io/api/ais/",
+     "credit": "Ships from Open Waters AIS (https://openwaters.io/ais/) and the receivers that feed it; free for personal, non-commercial use.",
+     "personal_only": true,
+     "url": "https://ais.openwaters.io/v1/vessels?bbox={s},{w},{n},{e}",
+     "key_header": "Authorization",
+     "key_prefix": "Bearer ",
+     "max_radius_km": 500,
+     "tiers": [
+      {
+       "id": "none",
+       "name": "No token: areas up to 100 square degrees",
+       "min_every_s": 30,
+       "max_area_sq_deg": 100
+      },
+      {
+       "id": "personal",
+       "name": "Personal token: areas up to 400 square degrees",
+       "min_every_s": 15,
+       "max_area_sq_deg": 400
+      }
+     ]
+    }
+   ],
+   "settings": [
+    {
+     "key": "key",
+     "label": "Personal token (optional)",
+     "kind": "secret",
+     "conn": "ais:online:openwaters",
+     "section": "Online service",
+     "hint": "Made on openwaters.io. Leave empty to use it without one."
+    },
+    {
+     "key": "tier",
+     "label": "Token",
+     "kind": "choice",
+     "conn": "ais:online:openwaters",
+     "section": "Online service",
+     "default": "none",
+     "choices": [
+      [
+       "none",
+       "No token: areas up to 100 square degrees"
+      ],
+      [
+       "personal",
+       "Personal token: up to 400 square degrees"
+      ]
+     ]
+    },
+    {
+     "key": "every_s",
+     "label": "Ask every",
+     "kind": "choice",
+     "conn": "ais:online:openwaters",
+     "section": "Online service",
+     "default": 60,
+     "choices": [
+      [
+       15,
+       "15 seconds (with a token)"
+      ],
+      [
+       30,
+       "30 seconds"
+      ],
+      [
+       60,
+       "1 minute"
+      ],
+      [
+       300,
+       "5 minutes"
+      ]
+     ],
+     "hint": "MeshFu never asks more often than the token allows."
+    },
+    {
+     "key": "radius_km",
+     "label": "Area around the home base",
+     "kind": "choice",
+     "conn": "ais:online:",
+     "section": "Online service",
+     "default": 100,
+     "choices": [
+      [
+       25,
+       "25 km"
+      ],
+      [
+       50,
+       "50 km"
+      ],
+      [
+       100,
+       "100 km"
+      ],
+      [
+       250,
+       "250 km"
+      ],
+      [
+       500,
+       "500 km (with a token)"
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ "depends": [],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false
 }

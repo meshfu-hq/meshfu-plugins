@@ -10,11 +10,17 @@ Ships, written ais:<source>:
   ais:http://HOST:PORT/api/ships.json        the JSON that AIS-catcher's web page serves
   ais:tcp:HOST:PORT                          AIS sentences (!AIVDM) over TCP, as rtl_ais, AIS-catcher and others send them
   ais:udp:PORT                               AIS sentences sent to this machine by UDP
+Online services, written adsb:online:<service> or ais:online:<service> (adsb.lol, adsb.fi, openwaters): the services,
+whether they take a key, their limits and the credit their data needs are listed in this plugin's manifest ("services"
+of each kind). The options say the area (radius_km), how often to ask (every_s), the key and its type (key, tier); the
+centre is the home base, given by the core when the source follows the server (set_position), rounded to about 5 km
+before it is sent. MeshFu never asks more often, or for a larger area, than the service allows for the key in use, and
+waits as long as a service asks when it says "too many requests".
 
 Each aircraft or ship becomes a node with a position. They are told to the core without a packet log entry, and a
 position is passed on only when it is at least 20 seconds newer and has moved, so a busy sky does not fill the disk.
 """
-import json, math, socket, threading, time, urllib.request
+import json, math, os, socket, threading, time, urllib.error, urllib.request
 
 from meshfu.drivers.base import Driver, RadioError
 
@@ -30,7 +36,7 @@ def _moved(a, b):
 def aircraft_rows(doc):
     """Rows from an aircraft.json document: (id, name, lat, lon, alt_m, facts)."""
     out = []
-    for a in (doc or {}).get("aircraft") or []:
+    for a in (doc or {}).get("aircraft") or (doc or {}).get("ac") or []:      # "ac": the online services' answer
         if a.get("lat") is None or a.get("lon") is None or not a.get("hex") or (a.get("seen_pos") or 0) > 60:
             continue
         alt = a.get("alt_geom", a.get("alt_baro", a.get("altitude")))
@@ -61,6 +67,36 @@ def ship_rows(doc):
     return out
 
 
+def openwaters_rows(doc):
+    """Rows from Open Waters' vessel positions (GeoJSON points)."""
+    out = []
+    for f in (doc or {}).get("features") or []:
+        p, g = f.get("properties") or {}, f.get("geometry") or {}
+        c = g.get("coordinates") or []
+        if g.get("type") != "Point" or len(c) < 2 or not p.get("mmsi") or p.get("kind") not in (None, "vessel"):
+            continue
+        lon, lat = float(c[0]), float(c[1])
+        if abs(lat) > 90 or abs(lon) > 180:
+            continue
+        extra = {k: v for k, v in (("speed_kn", p.get("sog")), ("track", p.get("cog")), ("heading", p.get("heading"))) if isinstance(v, (int, float)) and v < 511}
+        out.append((str(p["mmsi"]), (p.get("name") or "").strip() or None, lat, lon, None, p.get("type"), extra, None))
+    return out
+
+
+def services():
+    """The online services of each kind, from this plugin's manifest: {kind: {id: service}}."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for up in (os.path.join(here, "..", ".."), os.path.join(here, "..", "..", "..")):
+        f = os.path.join(up, "meshfu-plugin.json")
+        if os.path.isfile(f):
+            m = json.load(open(f))
+            return {k: {s["id"]: s for s in d.get("services") or []} for k, d in (m.get("protocols") or {}).items()}, m.get("version", "")
+    return {}, ""
+
+
+ROUND = 0.05            # degrees: the home base is sent to a service rounded to about 5 km
+
+
 class _Feed(Driver):
     """What ADS-B and AIS have in common: a source that is read again and again, and targets that become nodes."""
     capabilities = ("receive_only",)
@@ -70,6 +106,15 @@ class _Feed(Driver):
     def start(self):
         self.kind, self.addr = self.parse(self.conn)
         self.me = {"id": self.protocol + "-feed", "name": self.title}
+        self.center = None
+        if self.kind == "online":
+            table, self.version = services()
+            self.svc = (table.get(self.protocol) or {}).get(self.addr)
+            if not self.svc:
+                raise RadioError("Unknown online service: %s." % self.addr)
+            o = self.options
+            if isinstance(o.get("lat"), (int, float)) and isinstance(o.get("lon"), (int, float)):
+                self.set_position(o["lat"], o["lon"])
         self.last, self.named, self.alive = {}, {}, True
         self.set_state("connecting")
         threading.Thread(target=self._run, daemon=True).start()
@@ -80,6 +125,68 @@ class _Feed(Driver):
 
     def send_text(self, text, channel=0, peer=None, reply_to=None, emoji=False):
         raise RadioError("%s is receive-only." % self.title)
+
+    def set_position(self, lat, lon, alt=None):
+        """The home base, for an online source: the centre of the area asked for, rounded before it is sent."""
+        if getattr(self, "kind", None) != "online":
+            raise RadioError("Only an online source takes a position.")
+        self.center = (round(round(float(lat) / ROUND) * ROUND, 4), round(round(float(lon) / ROUND) * ROUND, 4))
+        return {"ok": True}
+
+    def limits(self):
+        """(seconds between requests, radius in km) as the service allows for the key in use."""
+        o, svc = self.options, self.svc
+        tiers = {t["id"]: t for t in svc.get("tiers") or [{"id": "none", "min_every_s": 60}]}
+        tier = str(o.get("tier") or "none") if o.get("key") else "none"
+        t = tiers.get(tier) or tiers.get("none") or next(iter(tiers.values()))
+        every = max(float(o.get("every_s") or t["min_every_s"]), float(t["min_every_s"]))
+        radius = min(max(float(o.get("radius_km") or 100), 5.0), float(svc.get("max_radius_km") or 460))
+        if t.get("max_area_sq_deg") and self.center:             # an area limit in square degrees: the box asked for stays inside it
+            lat = self.center[0]
+            side = math.sqrt(t["max_area_sq_deg"] * max(0.05, math.cos(math.radians(lat))))
+            radius = min(radius, side / 2 * 111.0)
+        return every, radius
+
+    def online(self, rows_of):
+        svc = self.svc
+        while self.alive:
+            if not self.center:
+                self.set_state("connecting", "Waiting for the home base: set this source to follow the server (its menu, Position).")
+                time.sleep(5)
+                continue
+            every, radius = self.limits()
+            lat, lon = self.center
+            dlat, dlon = radius / 111.0, radius / (111.0 * max(0.05, math.cos(math.radians(lat))))
+            url = svc["url"].format(lat="%.2f" % lat, lon="%.2f" % lon, radius_nm=int(round(radius / 1.852)),
+                                    s="%.3f" % (lat - dlat), w="%.3f" % (lon - dlon), n="%.3f" % (lat + dlat), e="%.3f" % (lon + dlon))
+            headers = {"User-Agent": "MeshFu/%s (https://meshfu.com)" % (self.version or "0.99")}
+            if self.options.get("key") and svc.get("key_header"):
+                headers[svc["key_header"]] = svc.get("key_prefix", "") + str(self.options["key"])
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
+                    doc = json.loads(r.read(16 * 1024 * 1024))
+            except urllib.error.HTTPError as e:
+                if e.code == 429:                                 # too many requests: wait as long as it asks, at least twice the interval
+                    try:
+                        wait = float(e.headers.get("Retry-After") or 0)
+                    except ValueError:
+                        wait = 0
+                    wait = min(3600, max(wait, every * 2))
+                    self.set_state("error", "%s asks MeshFu to slow down; next try in %d min." % (svc["name"], math.ceil(wait / 60)))
+                    self._sleep(wait)
+                    continue
+                if e.code in (401, 403):
+                    raise RadioError("%s refused %s (HTTP %d)." % (svc["name"], "the key" if self.options.get("key") else "access without a key", e.code))
+                raise
+            self.set_state("connected")
+            for row in rows_of(doc):
+                self.tell(*row)
+            self._sleep(every)
+
+    def _sleep(self, seconds):
+        end = time.time() + seconds
+        while self.alive and time.time() < end:
+            time.sleep(min(5, end - time.time()))
 
     def tell(self, tid, name, lat, lon, alt, kind, extra, level=None):
         """One sighting of one aircraft or ship."""
@@ -159,6 +266,10 @@ def _split(conn, scheme, kinds):
     if rest.startswith(("http://", "https://")):
         return "json", rest
     kind, _, where = rest.partition(":")
+    if kind == "online":
+        if not where:
+            raise RadioError("Name the online service: %s:online:SERVICE." % scheme)
+        return "online", where
     if kind not in kinds:
         raise RadioError("That source type is not supported.")
     host, _, port = where.rpartition(":")
@@ -177,6 +288,8 @@ class AdsbDriver(_Feed):
         return _split(conn, "adsb", ("sbs",))
 
     def read(self):
+        if self.kind == "online":
+            return self.online(aircraft_rows)
         if self.kind == "json":
             return self.poll_json(aircraft_rows)
         seen = {}                                                 # BaseStation lines give the callsign and the position in separate messages
@@ -208,6 +321,8 @@ class AisDriver(_Feed):
         return _split(conn, "ais", ("tcp", "udp"))
 
     def read(self):
+        if self.kind == "online":
+            return self.online(openwaters_rows if self.addr == "openwaters" else ship_rows)
         if self.kind == "json":
             return self.poll_json(ship_rows)
         try:

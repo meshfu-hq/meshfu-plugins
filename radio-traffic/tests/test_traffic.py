@@ -1,4 +1,4 @@
-import json, socket, threading, time
+import json, math, socket, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 from mfdrv_traffic import traffic as T
@@ -146,3 +146,75 @@ def test_meshcom_a_call_sign_switches_sending_on():
             d.send_text("x" * 151)
     finally:
         d.stop(); node.close()
+
+
+# ---- online services
+
+def _online(cls, conn, **opts):
+    d = cls(conn, lambda kind, data: None, opts)
+    d.kind, d.addr = d.parse(conn)
+    table, d.version = T.services()
+    d.svc = table[d.protocol][d.addr]
+    d.center = None
+    return d
+
+
+def test_the_services_and_their_limits():
+    table, _ = T.services()
+    assert set(table["adsb"]) == {"adsb.lol", "adsb.fi"} and set(table["ais"]) == {"openwaters"}
+    d = _online(T.AdsbDriver, "adsb:online:adsb.lol", every_s=15, tier="feeder")
+    assert d.limits()[0] == 180                                   # no key: the keyless limit, whatever tier is chosen
+    d = _online(T.AdsbDriver, "adsb:online:adsb.lol", every_s=15, tier="feeder", key="k")
+    assert d.limits()[0] == 15
+    d = _online(T.AdsbDriver, "adsb:online:adsb.lol", every_s=15, tier="free", key="k")
+    assert d.limits()[0] == 90
+    d = _online(T.AdsbDriver, "adsb:online:adsb.fi", every_s=1, radius_km=5000)
+    assert d.limits() == (10, 463)                                # never faster than allowed, never wider than it serves
+    d = _online(T.AisDriver, "ais:online:openwaters", every_s=1, radius_km=500)
+    d.set_position(44.26, -72.57)
+    every, radius = d.limits()
+    side = 2 * radius / 111.0
+    assert every == 30 and side * side / math.cos(math.radians(44.25)) <= 100.5   # the box keeps inside 100 square degrees
+    d.options.update(key="t", tier="personal")
+    assert d.limits()[0] == 15 and d.limits()[1] > radius
+
+
+def test_the_home_base_is_rounded_before_it_is_sent():
+    d = _online(T.AisDriver, "ais:online:openwaters")
+    d.set_position(44.2601, -72.5754)
+    assert d.center == (44.25, -72.6)
+    with pytest.raises(RadioError):
+        T.AdsbDriver("adsb:sbs:host:30003", lambda *a: None).set_position(1, 2)
+    with pytest.raises(RadioError):
+        T.AdsbDriver.parse("adsb:online:")
+
+
+def test_the_online_answers_are_read():
+    rows = T.aircraft_rows({"ac": AIRCRAFT["aircraft"]})
+    assert [r[0] for r in rows] == ["abc123", "def456"]
+    doc = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-71.03, 42.36]}, "properties": {"mmsi": 367513020, "name": "HAROLD A. REINAUER", "sog": 8.2, "cog": 39.3, "kind": "vessel", "type": 52}},
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [-71.0, 42.3]}, "properties": {"mmsi": 993669000, "kind": "aton", "name": "BUOY"}},
+        {"type": "Feature", "geometry": {"type": "Point", "coordinates": [200, 42.3]}, "properties": {"mmsi": 1}}]}
+    rows = T.openwaters_rows(doc)
+    assert len(rows) == 1 and rows[0][:4] == ("367513020", "HAROLD A. REINAUER", 42.36, -71.03) and rows[0][6] == {"speed_kn": 8.2, "track": 39.3}
+
+
+def test_a_service_that_says_slow_down_is_waited_for(monkeypatch):
+    import urllib.error, io
+    d = _online(T.AdsbDriver, "adsb:online:adsb.fi", every_s=10)
+    d.set_position(42.36, -71.06)
+    d.alive, seen, slept = True, [], []
+    def refuse(req, timeout=0):
+        seen.append(req)
+        raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "120"}, io.BytesIO(b""))
+    monkeypatch.setattr(T.urllib.request, "urlopen", refuse)
+    def nap(s):
+        slept.append(s)
+        d.alive = False
+    monkeypatch.setattr(d, "_sleep", nap)
+    states = []
+    monkeypatch.setattr(d, "set_state", lambda st, err="": states.append((st, err)))
+    d.online(T.aircraft_rows)
+    assert slept == [120] and states[-1][0] == "error" and "slow down" in states[-1][1]
+    assert "/lat/42.35/lon/-71.05/" in seen[0].full_url and seen[0].get_header("User-agent").startswith("MeshFu/")

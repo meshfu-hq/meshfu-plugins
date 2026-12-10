@@ -95,7 +95,8 @@ def test_aprs_is_listens_without_a_call_sign():
     d.start()
     try:
         assert wait(lambda: srv.got)
-        assert srv.got[0] == "user N0CALL pass -1 vers MeshFu 0.99.0 filter p/N0"
+        import meshfu
+        assert srv.got[0] == "user N0CALL pass -1 vers MeshFu %s filter p/N0" % meshfu.__version__
         assert "receive_only" in d.capabilities
         srv.say("N0CALL-9>APRS,qAR,IGATE:!4903.50N/07201.75W-")
         assert wait(lambda: any(ev == "packet" for ev, _ in events))
