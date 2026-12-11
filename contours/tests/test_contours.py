@@ -1,52 +1,16 @@
 """The Contour lines plugin: a state's file taken in, its tiles served (one copy where states overlap), the height
-spacing carried by the map layer, bad files refused, removal, and nothing fetched while dark."""
-import gzip, json, os, struct, sys
+spacing carried by the map layer, bad files refused, removal, nothing fetched while dark, and the lines in a box
+offered to other plugins (vector tiles read here)."""
+import os, sys
 
 import pytest
 from fastapi.testclient import TestClient
 from meshfu.api.app import create_app
 from meshfu.config import Config
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
-from store import tile_id  # noqa: E402
+from standin import contour, mvt_layer, pmtiles, tile_box  # noqa: E402
 
 H = {"Authorization": "Bearer tok"}
-
-
-def varint(n):
-    out = b""
-    while True:
-        b = n & 0x7F
-        n >>= 7
-        if n:
-            out += bytes([b | 0x80])
-        else:
-            return out + bytes([b])
-
-
-def pmtiles(path, tiles, layers=("contours",), ttype=1, bounds=(-73.5, 42.7, -71.4, 45.1)):
-    """A small PMTiles v3 file: tiles {(z, x, y): bytes}, stored gzip-compressed, one root directory."""
-    entries = sorted((tile_id(*k), gzip.compress(v, mtime=0)) for k, v in tiles.items())
-    data, offs = b"", []
-    for _, blob in entries:
-        offs.append(len(data))
-        data += blob
-    d = varint(len(entries))
-    last = 0
-    for t, _ in entries:
-        d += varint(t - last)
-        last = t
-    d += b"".join(varint(1) for _ in entries) + b"".join(varint(len(b)) for _, b in entries) + b"".join(varint(o + 1) for o in offs)
-    meta = json.dumps({"vector_layers": [{"id": l} for l in layers]}).encode()
-    root_off = 127
-    meta_off = root_off + len(d)
-    data_off = meta_off + len(meta)
-    zs = [k[0] for k in tiles]
-    h = b"PMTiles" + bytes([3]) + struct.pack("<11Q", root_off, len(d), meta_off, len(meta), data_off, 0, data_off, len(data), len(entries), len(entries), len(entries))
-    h += bytes([1, 1, 2, ttype, min(zs), max(zs)]) + struct.pack("<4i", *[int(v * 1e7) for v in bounds]) + bytes([min(zs)]) + struct.pack("<2i", 0, 0)
-    assert len(h) == 127
-    with open(path, "wb") as fh:
-        fh.write(h + d + meta + data)
 
 
 @pytest.fixture
@@ -112,3 +76,49 @@ def test_nothing_downloaded_while_dark(client):
     if client.get("/api/contours", headers=H).json()["dark"]:
         assert client.post("/api/contours/get", json={"code": "us-vt"}, headers=H).status_code == 409
         assert client.get("/api/contours/offered", headers=H).status_code == 409
+
+
+def test_vector_tiles_read_here():
+    from conftest import plugin_module
+    M = plugin_module("contours", "mvt")
+    t = mvt_layer("water", [({"kind": "lake"}, [[(0, 0), (10, 0), (10, 10)]], 3)])
+    t += mvt_layer("contours", [contour(1500, [[(0, 2048), (2048, 2000), (4096, 2100)]]), contour(1520, [[(100, -80), (90, 4176)], [(500, 500), (400, 400)]]),
+                                ({"ele": 1540, "name": "ring"}, [[(10, 10), (20, 10), (20, 20)]], 3)], extent=4096)
+    extent, feats = M.decode(t, "contours")
+    assert extent == 4096 and len(feats) == 3
+    a, b, ring = feats
+    assert a["props"] == {"ele": 1500, "ele_m": 457.2, "idx": True} and a["type"] == 2 and a["parts"] == [[(0, 2048), (2048, 2000), (4096, 2100)]]
+    assert b["props"]["idx"] is False and b["parts"] == [[(100, -80), (90, 4176)], [(500, 500), (400, 400)]]     # two pieces; past the edge (the buffer)
+    assert ring["type"] == 3 and ring["parts"] == [[(10, 10), (20, 10), (20, 20), (10, 10)]]                     # ClosePath closes the ring
+    assert M.decode(t, "roads") == (4096, [])
+    with pytest.raises(M.MVTError):
+        M.decode(t[:-7], "contours")
+
+
+def test_the_lines_in_a_box_for_other_plugins(client, tmp_path):
+    z, x, y = 13, 2434, 2963
+    tile = mvt_layer("contours", [contour(1500, [[(0, 2048), (4096, 2048)]]), contour(1520, [[(2048, 0), (2048, 4096)]]), contour(1540, [[(0, 0), (4096, 4096)]])])
+    f = tmp_path / "vt.pmtiles"
+    pmtiles(str(f), {(z, x, y): tile, (z, x + 1, y): tile})
+    assert client.put("/api/contours/file?code=us-vt&name=Vermont", content=f.read_bytes(), headers=H).status_code == 200
+    svc = client.app.state.phost.services
+    about = svc[("contours", "about")]()
+    assert [s["name"] for s in about["states"]] == ["Vermont"] and "Contournado" in about["credit"] and about["step"] == {"ft": 100, "m": 50}
+
+    s, w, n, e = tile_box(z, x, y)
+    got = svc[("contours", "lines")](south=s + 0.001, west=w + 0.001, north=n - 0.001, east=e - 0.001, zoom=13)
+    assert got["covered"] and got["zoom"] == 13 and got["interval_ft"] == 20 and len(got["lines"]) == 3
+    level = next(l for l in got["lines"] if l["ele"] == 1500)
+    assert level["idx"] and level["ele_m"] == 457.2
+    (lon0, lat0), (lon1, lat1) = level["coords"]
+    assert abs(lon0 - w) < 1e-6 and abs(lon1 - e) < 1e-6 and abs(lat0 - lat1) < 1e-9 and s < lat0 < n    # across the tile, halfway down
+    both = svc[("contours", "lines")](south=s + 0.001, west=w + 0.001, north=n - 0.001, east=e + 0.01, zoom=13)
+    assert len(both["lines"]) == 6                                       # the box reaches into the next tile
+    assert svc[("contours", "lines")](south=s, west=w, north=n, east=e, zoom=20)["zoom"] == 14   # zooms kept to 9-14
+
+    away = svc[("contours", "lines")](south=30.0, west=-100.0, north=30.05, east=-99.95, zoom=13)
+    assert away["lines"] == [] and not away["covered"] and away["interval_ft"] == 0
+    with pytest.raises(Exception, match="south to north"):
+        svc[("contours", "lines")](south=45, west=-72, north=44, east=-71, zoom=13)       # north below south
+    with pytest.raises(Exception, match="too many tiles"):
+        svc[("contours", "lines")](south=40, west=-80, north=46, east=-70, zoom=14)       # far too many tiles

@@ -25,7 +25,7 @@
   let job = $state<any>(null), paper = $state(''), shownRoute = $state<any>(null)
   // sheets made by MeshFu itself (no print service needed), or by the print service where one is set up (the default there)
   let engine = $state('service'), sheetPaper = $state(localStorage.getItem('meshfu-plan-paper') || 'letter'), orient = $state('portrait')
-  let sheetBase = $state(''), sheetOver = $state<Record<string, boolean>>({})
+  let sheetBase = $state(''), sheetOver = $state<Record<string, boolean>>({}), sheetContours = $state(false)
   $effect(() => { localStorage.setItem('meshfu-plan-paper', sheetPaper) })
   let zmin = $state(10), zmax = $state(15), segName = $state(''), seg = $state<any>(null)
 
@@ -192,7 +192,7 @@
   }
   const eng = $derived(m.printer ? engine : 'builtin')
   const spec = () => eng === 'builtin'
-    ? { engine: 'builtin', scale, paper: sheetPaper, orient, base: sheetBase || baseMap?.id, overlays: Object.keys(sheetOver).filter((k) => sheetOver[k]), units }
+    ? { engine: 'builtin', scale, paper: sheetPaper, orient, base: sheetBase || baseMap?.id, overlays: Object.keys(sheetOver).filter((k) => sheetOver[k]), contours: !!(m.contours && sheetContours), units }
     : { engine: 'service', scale, base, overlays: Object.keys(overlays).filter((k) => overlays[k]), units }
   async function watch(started: any) {
     job = { ...started, state: 'waiting' }
@@ -336,11 +336,13 @@
           <select bind:value={sheetPaper} aria-label="Paper">{#each m.papers || [] as [id, title]}<option value={id}>{title}</option>{/each}</select>
           <select bind:value={orient} aria-label="Orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
         <div class="row"><select value={sheetBase || baseMap?.id} onchange={(e) => (sheetBase = e.currentTarget.value)} aria-label="Base map">{#each m.base_maps as b (b.id)}<option value={b.id}>{b.name}</option>{/each}</select></div>
-        {#if (m.overlay_maps || []).length}<div class="small checks">{#each m.overlay_maps as o (o.id)}<label class="row"><input type="checkbox" bind:checked={sheetOver[o.id]} style="width:auto" /> <span>{o.name}</span></label>{/each}</div>{/if}
+        {#if (m.overlay_maps || []).length || m.contours}<div class="small checks">{#each m.overlay_maps || [] as o (o.id)}<label class="row"><input type="checkbox" bind:checked={sheetOver[o.id]} style="width:auto" /> <span>{o.name}</span></label>{/each}{#if m.contours}<label class="row"><input type="checkbox" bind:checked={sheetContours} style="width:auto" /> <span>Contour lines</span></label>{/if}</div>{/if}
+        {#if m.contours && sheetContours && !m.contours.states.length}<p class="small soft">No contour lines are downloaded yet. Get a state's lines on the Contour lines page.</p>{/if}
       {:else}
         <div class="row"><select bind:value={scale} aria-label="Scale">{#each m.scales as sc}<option value={sc}>1:{sc.toLocaleString()}</option>{/each}</select>
           <select bind:value={base} aria-label="Base map">{#each m.bases as [id, title]}<option value={id}>{title}</option>{/each}</select></div>
         <div class="small checks">{#each m.overlays as [id, title]}<label class="row"><input type="checkbox" bind:checked={overlays[id]} style="width:auto" /> {title}</label>{/each}</div>
+        {#if m.contours}<label class="row small soft" title="The print service can't draw them: choose MeshFu itself under Made by."><input type="checkbox" disabled style="width:auto" /> <span>Contour lines</span> <span>(only when made by MeshFu itself)</span></label>{/if}
       {/if}
       <div class="row"><button class="primary" onclick={printHere} disabled={!can}>Print the area in view</button><button onclick={printRoute} disabled={!shownRoute || !can} title="A map sheet for each part of the chosen route, with the route drawn on it">Print the chosen route</button></div>
       {#if job}

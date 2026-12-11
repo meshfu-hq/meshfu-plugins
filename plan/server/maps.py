@@ -192,6 +192,8 @@ class Maps:
         self.jobs = {}                           # tile exports under way: id -> {state, done, total, file, error}
         self.sheet_jobs = {}                     # sheets made here: "b..." -> {state, step, done, total, file, result, error}
         self.layer_choices = lambda: {"bases": [], "overlays": []}       # MeshFu's map layers (set by the plugin)
+        self.contour_choice = lambda: None       # the Contour lines plugin, when it is on: {"states", "credit"} (set by the plugin)
+        self.contour_lines = None                # its "lines" service (set by the plugin)
 
     def about(self):
         return {"router": bool(self.cfg.router), "printer": bool(self.cfg.printer), "builtin": True, "papers": [list(p) for p in PAPERS], "tiles": bool(self.cfg.tiles), "paper": "devices:print" in " ".join(CTX.granted()),
@@ -343,10 +345,19 @@ class Maps:
         base = bases.get(str(body.get("base") or "")) or next(iter(bases.values()))
         overs = {o["id"]: o for o in choices["overlays"]}
         chosen = [overs[o] for o in (body.get("overlays") or []) if o in overs]
-        credit = "; ".join(x for x in [base.get("attribution") or base["name"]] + [o.get("attribution") or o["name"] for o in chosen] if x)
+        credits = [base.get("attribution") or base["name"]] + [o.get("attribution") or o["name"] for o in chosen]
+        contours = None
+        if body.get("contours"):
+            about = self.contour_choice()
+            if not about or not self.contour_lines:
+                raise MapsError("Contour lines can't be printed: the Contour lines plugin is not on.")
+            contours = self.contour_lines
+            credits.append(about.get("credit") or "Contour lines")
+        credit = "; ".join(x for x in credits if x)
         return {"scale": scale, "paper": body.get("paper") if body.get("paper") in dict(PAPERS) else "letter",
                 "orient": "landscape" if body.get("orient") == "landscape" else "portrait", "units": "km" if body.get("units") == "km" else "mi",
-                "base": base["id"], "overlays": [(o["id"], 0.6) for o in chosen], "attribution": credit[:200], "title": str(body.get("title") or "")[:60]}
+                "base": base["id"], "overlays": [(o["id"], 0.6) for o in chosen], "attribution": credit[:300], "title": str(body.get("title") or "")[:60],
+                "contours": contours}
 
     def start_sheets(self, body, route=None):
         """Draw the sheets in the background: the area around body's lat, lon, or every sheet a route crosses. The
@@ -377,7 +388,7 @@ class Maps:
                 for i, c in enumerate(centres):
                     job.update(step="Drawing sheet %d of %d" % (i + 1, len(centres)) if len(centres) > 1 else "Drawing", done=i)
                     pages.append(SH.render(c, spec["scale"], tile, spec["base"], spec["overlays"], spec["paper"], spec["orient"], title, spec["units"],
-                                           spec["attribution"], line, stops, i + 1, len(centres)))
+                                           spec["attribution"], line, stops, i + 1, len(centres), contours=spec["contours"]))
                 os.makedirs(self.cfg.export_dir, mode=0o700, exist_ok=True)
                 SH.pdf(pages, os.path.join(self.cfg.export_dir, job["file"]))
                 job.update(state="done", done=len(centres), result={"pages": len(pages)})

@@ -157,7 +157,7 @@ def setup(ctx):
         radios that take waypoints, and this server's position (if allowed)."""
         radios = [{"id": r["id"], "label": r.get("label") or r["id"]} for r in ctx.radios() if "send_waypoint" in (r.get("extras") or []) and r.get("state") == "connected"]
         return dict(maps.about(), tiles_url="/api/layers/server/{z}/{x}/{y}" if conf.tiles else "", tiles_attribution=conf.tiles_attribution, waypoint_radios=radios, here=home(),
-                    base_maps=base_maps(), overlay_maps=overlay_maps())
+                    base_maps=base_maps(), overlay_maps=overlay_maps(), contours=contour_choice())
 
     def base_maps():
         """The base maps the page's map can show: this server's tile server if it has one, then the picture base maps
@@ -183,6 +183,19 @@ def setup(ctx):
 
     # sheets made here print on the same base maps as the page's map: this server's tile server, then Map layers
     maps.layer_choices = lambda: {"bases": base_maps(), "overlays": overlay_maps()}
+
+    def contour_choice():
+        """Contour lines for sheets made here, when the Contour lines plugin is on: the states it keeps (names) and
+        its credit; None when it isn't there."""
+        if not ctx.has("contours"):
+            return None
+        try:
+            a = ctx.use("contours.about")
+        except Exception:
+            return None
+        return {"states": [str(s.get("name") or s.get("code"))[:40] for s in a.get("states") or []], "credit": str(a.get("credit") or "")[:160]}
+    maps.contour_choice = contour_choice
+    maps.contour_lines = lambda **a: ctx.use("contours.lines", **a)
 
     @ctx.router.post("/api/route")
     async def plan(body: dict = Body(...), who=viewer):

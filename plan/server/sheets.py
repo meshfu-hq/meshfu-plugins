@@ -8,8 +8,12 @@ sheet's centre (Mercator stretches slightly towards a sheet's top and bottom, ab
 No magnetic declination is printed: there is no model of the earth's field here, so north is true north.
 
 `tile(layer_id, z, x, y)` gives a tile's bytes or None: the plugin passes MeshFu's own (ctx.layer_tile).
+
+Contour lines, when chosen, come from the Contour lines plugin (its "lines" service, as lines in latitude and
+longitude) and are drawn here: thin brown lines, every fifth thicker, heights written along some of them, and the
+contour interval beside the scale.
 """
-import io, math, time
+import bisect, io, math, time
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -123,9 +127,143 @@ def _dm(v, pos, neg):
     return "%d°%04.1f'%s" % (d, m, h) if abs(m - round(m)) > 0.05 else "%d°%02d'%s" % (d, round(m) % 60, h)
 
 
+# ---- contour lines (from the Contour lines plugin), drawn as on a topographic map
+LINE_BROWN = (176, 120, 76)
+LABEL_BROWN = (122, 78, 42)
+SS = 3                                      # contour lines are drawn three times larger and shrunk: smooth and thin
+
+
+def contour_zoom(z):
+    """The contour tiles to use for a sheet drawn from picture tiles at zoom z. Vector tiles are made to be shown
+    512 dots wide, so they match picture tiles one zoom higher. Contournado's tiles at 12 hold the 100 ft lines only,
+    from 13 every 20 ft: so 1:24,000 and 1:50,000 sheets get the 20 ft lines and 1:100,000 sheets the 100 ft ones."""
+    return max(9, min(14, z - 1))
+
+
+def _fit(d, text, width, size):
+    """A font size at which text fits a width (smaller, then cut short)."""
+    for s in range(size, 10, -1):
+        f = _font(s)
+        if d.textlength(text, font=f) <= width:
+            return text, f
+    while text and d.textlength(text + "…", font=f) > width:
+        text = text[:-1]
+    return text + "…", f
+
+
+def _label_spots(pts, length, every, fw, fh):
+    """Where a label `length` dots long fits on a line (frame dots): nearly straight stretches inside the frame, about
+    `every` dots apart. Yields (x, y, angle in degrees, kept upright)."""
+    cum = [0.0]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        cum.append(cum[-1] + math.hypot(x1 - x0, y1 - y0))
+    total = cum[-1]
+
+    def at(s):
+        i = max(1, min(len(cum) - 1, bisect.bisect_left(cum, s)))
+        seg = cum[i] - cum[i - 1] or 1
+        t = (s - cum[i - 1]) / seg
+        (x0, y0), (x1, y1) = pts[i - 1], pts[i]
+        return x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, i
+    s = length / 2 + 10
+    while s + length / 2 + 10 < total:
+        ax, ay, ia = at(s - length / 2)
+        bx, by, ib = at(s + length / 2)
+        chord = math.hypot(bx - ax, by - ay)
+        ok = chord > 0.92 * length
+        if ok:
+            for x, y in pts[ia:ib]:                                # the points between: close to the straight line
+                if abs((bx - ax) * (ay - y) - (ax - x) * (by - ay)) / chord > 2.5:
+                    ok = False
+                    break
+        cx, cy = (ax + bx) / 2, (ay + by) / 2
+        if ok and length / 2 + 12 < cx < fw - length / 2 - 12 and length / 2 + 12 < cy < fh - length / 2 - 12:
+            ang = math.degrees(math.atan2(by - ay, bx - ax))
+            ang = ang - 180 if ang > 90 else ang + 180 if ang < -90 else ang
+            yield cx, cy, ang
+            s += every
+        else:
+            s += 30
+
+
+def draw_contours(img, got, project, metric, scale=24000):
+    """Draws the contour lines of the Contour lines plugin's answer `got` on the map picture `img` (the frame), with
+    the heights on some of them as the plugin's settings choose (in feet, or in metres rounded). project(lat, lon)
+    gives a frame position. The smaller the scale, the wider the interval, as on printed topographic maps: 20 ft at
+    1:24,000, every other line (40 ft) at 1:50,000, so steep ground doesn't turn solid brown. Returns the note for
+    under the map."""
+    fw, fh = img.size
+    lines = got.get("lines") or []
+    if not lines:
+        return "Contour lines: none in this area." if got.get("covered") else "Contour lines: none are kept on this server for this area."
+    interval = int(got.get("interval_ft") or 0)
+    every = interval * max(1, round(20 * scale / 24000 / interval)) if interval else 0
+    if every > interval:                                               # every fifth line drawn is still the thicker one
+        lines = [dict(l, idx=l["ele"] % (every * 5) == 0) for l in lines if l["ele"] % every == 0]
+        interval = every
+    step = got.get("step") or {}
+    step_ft, step_m = int(step.get("ft") or 100), int(step.get("m") or 50)
+    mask = Image.new("L", (fw * SS, fh * SS), 0)
+    dm = ImageDraw.Draw(mask)
+    drawn = []
+    for l in lines:
+        pts = [project(lat, lon) for lon, lat in l["coords"]]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        if max(xs) < -5 or min(xs) > fw + 5 or max(ys) < -5 or min(ys) > fh + 5 or len(pts) < 2:
+            continue
+        big = [(x * SS, y * SS) for x, y in pts]
+        if l.get("idx"):                                                 # about 0.28 mm on paper; the others 0.17 mm
+            dm.line(big, fill=255, width=5, joint="curve")
+        else:
+            dm.line(big, fill=255, width=3)
+        drawn.append((l, pts))
+    # heights: in feet on the lines at a multiple of the chosen spacing; in metres on the first line past each
+    # multiple, its height rounded (the lines are in feet), as the main map does
+    im = (interval or 20) * 0.3048
+    font = _font(14)
+    d = ImageDraw.Draw(img)
+    tall = font.getbbox("0123456789")[3] - font.getbbox("0123456789")[1]
+    placed, labels = [], []
+    for l, pts in sorted(drawn, key=lambda lp: (not lp[0].get("idx"), -len(lp[1]))):
+        if metric:
+            if math.floor(l["ele_m"] / step_m) == math.floor((l["ele_m"] - im) / step_m):
+                continue
+            text = str(round(l["ele_m"]))
+        else:
+            if l["ele"] % step_ft:
+                continue
+            text = str(l["ele"])
+        length = d.textlength(text, font=font) + 8
+        for cx, cy, ang in _label_spots(pts, length, 420, fw, fh):
+            r = (length / 2) + 6
+            box = (cx - r, cy - r, cx + r, cy + r)
+            if any(not (box[2] < b[0] or box[0] > b[2] or box[3] < b[1] or box[1] > b[3]) for b, _t, _c in placed):
+                continue
+            if any(t == text and math.hypot(cx - c[0], cy - c[1]) < 260 for _b, t, c in placed):
+                continue
+            placed.append((box, text, (cx, cy)))
+            labels.append((text, cx, cy, ang, length))
+    for text, cx, cy, ang, length in labels:                          # the line is broken where its height is written
+        a, hw, hh = math.radians(ang), length / 2, tall / 2 + 2
+        corners = [(cx + dx * math.cos(a) - dy * math.sin(a), cy + dx * math.sin(a) + dy * math.cos(a)) for dx, dy in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh))]
+        dm.polygon([(x * SS, y * SS) for x, y in corners], fill=0)
+    img.paste(LINE_BROWN + (255,), (0, 0, fw, fh), mask.reduce(SS))
+    for text, cx, cy, ang, length in labels:
+        t = Image.new("RGBA", (int(length) + 6, tall + 10), (0, 0, 0, 0))
+        ImageDraw.Draw(t).text((t.width / 2, t.height / 2), text, font=font, fill=LABEL_BROWN + (255,), anchor="mm", stroke_width=1, stroke_fill=(255, 255, 255, 150))
+        t = t.rotate(-ang, resample=Image.BICUBIC, expand=True)
+        x, y = int(cx - t.width / 2), int(cy - t.height / 2)
+        if x >= 0 and y >= 0 and x + t.width <= fw and y + t.height <= fh:
+            img.alpha_composite(t, (x, y))
+    if metric:
+        return ("Contour interval %d feet (%.1f m); heights in metres." % (interval, interval * 0.3048)) if interval else "Contour heights in metres."
+    return ("Contour interval %d feet." % interval) if interval else "Contour heights in feet."
+
+
 def render(center, scale, tile, base, overlays=(), paper="letter", orient="portrait", title="", units="mi", attribution="",
-           line=None, stops=None, sheet_no=1, sheets=1, now=None):
-    """One sheet as a picture: the map frame centred on `center` (lat, lon) at 1:scale."""
+           line=None, stops=None, sheet_no=1, sheets=1, now=None, contours=None):
+    """One sheet as a picture: the map frame centred on `center` (lat, lon) at 1:scale. `contours(south=, west=,
+    north=, east=, zoom=)`, if given, is the Contour lines plugin's service for the lines in a box."""
     lat0, lon0 = center
     pw, ph, (fx0, fy0, fx1, fy1) = layout(paper, orient)
     fw, fh = fx1 - fx0, fy1 - fy0
@@ -172,6 +310,14 @@ def render(center, scale, tile, base, overlays=(), paper="letter", orient="portr
         mapimg.alpha_composite(o)
     if not got:
         raise SheetError("No map tiles could be had for this area. Look at it on the map once while online, or download the area under Map layers.")
+    cnote = ""
+    if contours:
+        nw_, se_ = from_px(wx0, wy0, z), from_px(wx1, wy1, z)
+        try:
+            cres = contours(south=se_[0], west=nw_[1], north=nw_[0], east=se_[1], zoom=contour_zoom(z))
+            cnote = draw_contours(mapimg, cres, lambda lat, lon: ((to_px(lat, lon, z)[0] - wx0) / k, (to_px(lat, lon, z)[1] - wy0) / k), units == "km", scale)
+        except Exception as e:                                        # the plugin switched off, a damaged file: said on the sheet
+            cnote = "Contour lines could not be drawn (%s)." % (str(e)[:80] or e.__class__.__name__)
     page.paste(mapimg.convert("RGB"), (fx0, fy0))
     d = ImageDraw.Draw(page)
 
@@ -232,14 +378,20 @@ def render(center, scale, tile, base, overlays=(), paper="letter", orient="portr
         d.rectangle([bx + bar * i / 4, by, bx + bar * (i + 1) / 4, by + 12], fill="black" if i % 2 == 0 else "white", outline="black", width=2)
     d.text((bx, by + 18), "0", fill="black", font=small)
     d.text((bx + bar, by + 18), ("%g %s" % (length, unit)), fill="black", font=small, anchor="ma")
-    d.text((bx + bar + 60, by + 6), "1:{:,}".format(int(scale)), fill="black", font=mid, anchor="lm")
+    sc = "1:{:,}".format(int(scale))
+    d.text((bx + bar + 60, by + 6), sc, fill="black", font=mid, anchor="lm")
+    if cnote:                                                          # the contour interval, beside the scale
+        cx_ = bx + bar + 60 + d.textlength(sc, font=mid) + 30
+        t, f = _fit(d, cnote, fx1 - cx_, 15)
+        d.text((cx_, by + 6), t, fill=(40, 40, 40), font=f, anchor="lm")
     # notes: the centre's position, the grid, the map's source
     z_, band, e, n = utm(lat0, lon0)
     notes = ["Centre %s, %s · UTM %d%s %d E %d N · MGRS %s" % (_dm(lat0, "N", "S"), _dm(lon0, "E", "W"), z_, band, e, n, mgrs(lat0, lon0)),
              "Grid: latitude and longitude, WGS 84. North is true north (no magnetic declination is given).",
              "Map data: %s. Made with MeshFu." % (attribution or "the map layer chosen in MeshFu")]
     for i, t in enumerate(notes):
-        d.text((fx0, by + 50 + i * 22), t, fill=(40, 40, 40), font=small)
+        t, f = _fit(d, t, fw, 15)                                      # a long credit gets a smaller type, not cut off by the page
+        d.text((fx0, by + 50 + i * 22), t, fill=(40, 40, 40), font=f)
     return page
 
 

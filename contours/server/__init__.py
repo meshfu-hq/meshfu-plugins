@@ -18,6 +18,11 @@ def setup(ctx):
                     vector_layers=["contours"], contour_step={"ft": s["step_ft"], "m": s["step_m"]})
     offer()
 
+    # for other plugins (Plan and print's map sheets): the lines in a box, and what is kept here
+    ctx.offer("lines", lambda south, west, north, east, zoom: co.lines(south, west, north, east, zoom))
+    ctx.offer("about", lambda: {"states": [{"code": s["code"], "name": s["name"], "bounds": s["bounds"]} for s in co.states()],
+                                "step": {"ft": co.settings()["step_ft"], "m": co.settings()["step_m"]}, "credit": CREDIT})
+
     def status():
         return {"states": co.states(), "job": co.job, "dark": ctx.dark(), "settings": co.settings(), "steps": {"ft": STEPS_FT, "m": STEPS_M}}
 

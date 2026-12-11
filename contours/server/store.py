@@ -5,7 +5,15 @@ States are cut on the web map's tile grid, so neighbouring states hold the tiles
 tiles are the same in both (Contournado makes them so). A tile is therefore taken from the first state that has it,
 and the lines along a state line are drawn once.
 """
-import gzip, hashlib, json, os, re, shutil, struct, tempfile, threading
+import gzip, hashlib, json, math, os, re, shutil, struct, tempfile, threading
+
+try:
+    from . import mvt
+except ImportError:                                   # loaded on its own (the tests): mvt.py beside this file
+    import importlib.util as _iu
+    _spec = _iu.spec_from_file_location("contours_mvt", os.path.join(os.path.dirname(os.path.abspath(__file__)), "mvt.py"))
+    mvt = _iu.module_from_spec(_spec)
+    _spec.loader.exec_module(mvt)
 
 CATALOG = "https://github.com/Contournado/contournado/releases/latest/download/states.json"
 CREDIT = "Contours: Contournado (CC BY 4.0) from Mapterhorn elevation, USGS 3DEP"
@@ -187,7 +195,8 @@ class Contours:
                         "made": about.get("made", ""), "bounds": a.bounds})
         return out
 
-    def tile(self, z, x, y):
+    def _tile(self, z, x, y):
+        """A tile's vector data from the first state that has it, or None."""
         n = 1 << z
         for code, a in list(self.open.items()):
             w, s, e, nn = a.bounds          # a quick look first: most states are nowhere near
@@ -195,8 +204,62 @@ class Contours:
                 continue
             data = a.tile(z, x, y)
             if data is not None:
-                return (gzip.decompress(data) if a.tcomp == 2 else data), "application/x-protobuf"
-        return b"", "application/x-protobuf"          # no lines here: an empty tile
+                return gzip.decompress(data) if a.tcomp == 2 else data
+        return None
+
+    def tile(self, z, x, y):
+        return self._tile(z, x, y) or b"", "application/x-protobuf"          # no lines here: an empty tile
+
+    def lines(self, south, west, north, east, zoom):
+        """The contour lines in a box (degrees), from the tiles at `zoom` (9 to 14; Contournado's tiles at 12 hold
+        the 100 ft lines only, from 13 every 20 ft). Each line: {"ele" (feet), "ele_m", "idx" (every fifth line,
+        100 ft), "coords": [[lon, lat], ...]}. A line is cut where its tile ends, so one contour may come in pieces.
+        Also: "interval_ft" (the spacing of the lines found, 0 if none), "covered" (whether a state kept here reaches
+        into the box), "step" (the height spacing chosen for the numbers on the lines) and "credit"."""
+        south, west, north, east = (float(v) for v in (south, west, north, east))
+        z = max(9, min(14, int(zoom)))
+        if not (-85 < south < north < 85 and -180 <= west < east <= 180):
+            raise ContourError("The box must run south to north and west to east.")
+        n = 1 << z
+
+        def tx(lon):
+            return min(n - 1, max(0, int((lon + 180) / 360 * n)))
+
+        def ty(lat):
+            return min(n - 1, max(0, int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n)))
+        x0, x1, y0, y1 = tx(west), tx(east), ty(north), ty(south)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 400:
+            raise ContourError("That area needs too many tiles of contour lines; choose a closer zoom.")
+        covered = any(not (e < west or w > east or s > north or nn < south) for w, s, e, nn in (a.bounds for a in list(self.open.values())))
+        out, heights = [], set()
+        for y in range(y0, y1 + 1):
+            for x in range(x0, x1 + 1):
+                data = self._tile(z, x, y)
+                if not data:
+                    continue
+                try:
+                    extent, feats = mvt.decode(data, "contours")
+                except mvt.MVTError:
+                    continue                          # one damaged tile: the rest are still drawn
+                for f in feats:
+                    p = f["props"]
+                    try:
+                        ele = int(round(float(p.get("ele"))))
+                    except (TypeError, ValueError):
+                        continue
+                    ele_m = float(p["ele_m"]) if isinstance(p.get("ele_m"), (int, float)) else round(ele * 0.3048, 1)
+                    heights.add(ele)
+                    for part in f["parts"]:
+                        coords = []
+                        for px, py in part:
+                            wx, wy = (x + px / extent) / n, (y + py / extent) / n
+                            coords.append([round(wx * 360 - 180, 7), round(math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * wy)))), 7)])
+                        out.append({"ele": ele, "ele_m": ele_m, "idx": bool(p.get("idx")), "coords": coords})
+        hs = sorted(heights)
+        gaps = [b - a for a, b in zip(hs, hs[1:])]
+        s = self.settings()
+        return {"lines": out, "zoom": z, "interval_ft": min(gaps) if gaps else 0, "covered": covered,
+                "step": {"ft": s["step_ft"], "m": s["step_m"]}, "credit": CREDIT}
 
     def check(self, path):
         """A Contournado contour file: PMTiles of vector tiles holding the layer "contours"."""
