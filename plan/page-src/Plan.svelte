@@ -337,7 +337,7 @@
           <select bind:value={orient} aria-label="Orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
         <div class="row"><select value={sheetBase || baseMap?.id} onchange={(e) => (sheetBase = e.currentTarget.value)} aria-label="Base map">{#each m.base_maps as b (b.id)}<option value={b.id}>{b.name}</option>{/each}</select></div>
         {#if (m.overlay_maps || []).length || m.contours}<div class="small checks">{#each m.overlay_maps || [] as o (o.id)}<label class="row"><input type="checkbox" bind:checked={sheetOver[o.id]} style="width:auto" /> <span>{o.name}</span></label>{/each}{#if m.contours}<label class="row"><input type="checkbox" bind:checked={sheetContours} style="width:auto" /> <span>Contour lines</span></label>{/if}</div>{/if}
-        {#if m.contours && sheetContours && !m.contours.states.length}<p class="small soft">No contour lines are downloaded yet. Get a state's lines on the Contour lines page.</p>{/if}
+        {#if m.contours && sheetContours && !m.contours.states.length}<p class="small soft">No contour lines are downloaded yet. Get a dataset on the Contour lines page.</p>{/if}
       {:else}
         <div class="row"><select bind:value={scale} aria-label="Scale">{#each m.scales as sc}<option value={sc}>1:{sc.toLocaleString()}</option>{/each}</select>
           <select bind:value={base} aria-label="Base map">{#each m.bases as [id, title]}<option value={id}>{title}</option>{/each}</select></div>

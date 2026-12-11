@@ -1,4 +1,4 @@
-"""The Contour lines plugin: Contournado's contour lines on the map, for the states kept on this server (offline once
+"""The Contour lines plugin: Contournado's contour lines on the map, for the datasets kept on this server (one for each administrative division) (offline once
 downloaded), with heights on the lines in feet or meters as each device chooses. Uses only ctx."""
 import asyncio, os, tempfile
 
@@ -53,7 +53,7 @@ def setup(ctx):
 
     @ctx.router.post("/api/contours/get")
     async def get(body: dict = Body(...), who=admin):
-        """Download a state's contour lines in the background: {"code": "us-vt"}."""
+        """Download a dataset's contour lines in the background: {"code": "us-vt"}."""
         code = str(body.get("code") or "").lower()
         if co.job and co.job.get("step") in ("downloading", "checking"):
             raise HTTPException(409, "%s is still being downloaded." % co.job["code"])
@@ -72,7 +72,7 @@ def setup(ctx):
 
     @ctx.router.put("/api/contours/file")
     async def from_file(request: Request, code: str, name: str = "", who=admin):
-        """A state's contour file fetched elsewhere (<code>-contours.pmtiles from Contournado), as the request body."""
+        """A dataset's contour file fetched elsewhere (<code>-contours.pmtiles from Contournado), as the request body."""
         fd, path = tempfile.mkstemp(prefix="upload-", dir=ctx.data_dir)
         try:
             with os.fdopen(fd, "wb") as fh:

@@ -4,6 +4,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { sorter } from '../../lib/sorting.svelte'
   import SortTh from '../../lib/SortTh.svelte'
+  import AreaPick from '../../lib/AreaPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
@@ -94,6 +95,8 @@
     try { files = (await api('/api/structures/files')).files } catch (e: any) { files = null; filesError = err(e) }
     asking = false
   }
+  // the files offered, for the searchable list: grouped by country (the first two letters of a code such as US-VT)
+  const fileItems = $derived((files || []).map((f: any) => ({ key: f.file, name: f.area, country: String(f.code || 'US').slice(0, 2), note: mb(f.bytes || 0) })))
   async function getFile() {
     try { await api('/api/structures/files/get', 'POST', { file: pickFile }); load() } catch (e: any) { say(err(e)) }
   }
@@ -249,7 +252,7 @@
   {#if admin}
     <div class="card">
       <h3>Get a place file</h3>
-      <p class="small soft">One file for each state, from the MeshFu project: health centers (HRSA), OpenStreetMap, and other public lists, with phone numbers where they have them.</p>
+      <p class="small soft">One file for each administrative division (a state, a province…), from the MeshFu project: health centers (HRSA), OpenStreetMap, and other public lists, with phone numbers where they have them.</p>
       {#if data?.dark}<p class="small soft">MeshFu is dark, so nothing is downloaded. You can add a place file below.</p>
       {:else if !data?.can?.fetch}
         <p class="small soft">Places may not reach github.com yet. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
@@ -257,7 +260,7 @@
         <div class="row wrap">
           <button onclick={askFiles} disabled={asking}>{asking ? 'Asking…' : 'Ask the MeshFu project'}</button>
           {#if files?.length}
-            <select bind:value={pickFile} aria-label="Place file"><option value="">Choose a state</option>{#each files as f (f.file)}<option value={f.file}>{f.area}</option>{/each}</select>
+            <AreaPick items={fileItems} bind:value={pickFile} label="Place files offered by the MeshFu project" />
             <button class="primary" onclick={getFile} disabled={!pickFile || running()}>Download</button>
           {/if}
         </div>

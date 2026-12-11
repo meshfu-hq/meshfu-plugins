@@ -1,4 +1,4 @@
-"""The contour lines kept on this server: one Contournado file (PMTiles of vector tiles, layer "contours") per state,
+"""The contour lines kept on this server: one Contournado file (PMTiles of vector tiles, layer "contours") per administrative division (a dataset),
 read here without any library, and served as one map layer.
 
 States are cut on the web map's tile grid, so neighbouring states hold the tiles along their shared line, and those
@@ -277,7 +277,7 @@ class Contours:
     def take(self, code, path, about=None):
         code = str(code or "").strip().lower()
         if not CODE.match(code):
-            raise ContourError("Name the state by its code, for example us-vt.")
+            raise ContourError("Name the dataset by its code, for example us-vt.")
         self.check(path)
         dest = os.path.join(self.folder, code + ".pmtiles")
         shutil.move(path, dest + ".part")
@@ -290,7 +290,7 @@ class Contours:
     def remove(self, code):
         code = str(code or "").lower()
         if not CODE.match(code):
-            raise ContourError("No such state.")
+            raise ContourError("No such dataset.")
         for ext in (".pmtiles", ".json"):
             p = os.path.join(self.folder, code + ext)
             if os.path.exists(p):
@@ -301,7 +301,7 @@ class Contours:
     def offered(self):
         status, _, body = self.ctx.fetch(CATALOG, timeout=30)
         if status != 200:
-            raise ContourError("Contournado's list of states isn't published yet (HTTP %d)." % status)
+            raise ContourError("Contournado's list of datasets isn't published yet (HTTP %d)." % status)
         data = json.loads(body)
         rows = data.get("states") if isinstance(data, dict) else data
         out = []
@@ -315,8 +315,8 @@ class Contours:
     def get(self, code):
         row = next((r for r in self.offered() if r["code"] == code), None)
         if not row:
-            self.job.update(step="failed", error="Contournado has no such state.")
-            raise ContourError("no such state")
+            self.job.update(step="failed", error="Contournado has no such dataset.")
+            raise ContourError("no such dataset")
         self.job.update(total=row["bytes"])
         url = CATALOG.rsplit("/", 1)[0] + "/" + row["file"]
         fd, tmp = tempfile.mkstemp(prefix="get-", dir=self.ctx.data_dir)
