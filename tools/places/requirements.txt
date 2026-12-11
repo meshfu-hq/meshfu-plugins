@@ -1,0 +1,2 @@
+# for tools/places/build_places.py only (reading OpenStreetMap .osm.pbf extracts); never installed into MeshFu
+osmium>=4.0

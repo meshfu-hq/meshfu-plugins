@@ -8,32 +8,14 @@ GeoPackage is SQLite, so nothing beyond Python is needed.
 """
 import json, os, re, sqlite3, struct, threading, time, urllib.parse, zipfile
 
+from .kinds import KINDS, USGS
+
 PRODUCTS = "https://tnmaccess.nationalmap.gov/api/v1/products?datasets=%s&max=300" % urllib.parse.quote("National Structures Dataset (NSD)")
 CREDIT = "USGS National Structures Dataset; building outlines: FEMA USA Structures"
 
-# USGS feature codes (fcode), named as on The National Map's structures service, in groups shown as separate layers
-GROUPS = {
-    "emergency": ("Emergency services", "#d62728"),
-    "schools": ("Schools", "#1f6fd0"),
-    "government": ("Government", "#7b3fb5"),
-    "outdoors": ("Outdoors and shelter", "#2a8a3e"),
-    "other": ("Other structures", "#7a6a55"),
-}
-CODES = {
-    80012: ("Hospital or medical center", "emergency"), 74001: ("Ambulance service", "emergency"),
-    74026: ("Fire station or EMS station", "emergency"), 74034: ("Police station", "emergency"),
-    73002: ("School", "schools"), 73003: ("Elementary school", "schools"), 73004: ("Middle school", "schools"),
-    73005: ("High school", "schools"), 73006: ("College or university", "schools"), 73007: ("Technical or trade school", "schools"),
-    78006: ("Post office", "government"), 83044: ("City or town hall", "government"), 83011: ("Courthouse", "government"),
-    83006: ("State capitol", "government"), 83010: ("State supreme court", "government"), 83023: ("Headquarters", "government"),
-    83033: ("Ranger station", "government"),
-    82008: ("Campground or shelter", "outdoors"), 82047: ("Trailhead", "outdoors"), 82007: ("Cabin", "outdoors"),
-    82040: ("Picnic area", "outdoors"), 82048: ("Visitor or information center", "outdoors"),
-    82010: ("Cemetery", "other"), 82018: ("Historic site or point of interest", "other"), 74036: ("Prison or correctional facility", "other"),
-}
 OCCUPANCY = {"Residential": "#8c8c8c", "Commercial": "#e67e22", "Education": "#1f6fd0", "Government": "#7b3fb5", "Industrial": "#8e5a2b",
              "Agriculture": "#2a8a3e", "Assembly": "#16a085", "Utility and Misc": "#c9a400", "Unclassified": "#b0b0b0"}
-MAX_POINTS, MAX_OUTLINES = 3000, 4000
+MAX_OUTLINES = 4000
 
 
 class NSDError(Exception):
@@ -102,6 +84,8 @@ def gpkg_geometry(blob):
 
 # ---- the plugin's data
 class Structures:
+    """The USGS structures: their points go into this plugin's database (Places reads them with the rest), and the
+    GeoPackage is kept only for building outlines."""
     def __init__(self, ctx):
         self.ctx, self.dir = ctx, ctx.data_dir
         self.db_path = os.path.join(self.dir, "structures.db")
@@ -188,7 +172,7 @@ class Structures:
                     g = gpkg_geometry(blob)
                     if not g or g["type"] != "Point":
                         continue
-                    rows.append((state, fcode, CODES.get(fcode, (None, "other"))[1], name or "", address or "", city or "", zipc or "",
+                    rows.append((state, fcode, KINDS[USGS.get(fcode, ("other",))[0]][1], name or "", address or "", city or "", zipc or "",
                                  g["coordinates"][1], g["coordinates"][0]))
                 has_outlines = bool(src.execute("SELECT 1 FROM sqlite_master WHERE name='Struct_Poly_FEMA'").fetchone())
             finally:
@@ -218,23 +202,6 @@ class Structures:
             os.remove(gpkg)
 
     # the map
-    def points(self, grp, view):
-        """GeoJSON of one group's points in view (west, south, east, north)."""
-        feats = []
-        if view:
-            w, s, e, n = view
-            with self._db() as db:
-                rows = db.execute("SELECT fcode, name, address, city, zip, lat, lon FROM points WHERE grp = ? AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? LIMIT ?",
-                                  (grp, s, n, w, e, MAX_POINTS)).fetchall()
-            color = GROUPS[grp][1]
-            for fcode, name, address, city, zipc, lat, lon in rows:
-                kind = CODES.get(fcode, ("Structure", grp))[0]
-                where = ", ".join(x for x in (address, " ".join(y for y in (city, zipc) if y)) if x)
-                feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]},
-                              "properties": {"title": name or kind, "lines": [x for x in (kind if name else "", where) if x], "color": color,
-                                             "address": where}})                  # for the map's "Copy address" (the data has no phones)
-        return {"type": "FeatureCollection", "features": feats}
-
     def outlines(self, view):
         """GeoJSON of FEMA building outlines in view, from the states kept with outlines; nothing when zoomed out."""
         feats = []

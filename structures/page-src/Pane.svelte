@@ -1,45 +1,151 @@
 <script lang="ts">
-  // The USGS structures pane: which states are on this server, getting more, and adding one from a file.
+  // The Places pane: emergency numbers near this server (or a town), what is on this server and where it came from,
+  // and, for an administrator, getting place files, bringing in a list, and the USGS structures.
   import { onMount, onDestroy } from 'svelte'
   import { sorter } from '../../lib/sorting.svelte'
-  import SortPick from '../../lib/SortPick.svelte'
+  import SortTh from '../../lib/SortTh.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
+  const err = (e: any) => e?.message || String(e)
   const admin = meshfu.me().role === 'admin'
-  let data = $state<any>(null), offered = $state<any[] | null>(null), offerError = $state('')
-  let pick = $state(''), outlines = $state(false), file = $state<HTMLInputElement>(), fileState = $state(''), busy = $state(false)
+  const metric = meshfu.prefs?.().units === 'metric'
+  const lang = meshfu.prefs?.().lang || undefined
+  const count = (n: number) => n.toLocaleString(lang)
+  const dist = (m: number) => (meshfu.format?.dist ? meshfu.format.dist(m) : (m / 1000).toFixed(1) + ' km')
+
+  let data = $state<any>(null)
   let timer: any = null
-  const running = () => data?.job && ['downloading', 'unpacking', 'reading'].includes(data.job.step)
+  const running = () => (data?.job && ['downloading', 'unpacking', 'reading'].includes(data.job.step)) || data?.files_job?.step === 'downloading'
   async function load() {
-    try { data = await api('/api/structures') } catch (e: any) { say(e?.message || String(e)) }
+    try { data = await api('/api/structures') } catch (e: any) { say(err(e)) }
     clearTimeout(timer)
     if (running()) timer = setTimeout(load, 2000)
   }
+
+  // ---- emergency numbers
+  const ranges = metric ? [10, 25, 50, 100] : [5, 10, 25, 50]
+  let range = $state(25), town = $state<any>(null), useTown = $state(false)
+  let near = $state<any>(null), nearError = $state(''), finding = $state(false)
+  let townQ = $state(''), towns = $state<any[] | null>(null), townError = $state('')
+  async function loadNumbers() {
+    nearError = ''
+    finding = true
+    const km = metric ? range : range * 1.609344
+    const at = useTown && town ? `&lat=${town.lat}&lon=${town.lon}` : ''
+    try { near = await api(`/api/structures/numbers?km=${km.toFixed(1)}${at}`) } catch (e: any) {
+      near = null
+      if (!useTown && town) { useTown = true; finding = false; return loadNumbers() }    // this server's position isn't known: the town kept
+      nearError = err(e)
+    }
+    finding = false
+  }
+  async function findTown() {
+    townError = ''
+    if (townQ.trim().length < 2) return
+    try { towns = (await api('/api/structures/towns?q=' + encodeURIComponent(townQ.trim()))).towns } catch (e: any) { towns = null; townError = err(e) }
+  }
+  async function chooseTown(t: any) {
+    town = { name: t.admin ? `${t.name}, ${t.admin}` : t.name, lat: t.lat, lon: t.lon }
+    useTown = true
+    towns = null
+    townQ = ''
+    try { await meshfu.store.set('town', town) } catch { /* kept for this visit only */ }
+    loadNumbers()
+  }
+  const numberSort = sorter<any>('places-numbers', {
+    name: { label: 'Name', get: (p) => p.name },
+    kind: { label: 'Kind', get: (p) => p.label },
+    phone: { label: 'Phone', get: (p) => p.phones?.[0]?.phone },
+    distance: { label: 'Distance', get: (p) => p.metres, kind: 'number' },
+  }, 'distance')
+  const tel = (p: string) => 'tel:' + p.split(/x|ext/i)[0].replace(/[^\d+]/g, '')
+  const whence = (s: any) => (s.as_of ? `${s.name}, ${s.as_of}` : s.name)
+
+  // ---- what is on this server
+  const rows = $derived([
+    ...(data?.states || []).map((s: any) => ({ id: 'usgs:' + s.name, name: s.name, what: 'USGS structures', points: s.points, phones: null, date: s.published || '',
+      sources: [{ name: 'USGS National Structures Dataset', as_of: s.published, licence: 'Public domain (U.S. Government work)' }], usgs: s })),
+    ...(data?.sets || []).map((s: any) => ({ id: s.id, name: s.name, what: s.origin === 'file' ? 'Place file' : s.origin === 'cms' ? 'CMS hospital list' : 'Your list',
+      points: s.points, phones: s.phones, date: s.built || '', sources: s.sources, set: s })),
+  ])
+  const hereSort = sorter<any>('places-here', {
+    name: { label: 'Name', get: (r) => r.name },
+    what: { label: 'What', get: (r) => r.what },
+    points: { label: 'Places', get: (r) => r.points, kind: 'number' },
+    phones: { label: 'With a phone', get: (r) => r.phones, kind: 'number' },
+    date: { label: 'Date', get: (r) => r.date },
+  }, 'name')
+  const odbl = $derived(rows.some((r: any) => (r.sources || []).some((s: any) => /odbl/i.test(s.licence || ''))))
+  async function removeRow(r: any) {
+    if (!confirm(`Remove ${r.name} from this server?`)) return
+    try {
+      if (r.usgs) await api('/api/structures/' + encodeURIComponent(r.name), 'DELETE')
+      else await api('/api/structures/sets?id=' + encodeURIComponent(r.id), 'DELETE')
+      load()
+    } catch (e: any) { say(err(e)) }
+  }
+
+  // ---- getting place files (administrators)
+  let files = $state<any[] | null>(null), filesError = $state(''), pickFile = $state(''), asking = $state(false)
+  async function askFiles() {
+    filesError = ''
+    asking = true
+    try { files = (await api('/api/structures/files')).files } catch (e: any) { files = null; filesError = err(e) }
+    asking = false
+  }
+  async function getFile() {
+    try { await api('/api/structures/files/get', 'POST', { file: pickFile }); load() } catch (e: any) { say(err(e)) }
+  }
+  async function send(path: string, f: File) {
+    const r = await fetch(path, { method: 'PUT', credentials: 'same-origin', body: f })
+    const out = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(out.detail || r.statusText)
+    return out
+  }
+  let placeInput = $state<HTMLInputElement>(), addingFile = $state(false)
+  async function addPlaceFile() {
+    const f = placeInput?.files?.[0]
+    if (!f) return
+    addingFile = true
+    try { const out = await send('/api/structures/places?name=' + encodeURIComponent(f.name), f); say(`${count(out.points)} places added.`); if (placeInput) placeInput.value = ''; load() } catch (e: any) { say(err(e)) }
+    addingFile = false
+  }
+  let listInput = $state<HTMLInputElement>(), listName = $state(''), addingList = $state(false), report = $state<any>(null)
+  async function addList() {
+    const f = listInput?.files?.[0]
+    if (!f) return
+    addingList = true
+    report = null
+    try {
+      const out = await send('/api/structures/list?name=' + encodeURIComponent(listName.trim() || f.name.replace(/\.csv$/i, '')), f)
+      report = out.report
+      if (listInput) listInput.value = ''
+      load()
+    } catch (e: any) { say(err(e)) }
+    addingList = false
+  }
+
+  // ---- the USGS structures (administrators)
+  let offered = $state<any[] | null>(null), offerError = $state(''), pick = $state(''), outlines = $state(false)
+  let gpkgInput = $state<HTMLInputElement>(), gpkgState = $state(''), busy = $state(false)
   async function loadOffered() {
     offerError = ''
-    try { offered = (await api('/api/structures/offered')).offered } catch (e: any) { offerError = e?.message || String(e) }
+    try { offered = (await api('/api/structures/offered')).offered } catch (e: any) { offerError = err(e) }
   }
-  onMount(() => { load(); if (admin) loadOffered() })
-  onDestroy(() => clearTimeout(timer))
   const mb = (n: number) => (n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1048576)) + ' MB')
   const chosen = $derived(offered?.find((o) => o.state === pick))
-  async function get() {
-    try { await api('/api/structures/get', 'POST', { state: pick, outlines }); load() } catch (e: any) { say(e?.message || String(e)) }
+  async function getState() {
+    try { await api('/api/structures/get', 'POST', { state: pick, outlines }); load() } catch (e: any) { say(err(e)) }
   }
-  async function remove(name: string) {
-    if (!confirm(`Remove ${name}'s structures from this server?`)) return
-    try { await api('/api/structures/' + encodeURIComponent(name), 'DELETE'); load() } catch (e: any) { say(e?.message || String(e)) }
-  }
-  async function fromFile() {
-    const f = file?.files?.[0]
-    if (!f || !fileState.trim()) return
+  async function stateFromFile() {
+    const f = gpkgInput?.files?.[0]
+    if (!f || !gpkgState.trim()) return
     busy = true
-    const r = await fetch(`/api/structures/file?state=${encodeURIComponent(fileState.trim())}&outlines=${outlines}`, { method: 'PUT', credentials: 'same-origin', body: f })
+    try { await send(`/api/structures/file?state=${encodeURIComponent(gpkgState.trim())}&outlines=${outlines}`, f); say('Added.'); if (gpkgInput) gpkgInput.value = ''; load() } catch (e: any) { say(err(e)) }
     busy = false
-    if (r.ok) { say('Added.'); if (file) file.value = ''; load() } else say((await r.json().catch(() => ({}))).detail || r.statusText)
   }
-  // the job's line and a state's line, each one whole sentence
+  // a download's line, one whole sentence
   function jobText(j: any) {
     if (j.step === 'downloading') return j.total ? `${j.state}: Downloading ${Math.round((100 * j.done) / j.total)}% of ${mb(j.total)}` : `${j.state}: Downloading…`
     if (j.step === 'unpacking') return `${j.state}: Unpacking…`
@@ -47,58 +153,170 @@
     if (j.step === 'failed') return j.error ? `${j.state}: Failed (${j.error})` : `${j.state}: Failed`
     return `${j.state}: ${j.step}…`
   }
-  function stateText(s: any) {
-    const n = s.points.toLocaleString()
-    if (s.outlines) return s.published ? `${n} structures, building outlines (${mb(s.bytes)}) · USGS ${s.published}` : `${n} structures, building outlines (${mb(s.bytes)})`
-    return s.published ? `${n} structures · USGS ${s.published}` : `${n} structures`
+  function fileJobText(j: any) {
+    if (j.step === 'downloading') return j.total ? `${j.file}: Downloading ${Math.round((100 * j.done) / j.total)}% of ${mb(j.total)}` : `${j.file}: Downloading…`
+    if (j.step === 'failed') return j.error ? `${j.file}: Failed (${j.error})` : `${j.file}: Failed`
+    return ''
   }
-  // the states sort by anything they show, either way (by name, as the server lists them)
-  const stateSort = sorter<any>('structures-states', {
-    name: { label: 'Name', get: (s) => s.name },
-    points: { label: 'Structures', get: (s) => s.points, kind: 'number' },
-    bytes: { label: 'Outlines size', get: (s) => (s.outlines ? s.bytes : null), kind: 'number' },
-    published: { label: 'Published', get: (s) => s.published },
-  }, 'name')
+
+  onMount(async () => {
+    await load()
+    try { const t = await meshfu.store.get('town'); if (t && isFinite(t.lat)) { town = t; useTown = !data?.can?.location } } catch { /* none kept */ }
+    if (data?.can?.location || town) loadNumbers()
+    if (admin && !data?.dark) loadOffered()
+  })
+  onDestroy(() => clearTimeout(timer))
 </script>
 
 <div class="page">
-  <h2>USGS structures</h2>
-  <p class="small soft">Schools, fire and police stations, hospitals, government buildings, campgrounds and shelters from the USGS National Structures Dataset, and FEMA building outlines if you want them. Turn the layers on from "Layers" on the map. Once a state is downloaded, it works offline.</p>
+  <h2>Places</h2>
+  <p class="small soft">Police, fire, hospitals, clinics, pharmacies, shelters, schools, groceries, fuel, drinking water and more, with phone numbers where a source has them. Turn the layers on from "Layers" on the map. Once the places are on this server, they work offline.</p>
 
   <div class="card">
-    <div class="row"><h3 class="grow">On this server</h3>{#if data?.states?.length > 1}<SortPick s={stateSort} />{/if}</div>
-    {#if data?.states?.length}
-      {#each stateSort.sort(data.states) as s (s.name)}
-        <div class="row small"><span class="grow"><strong>{s.name}</strong>: <span>{stateText(s)}</span></span>
-          {#if admin}<button class="mini" onclick={() => remove(s.name)}>Remove</button>{/if}</div>
-      {/each}
+    <h3>Emergency numbers</h3>
+    <p class="small soft">Police, fire, ambulance, hospitals, urgent care and clinics that have a phone number, nearest first. In an emergency, call 911.</p>
+    <div class="row wrap">
+      {#if data?.can?.location}
+        <label class="tick"><input type="radio" name="near" checked={!useTown} onchange={() => { useTown = false; loadNumbers() }} /> Close to this server</label>
+      {/if}
+      {#if town}
+        <label class="tick"><input type="radio" name="near" checked={useTown} onchange={() => { useTown = true; loadNumbers() }} /> <span>{`Close to ${town.name}`}</span></label>
+      {/if}
+      <select bind:value={range} onchange={loadNumbers} aria-label="Distance">
+        {#each ranges as r (r)}<option value={r}>{metric ? `Within ${r} km` : `Within ${r} miles`}</option>{/each}
+      </select>
+    </div>
+    <div class="row wrap">
+      <input placeholder="Town" bind:value={townQ} onkeydown={(e) => { if (e.key === 'Enter') findTown() }} style="max-width:14em" aria-label="Town" />
+      <button onclick={findTown} disabled={townQ.trim().length < 2}>Find a town</button>
+    </div>
+    {#if townError}<p class="small bad">{townError}</p>{/if}
+    {#if towns}
+      {#if towns.length}
+        <div class="row wrap">{#each towns as t (t.name + t.admin + t.lat)}<button class="mini" onclick={() => chooseTown(t)}>{t.admin ? `${t.name}, ${t.admin}` : t.name}</button>{/each}</div>
+      {:else}<p class="small soft">No town by that name here.</p>{/if}
+    {/if}
+
+    {#if finding}<p class="small soft">Looking…</p>
+    {:else if nearError}<p class="small bad">{nearError}</p>
+    {:else if near && !near.places.length}<p class="small soft">No places with a phone number within that distance. Add a place file or your own list below.</p>
+    {:else if near}
+      <table>
+        <thead><tr><SortTh s={numberSort} key="name" /><SortTh s={numberSort} key="kind" /><SortTh s={numberSort} key="phone" /><SortTh s={numberSort} key="distance" /><th></th></tr></thead>
+        <tbody>
+          {#each numberSort.sort(near.places) as p (p.name + p.lat + p.lon)}
+            <tr>
+              <td><div>{p.name}</div>{#if p.address}<div class="small soft">{p.address}</div>{/if}</td>
+              <td><div>{p.label}</div>{#if p.er}<div class="small">Emergency department</div>{/if}</td>
+              <td>{#each p.phones as ph (ph.phone)}<div><a href={tel(ph.phone)}>{ph.phone}</a> <span class="small soft">{whence(ph)}</span></div>{/each}</td>
+              <td class="nowrap">{#if p.approx}<span title="Shown at its town: the exact spot is not known">≈ </span>{/if}{dist(p.metres)}</td>
+              <td><button class="mini" onclick={() => meshfu.map.focus({ lat: p.lat, lon: p.lon, name: p.name })}>Map</button></td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {:else if !data?.can?.location && !town}
+      <p class="small soft">Find a town to list the numbers near it.</p>
+    {/if}
+    {#if !data?.can?.location && admin}
+      <p class="small soft">To list the numbers near this server's own position, allow Places to read it. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
+    {/if}
+  </div>
+
+  <div class="card">
+    <h3>On this server</h3>
+    {#if rows.length}
+      <table>
+        <thead><tr><SortTh s={hereSort} key="name" /><SortTh s={hereSort} key="what" /><SortTh s={hereSort} key="points" /><SortTh s={hereSort} key="phones" /><SortTh s={hereSort} key="date" />{#if admin}<th></th>{/if}</tr></thead>
+        <tbody>
+          {#each hereSort.sort(rows) as r (r.id)}
+            <tr>
+              <td><div>{r.name}</div>{#each r.sources as s (s.name)}<div class="small soft"><span>{whence(s)}</span>{#if s.licence}{' · '}<span>{s.licence}</span>{/if}</div>{/each}</td>
+              <td>{r.what}</td><td>{count(r.points)}</td><td>{r.phones == null ? '–' : count(r.phones)}</td><td class="nowrap">{r.date}</td>
+              {#if admin}<td><button class="mini" onclick={() => removeRow(r)}>Remove</button></td>{/if}
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if odbl}<p class="small soft">OpenStreetMap data © OpenStreetMap contributors, available under the Open Database License (ODbL 1.0).</p>{/if}
     {:else}
-      <p class="small soft">No states yet.</p>
+      <p class="small soft">No places yet.</p>
     {/if}
-    {#if data?.job && data.job.step !== 'done'}
-      <p class="small {data.job.step === 'failed' ? 'bad' : ''}">{jobText(data.job)}</p>
-    {/if}
+    {#if data?.job && data.job.step !== 'done'}<p class="small {data.job.step === 'failed' ? 'bad' : ''}">{jobText(data.job)}</p>{/if}
+    {#if data?.files_job && fileJobText(data.files_job)}<p class="small {data.files_job.step === 'failed' ? 'bad' : ''}">{fileJobText(data.files_job)}</p>{/if}
   </div>
 
   {#if admin}
     <div class="card">
-      <h3>Download a state</h3>
+      <h3>Get a place file</h3>
+      <p class="small soft">One file for each state, from the MeshFu project: health centers (HRSA), OpenStreetMap, and other public lists, with phone numbers where they have them.</p>
+      {#if data?.dark}<p class="small soft">MeshFu is dark, so nothing is downloaded. You can add a place file below.</p>
+      {:else if !data?.can?.fetch}
+        <p class="small soft">Places may not reach github.com yet. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
+      {:else}
+        <div class="row wrap">
+          <button onclick={askFiles} disabled={asking}>{asking ? 'Asking…' : 'Ask the MeshFu project'}</button>
+          {#if files?.length}
+            <select bind:value={pickFile} aria-label="Place file"><option value="">Choose a state</option>{#each files as f (f.file)}<option value={f.file}>{f.area}</option>{/each}</select>
+            <button class="primary" onclick={getFile} disabled={!pickFile || running()}>Download</button>
+          {/if}
+        </div>
+        {#if filesError}<p class="small bad">{filesError}</p>{:else if files && !files.length}<p class="small soft">The MeshFu project offers no place files yet.</p>{/if}
+      {/if}
+      <h4>Add a place file</h4>
+      <p class="small soft">A place file made with the MeshFu places builder (.json.gz), or downloaded elsewhere.</p>
+      <div class="row wrap"><input type="file" accept=".gz,.json,.csv" bind:this={placeInput} /><button onclick={addPlaceFile} disabled={addingFile}>{addingFile ? 'Adding…' : 'Add'}</button></div>
+    </div>
+
+    <div class="card">
+      <h3>Bring in your own list</h3>
+      <p class="small soft">A CSV file with a name and a phone number on each row, and where the place is: lat and lon, or its address and town. A row without lat and lon is matched to a place already here by name, phone number and address, or put at its town.</p>
+      <p class="small soft">The CMS "Hospital General Information" file (data.cms.gov) is read as it comes: its hospitals, phone numbers and whether each has an emergency department.</p>
+      <p class="small"><a href="/api/structures/template.csv" download="places-template.csv">Download the template</a></p>
+      <div class="row wrap"><input placeholder="Name of the list" bind:value={listName} style="max-width:14em" aria-label="Name of the list" /><input type="file" accept=".csv,.txt" bind:this={listInput} />
+        <button onclick={addList} disabled={addingList}>{addingList ? 'Adding…' : 'Add'}</button></div>
+      {#if report}
+        <p class="small">{`${report.given} placed by their own position, ${report.matched} matched to places here, ${report.at_town} put at their town, ${report.left_out} left out.`}</p>
+        {#if report.matches?.length}
+          <details><summary class="small">Matched</summary>
+            {#each report.matches as m, i (i)}<div class="small"><span>{m.name}</span> → <span>{m.to}</span> <span class="soft">({m.source})</span></div>{/each}
+          </details>
+        {/if}
+        {#if report.not_placed?.length}
+          <details><summary class="small">Left out</summary>{#each report.not_placed as n, i (i)}<div class="small">{n}</div>{/each}</details>
+          {#if !report.towns}<p class="small soft">To put rows at their town, allow Places to look up place names. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>{/if}
+        {/if}
+      {/if}
+    </div>
+
+    <div class="card">
+      <h3>USGS structures</h3>
+      <p class="small soft">Schools, fire and police stations, hospitals, government buildings and campgrounds from the USGS National Structures Dataset (no phone numbers), and FEMA building outlines if you want them.</p>
       {#if data?.dark}<p class="small soft">MeshFu is dark, so nothing is downloaded. You can add a state from a file below.</p>
       {:else if offerError}<p class="small bad">{offerError}</p>
       {:else if !offered}<p class="small soft">Asking USGS…</p>
       {:else}
-        <div class="row"><select bind:value={pick}><option value="">Choose a state</option>{#each offered as o (o.state)}<option value={o.state}>{o.state}</option>{/each}</select>
-          <button class="primary" onclick={get} disabled={!pick || running()}>Download</button></div>
+        <div class="row"><select bind:value={pick} aria-label="State"><option value="">Choose a state</option>{#each offered as o (o.state)}<option value={o.state}>{o.state}</option>{/each}</select>
+          <button class="primary" onclick={getState} disabled={!pick || running()}>Download</button></div>
         {#if chosen}<p class="small soft">{outlines ? `${mb(chosen.bytes)} to download.` : `${mb(chosen.bytes)} to download; only the structures are kept (a few MB).`}</p>{/if}
       {/if}
       <label class="row small"><input type="checkbox" bind:checked={outlines} style="width:auto" /> Keep building outlines (about four times the download size on disk)</label>
-    </div>
-
-    <div class="card">
-      <h3>Add a state from a file</h3>
+      <h4>Add a state from a file</h4>
       <p class="small soft">For a server without internet: download the state's GeoPackage zip from The National Map (USGS) elsewhere, then add it here.</p>
-      <div class="row"><input placeholder="State" bind:value={fileState} style="max-width:12em" /><input type="file" accept=".zip,.gpkg" bind:this={file} />
-        <button onclick={fromFile} disabled={busy || !fileState.trim()}>{busy ? 'Adding…' : 'Add'}</button></div>
+      <div class="row wrap"><input placeholder="State" bind:value={gpkgState} style="max-width:12em" aria-label="State" /><input type="file" accept=".zip,.gpkg" bind:this={gpkgInput} />
+        <button onclick={stateFromFile} disabled={busy || !gpkgState.trim()}>{busy ? 'Adding…' : 'Add'}</button></div>
     </div>
   {/if}
 </div>
+
+<style>
+  .wrap { flex-wrap: wrap; align-items: center; }
+  .tick { display: inline-flex; gap: 0.3em; align-items: center; margin: 0; min-width: 0; } .tick input { width: auto; }
+  table { border-collapse: collapse; width: 100%; margin-top: 0.5em; }
+  table :global(th) { text-align: left; font-weight: normal; color: var(--soft); font-size: 0.85em; }
+  td, table :global(th) { padding: 0.3em 0.8em 0.3em 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .nowrap { white-space: nowrap; }
+  select { width: auto; }
+  .link { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
+  h4 { margin: 0.8em 0 0.2em; }
+</style>

@@ -69,7 +69,8 @@ def test_a_state_from_file_on_the_map(client, tmp_path):
     assert {"structures.emergency", "structures.schools", "structures.outlines"} <= set(layers)
     fire = shapes(client, "emergency", -72.6, 44.1, -72.4, 44.3)
     assert len(fire) == 1 and fire[0]["properties"]["title"] == "Ridge Fire Station"
-    assert fire[0]["properties"]["lines"] == ["Fire station or EMS station", "1 Main St, Barre 05641"] and fire[0]["geometry"]["coordinates"] == [-72.5, 44.2]
+    assert fire[0]["properties"]["lines"] == ["Fire station or EMS station", "Source: USGS National Structures Dataset"] and fire[0]["geometry"]["coordinates"] == [-72.5, 44.2]
+    assert fire[0]["properties"]["address"] == "1 Main St, Barre VT 05641" and "phone" not in fire[0]["properties"]
     assert [f["properties"]["title"] for f in shapes(client, "schools", -72.6, 44.1, -72.4, 44.3)] == ["Spaulding Elementary"]
     assert shapes(client, "emergency", -71, 44.1, -70, 44.3) == []                      # elsewhere: nothing
     assert shapes(client, "outlines", -72.6, 44.1, -72.4, 44.3) == []                   # too far out
