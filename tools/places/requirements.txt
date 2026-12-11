@@ -1,2 +1,4 @@
-# for tools/places/build_places.py only (reading OpenStreetMap .osm.pbf extracts); never installed into MeshFu
-osmium>=4.0
+# for tools/places/build_places.py only; never installed into MeshFu
+osmium>=4.0      # reading OpenStreetMap .osm.pbf extracts
+duckdb>=1.2      # --overture: reading Overture's public GeoParquet by area
+pyshp>=2.3       # the NCES private-school file (a shapefile)

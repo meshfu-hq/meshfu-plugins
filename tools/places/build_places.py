@@ -1,27 +1,46 @@
 #!/usr/bin/env python3
-"""Makes a MeshFu place file for one US state: points with a kind, a name, a position and, where the source has
-them, a phone number, an address and a website. The Places plugin reads these files (and matches the same place
-across sources when it shows them); nothing here is needed on a MeshFu server.
+"""Makes a MeshFu place file for one administrative division (a US state or a Canadian province): points with a kind,
+a name, a position and, where the source has them, a phone number, an address, a website and an id. The Places plugin
+reads these files (and matches the same place across sources when it shows them); nothing here is needed on a MeshFu
+server.
 
-Sources, each kept with its date and licence in the file:
-  - HRSA health center sites (Health_Center_Service_Delivery_and_LookAlike_Sites.csv, data.hrsa.gov): clinics with
-    phone numbers and positions. U.S. Government work, public domain.
-  - OpenStreetMap, from a Geofabrik state extract (.osm.pbf): police, fire, hospitals, clinics, pharmacies, shelters,
-    schools, groceries, fuel, drinking water and more. ODbL 1.0: credit "© OpenStreetMap contributors"; a database
-    made from it is shared under the ODbL too, so the place files are offered under the ODbL as a whole.
+Sources, each kept in the file with its own date and licence (rows are never merged here, so each keeps its licence):
+  - OpenStreetMap, from a Geofabrik extract (.osm.pbf): police, fire, hospitals, clinics, pharmacies, shelters, schools,
+    groceries, fuel, drinking water, defibrillators, fire hydrants, sirens, emergency phones, named peaks, passes, falls
+    and springs, and more. ODbL 1.0: credit "(c) OpenStreetMap contributors". The OpenStreetMap rows stay under the ODbL;
+    the file is a collection of independent databases, so the other sources' rows keep their own licences.
+  - HRSA health center sites (US): clinics with phone numbers. Public domain (U.S. Government work).
+  - Overture Maps Places (--overture): businesses and services with phone numbers, only places Overture rates at
+    confidence 0.90 or more and not permanently closed, inside the area's outline. Read by bounding box from Overture's
+    public GeoParquet with DuckDB; nothing else is downloaded. Each place keeps Overture's licence for its sources
+    (CDLA-Permissive-2.0, Apache-2.0 or CC0-1.0); Overture's places hold no OpenStreetMap data.
+  - Statistics Canada's open databases (Canada): healthcare facilities, educational facilities, cultural and art
+    facilities. Open Government Licence - Canada.
+  - NCES EDGE school locations (US): public (2024-25), private (2023-24) and post-secondary (2025-26). Public domain.
+  - USGS GNIS named features (US): summits, gaps, falls, springs, cliffs, pillars, arches, ridges, rapids, crossings and
+    glaciers. Public domain.
+  - NREL Alternative Fuels Data Center (US and Canada): public EV charging, propane and other fuel stations; from the
+    bulk CSV a person downloads from afdc.energy.gov (--afdc), or the API with a key (--afdc-key or NREL_API_KEY).
+    "May be used for any purpose" (AFDC terms), no endorsement implied.
+  - Stream gauges (--gauges): USGS gauges reporting now (api.waterdata.usgs.gov) and NOAA's NWS forecast gauges
+    (api.water.noaa.gov), public domain; Water Survey of Canada real-time stations (api.weather.gc.ca), Environment and
+    Climate Change Canada Data Servers End-use Licence ("Data Source: Environment and Climate Change Canada"). Only
+    where they are; MeshFu fetches their readings itself, when online and allowed.
   - Optional: the archived HIFLD (Homeland Infrastructure Foundation-Level Data) law enforcement, hospital and urgent
     care files, as CSV or GeoJSON downloaded by hand (HIFLD Open closed in 2025; its 2022 data is in archives such as
     the Data Rescue Project's). U.S. Government work, public domain. Labelled with the date given (--hifld-date).
 
-Reading .osm.pbf needs pyosmium, installed only where this runs:
+Needs pyosmium (and duckdb for --overture, pyshp for the private-school shapefile), installed only where this runs:
     python3 -m venv venv && venv/bin/pip install -r requirements.txt
-    venv/bin/python build_places.py --state VT --fetch work/ --out out/
+    venv/bin/python build_places.py --area US-VT --fetch work/ --overture --gauges --out out/
+    venv/bin/python build_places.py --area CA-NB --fetch work/ --overture --gauges --out out/
 """
-import argparse, csv, datetime, gzip, json, os, re, sys, urllib.request
+import argparse, csv, datetime, gzip, io, json, math, os, re, sys, time, urllib.parse, urllib.request, zipfile
 
 HRSA_URL = "https://data.hrsa.gov/DataDownload/DD_Files/Health_Center_Service_Delivery_and_LookAlike_Sites.csv"
-GEOFABRIK = "https://download.geofabrik.de/north-america/us/%s-latest.osm.pbf"
-FIELDS = ["kind", "name", "lat", "lon", "phone", "address", "website", "source", "as_of", "er", "note"]
+GEOFABRIK = {"US": "https://download.geofabrik.de/north-america/us/%s-latest.osm.pbf",
+             "CA": "https://download.geofabrik.de/north-america/canada/%s-latest.osm.pbf"}
+FIELDS = ["kind", "name", "lat", "lon", "phone", "address", "website", "source", "as_of", "er", "note", "ref"]
 STATES = {
     "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado", "CT": "Connecticut",
     "DE": "Delaware", "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois",
@@ -32,11 +51,46 @@ STATES = {
     "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah",
     "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming", "PR": "Puerto Rico",
 }
+PROVINCES = {
+    "AB": "Alberta", "BC": "British Columbia", "MB": "Manitoba", "NB": "New Brunswick", "NL": "Newfoundland and Labrador",
+    "NS": "Nova Scotia", "NT": "Northwest Territories", "NU": "Nunavut", "ON": "Ontario", "PE": "Prince Edward Island",
+    "QC": "Quebec", "SK": "Saskatchewan", "YT": "Yukon",
+}
+OVERTURE_MIN_CONFIDENCE = 0.90       # chosen from the data: from 0.90 up, half or more of Overture's emergency, health,
+                                     # food and fuel places in Vermont were confirmed by an OpenStreetMap or HRSA place of
+                                     # the same kind within 200 m; below 0.65 under a third were
 SOURCES = {
     "hrsa": {"name": "HRSA health center sites", "licence": "Public domain (U.S. Government work)",
              "credit": "Health Resources and Services Administration, Health Center Service Delivery and Look-Alike Sites", "url": HRSA_URL},
     "osm": {"name": "OpenStreetMap", "licence": "ODbL 1.0", "credit": "© OpenStreetMap contributors (ODbL 1.0)",
             "url": "https://www.openstreetmap.org/copyright"},
+    "overture": {"name": "Overture Maps Places", "licence": "CDLA-Permissive-2.0, Apache-2.0 or CC0-1.0, by each place's sources; no OpenStreetMap data",
+                 "credit": "Overture Maps Foundation, Places", "url": "https://docs.overturemaps.org/guides/places/"},
+    "statcan-odhf": {"name": "Statistics Canada, Open Database of Healthcare Facilities", "licence": "Open Government Licence - Canada",
+                     "credit": "Contains information licensed under the Open Government Licence - Canada (Statistics Canada, Open Database of Healthcare Facilities)",
+                     "url": "https://www.statcan.gc.ca/en/lode/databases/odhf"},
+    "statcan-odef": {"name": "Statistics Canada, Open Database of Educational Facilities", "licence": "Open Government Licence - Canada",
+                     "credit": "Contains information licensed under the Open Government Licence - Canada (Statistics Canada, Open Database of Educational Facilities)",
+                     "url": "https://www.statcan.gc.ca/en/lode/databases/odef"},
+    "statcan-odcaf": {"name": "Statistics Canada, Open Database of Cultural and Art Facilities", "licence": "Open Government Licence - Canada",
+                      "credit": "Contains information licensed under the Open Government Licence - Canada (Statistics Canada, Open Database of Cultural and Art Facilities)",
+                      "url": "https://www.statcan.gc.ca/en/lode/databases/odcaf"},
+    "nces-public": {"name": "NCES EDGE public school locations", "licence": "Public domain (U.S. Government work)",
+                    "credit": "National Center for Education Statistics, EDGE school locations", "url": "https://nces.ed.gov/programs/edge/Geographic/SchoolLocations"},
+    "nces-private": {"name": "NCES EDGE private school locations", "licence": "Public domain (U.S. Government work)",
+                     "credit": "National Center for Education Statistics, EDGE school locations", "url": "https://nces.ed.gov/programs/edge/Geographic/SchoolLocations"},
+    "nces-postsec": {"name": "NCES EDGE post-secondary school locations", "licence": "Public domain (U.S. Government work)",
+                     "credit": "National Center for Education Statistics, EDGE school locations", "url": "https://nces.ed.gov/programs/edge/Geographic/SchoolLocations"},
+    "gnis": {"name": "USGS Geographic Names Information System", "licence": "Public domain (USGS)",
+             "credit": "U.S. Geological Survey, Geographic Names Information System", "url": "https://www.usgs.gov/us-board-on-geographic-names/download-gnis-data"},
+    "nrel-afdc": {"name": "Alternative Fuels Data Center stations", "licence": "Free to use for any purpose under AFDC's terms; no endorsement implied",
+                  "credit": "U.S. Department of Energy, Alternative Fuels Data Center (NREL)", "url": "https://afdc.energy.gov/data_download"},
+    "usgs-water": {"name": "USGS stream gauges", "licence": "Public domain (U.S. Government work)",
+                   "credit": "U.S. Geological Survey, Water Data for the Nation", "url": "https://api.waterdata.usgs.gov/"},
+    "nws": {"name": "NOAA NWS forecast gauges", "licence": "Public domain (U.S. Government work)",
+            "credit": "NOAA National Weather Service, National Water Prediction Service", "url": "https://water.noaa.gov/"},
+    "wsc": {"name": "Water Survey of Canada stations", "licence": "Environment and Climate Change Canada Data Servers End-use Licence",
+            "credit": "Data Source: Environment and Climate Change Canada", "url": "https://eccc-msc.github.io/open-data/licence/readme_en/"},
     "hifld-police": {"name": "HIFLD local law enforcement (archived)", "licence": "Public domain (U.S. Government work)",
                      "credit": "Homeland Infrastructure Foundation-Level Data, Local Law Enforcement Locations (archived copy)", "url": ""},
     "hifld-hospitals": {"name": "HIFLD hospitals (archived)", "licence": "Public domain (U.S. Government work)",
@@ -44,6 +98,30 @@ SOURCES = {
     "hifld-urgent-care": {"name": "HIFLD urgent care (archived)", "licence": "Public domain (U.S. Government work)",
                           "credit": "Homeland Infrastructure Foundation-Level Data, Urgent Care Facilities (archived copy)", "url": ""},
 }
+# Statistics Canada's files (their LODE pages and Canada's open data catalogue link these)
+STATCAN = {"odhf": "https://www150.statcan.gc.ca/n1/en/pub/13-26-0001/2020001/ODHF_v1.1.zip",
+           "odef": "https://www150.statcan.gc.ca/n1/en/pub/37-26-0001/2022001/ODEF_v2.1.zip",
+           "odcaf": "https://www150.statcan.gc.ca/n1/en/pub/21-26-0001/2020001/ODCAF_V1.0.zip"}
+NCES = {"public": "https://nces.ed.gov/programs/edge/data/EDGE_GEOCODE_PUBLICSCH_2425.zip",
+        "private": "https://nces.ed.gov/programs/edge/data/EDGE_GEOCODE_PRIVATESCH_2324.zip",
+        "postsec": "https://nces.ed.gov/programs/edge/data/EDGE_GEOCODE_POSTSECSCH_2526.zip"}
+GNIS_URL = "https://prd-tnm.s3.amazonaws.com/StagedProducts/GeographicNames/DomesticNames/DomesticNames_%s_Text.zip"
+USGS_WATER = "https://api.waterdata.usgs.gov/ogcapi/v1/collections"
+NWPS = "https://api.water.noaa.gov/nwps/v1"
+WSC = "https://api.weather.gc.ca/collections"
+AFDC_API = "https://developer.nlr.gov/api/alt-fuel-stations/v1.csv"
+
+
+def area_of(code):
+    """("US"|"CA", two-letter code, name) for an area code such as US-VT or CA-NB (or a bare US state code)."""
+    code = str(code or "").strip().upper()
+    if "-" not in code:
+        code = "US-" + code
+    country, _, sub = code.partition("-")
+    names = STATES if country == "US" else PROVINCES if country == "CA" else {}
+    if sub not in names:
+        raise ValueError("unknown area " + code)
+    return country, sub, names[sub]
 
 
 def clean(v, n=200):
@@ -66,7 +144,9 @@ def has_phone(p):
 
 
 def addr(street, city, state, zipc):
-    town = " ".join(x for x in (clean(city), clean(state), clean(zipc)[:5]) if x)
+    z = clean(zipc).upper()
+    z = z[:5] if re.match(r"\d{5}", z) else (z[:3] + " " + z[-3:] if re.fullmatch(r"[A-Z]\d[A-Z] ?\d[A-Z]\d", z) else z[:10])
+    town = " ".join(x for x in (clean(city), clean(state), z) if x)
     return ", ".join(x for x in (clean(street), town) if x)
 
 
@@ -113,6 +193,20 @@ def read_hrsa(path, abbr):
 # ---- OpenStreetMap
 def osm_kind(t):
     a, hc, shop, em, tour = t.get("amenity"), t.get("healthcare"), t.get("shop"), t.get("emergency"), t.get("tourism")
+    nat, named = t.get("natural"), bool(t.get("name"))
+    # emergency equipment (emergency=yes and the like are access tags, not things)
+    if em == "defibrillator":
+        return "aed"
+    if em == "fire_hydrant":
+        return "hydrant"
+    if em in ("suction_point", "water_tank", "fire_water_pond"):
+        return "fire_water"
+    if em == "siren":
+        return "siren"
+    if em in ("lifeguard", "lifeguard_tower", "lifeguard_base", "lifeguard_platform"):
+        return "lifeguard"
+    if em in ("phone", "emergency_phone"):
+        return "emergency_phone"
     if a == "police":
         return "police"
     if a == "fire_station":
@@ -145,6 +239,16 @@ def osm_kind(t):
         return "fuel"
     if a in ("drinking_water", "water_point") or (t.get("drinking_water") == "yes" and (t.get("man_made") in ("water_well", "water_tap") or t.get("natural") == "spring")):
         return "water"
+    if a == "charging_station":
+        return "ev_charging"
+    if a == "library":
+        return "library"
+    if a == "community_centre":
+        return "community_center"
+    if a == "food_bank" or t.get("social_facility") == "food_bank":
+        return "food_bank"
+    if tour == "museum" or a in ("arts_centre", "theatre"):
+        return "culture"
     if a == "townhall":
         return "town_hall"
     if a == "post_office":
@@ -157,10 +261,21 @@ def osm_kind(t):
         return "campground"
     if t.get("highway") == "trailhead":
         return "trailhead"
+    # named natural features (the US has GNIS for these too; elsewhere OpenStreetMap is the source)
+    if named and nat in ("peak", "volcano"):
+        return "summit"
+    if named and (nat == "saddle" or t.get("mountain_pass") == "yes"):
+        return "gap"
+    if named and (nat == "waterfall" or t.get("waterway") == "waterfall"):
+        return "falls"
+    if named and nat == "spring":
+        return "spring"
+    if named and nat in ("cliff", "arch", "rock", "stone", "cave_entrance", "glacier"):
+        return "landmark"
     return None
 
 
-WANTED_KEYS = ("amenity", "healthcare", "shop", "emergency", "tourism", "highway", "man_made", "natural")
+WANTED_KEYS = ("amenity", "healthcare", "shop", "emergency", "tourism", "highway", "man_made", "natural", "mountain_pass", "waterway", "social_facility")
 
 
 def osm_row(kind, t, lat, lon, abbr):
@@ -173,9 +288,16 @@ def osm_row(kind, t, lat, lon, abbr):
     er = None
     if kind == "hospital" and t.get("emergency") in ("yes", "no"):
         er = t.get("emergency") == "yes"
+    note = ""
+    if kind == "landmark":
+        note = {"cliff": "Cliff", "arch": "Arch", "rock": "Rock", "stone": "Stone", "cave_entrance": "Cave entrance", "glacier": "Glacier"}.get(t.get("natural"), "")
+    elif kind == "summit" and num(t.get("ele")) is not None:
+        note = "Elevation %d m (%d ft)" % (round(num(t.get("ele"))), round(num(t.get("ele")) / 0.3048))
+    elif kind == "aed" and t.get("indoor") == "yes":
+        note = "Indoors"
     return {"kind": kind, "name": clean(t.get("name") or t.get("official_name")), "lat": round(lat, 6), "lon": round(lon, 6),
-            "phone": "; ".join(phones)[:120], "address": addr(street, t.get("addr:city"), t.get("addr:state") or (abbr if street else ""), t.get("addr:postcode")),
-            "website": site(t.get("website") or t.get("contact:website") or t.get("url")), "source": "osm", "er": er, "note": ""}
+            "phone": "; ".join(phones)[:120], "address": addr(street, t.get("addr:city"), t.get("addr:state") or t.get("addr:province") or (abbr if street else ""), t.get("addr:postcode")),
+            "website": site(t.get("website") or t.get("contact:website") or t.get("url")), "source": "osm", "er": er, "note": note}
 
 
 def read_osm(path, abbr):
@@ -254,6 +376,334 @@ def read_hifld(path, kind, source, abbr):
     return rows
 
 
+# ---- Overture Maps Places (by the area's outline, read from Overture's public GeoParquet with DuckDB)
+# the finest category in Overture's taxonomy -> a kind; only what Places shows
+OVERTURE_KINDS = {
+    "hospital": "hospital", "emergency_department": "hospital", "emergency_or_urgent_care_facility": "urgent_care",
+    "urgent_care_clinic": "urgent_care", "walk_in_clinic": "urgent_care", "primary_care_or_general_clinic": "clinic",
+    "pediatric_clinic": "clinic", "community_health_center": "clinic", "medical_center": "clinic", "clinic": "clinic",
+    "pharmacy_and_drug_store": "pharmacy", "pharmacy": "pharmacy", "police_station": "police", "fire_station": "fire",
+    "ambulance_and_ems_service": "ambulance", "grocery_store": "grocery", "supermarket": "grocery", "convenience_store": "convenience",
+    "gas_station": "fuel", "fueling_station": "fuel", "ev_charging_station": "ev_charging", "elementary_school": "school",
+    "middle_school": "school", "high_school": "school", "college_university": "college", "post_office": "post_office",
+    "town_hall": "town_hall", "courthouse": "courthouse", "homeless_shelter": "shelter", "food_bank": "food_bank",
+    "library": "library", "community_center": "community_center", "campground": "campground",
+}
+
+
+def overture_release():
+    """The newest Overture release, from the list of its public bucket."""
+    with urllib.request.urlopen("https://overturemaps-us-west-2.s3.amazonaws.com/?list-type=2&prefix=release/&delimiter=/", timeout=60) as r:
+        names = re.findall(r"<Prefix>release/([0-9][^<]*)/</Prefix>", r.read().decode())
+    if not names:
+        raise SystemExit("Overture's list of releases could not be read")
+    return sorted(names)[-1]
+
+
+def read_overture(country, sub, release, work):
+    import duckdb                                       # only in the builder's own environment
+    con = duckdb.connect()
+    ext = os.path.join(work, "duckdb-ext")
+    os.makedirs(ext, exist_ok=True)
+    con.execute("SET home_directory=?", [work])
+    con.execute("SET extension_directory=?", [ext])
+    con.execute("INSTALL httpfs; LOAD httpfs; INSTALL spatial; LOAD spatial; SET s3_region='us-west-2'")
+    base = "s3://overturemaps-us-west-2/release/%s/theme=%%s/type=%%s/*" % release
+    # the area: Overture's own outline of the state or province (its land and its waters)
+    con.execute("CREATE TABLE area AS SELECT ST_Union_Agg(geometry) AS g FROM read_parquet(?, hive_partitioning=1) WHERE subtype='region' AND region=?",
+                [base % ("divisions", "division_area"), "%s-%s" % (country, sub)])
+    box = con.execute("SELECT ST_XMin(g), ST_YMin(g), ST_XMax(g), ST_YMax(g) FROM area").fetchone()
+    if not box or box[0] is None:
+        raise SystemExit("Overture has no outline for %s-%s" % (country, sub))
+    leaves = list(OVERTURE_KINDS)
+    q = """SELECT names.primary, taxonomy.hierarchy[-1], phones, websites, addresses, ST_Y(p.geometry), ST_X(p.geometry), confidence
+           FROM read_parquet(?, hive_partitioning=1) p, area
+           WHERE p.bbox.xmin BETWEEN ? AND ? AND p.bbox.ymin BETWEEN ? AND ? AND confidence >= ?
+             AND coalesce(operating_status, 'open') <> 'permanently_closed' AND taxonomy.hierarchy[-1] IN (SELECT unnest(?))
+             AND ST_Intersects(area.g, p.geometry)"""
+    rows = []
+    for name, leaf, phones, sites, addrs, lat, lon, conf in con.execute(q, [base % ("places", "place"), box[0], box[2], box[1], box[3],
+                                                                           OVERTURE_MIN_CONFIDENCE, leaves]).fetchall():
+        kind = OVERTURE_KINDS.get(leaf)
+        if not kind or lat is None:
+            continue
+        a = (addrs or [{}])[0] or {}
+        rows.append({"kind": kind, "name": clean(name), "lat": round(lat, 6), "lon": round(lon, 6),
+                     "phone": "; ".join(p for p in (phones or []) if has_phone(p))[:120],
+                     "address": addr(a.get("freeform"), a.get("locality"), a.get("region") or sub, a.get("postcode")),
+                     "website": site((sites or [""])[0]), "source": "overture", "er": True if leaf == "emergency_department" else None, "note": ""})
+    return rows, release[:10]
+
+
+# ---- Statistics Canada's open databases (Canada)
+def _csv_in(path, name_like):
+    """The rows of the CSV whose name contains name_like, from a zip or a CSV file (StatCan writes Windows-1252)."""
+    if path.lower().endswith(".zip"):
+        with zipfile.ZipFile(path) as z:
+            # by the file's own name: the folder's name (ODCAF_V1.0/) would match its Data_Sources.csv too
+            inner = next(n for n in z.namelist() if n.lower().endswith(".csv") and name_like in n.rsplit("/", 1)[-1].lower())
+            blob = z.read(inner)
+    else:
+        blob = open(path, "rb").read()
+    for enc in ("utf-8-sig", "cp1252"):
+        try:
+            return list(csv.DictReader(io.StringIO(blob.decode(enc), newline="")))
+        except UnicodeDecodeError:
+            continue
+    return []
+
+
+def _sc(v):
+    """A Statistics Canada value: ".." and "..." mean "not given"."""
+    v = clean(v)
+    return "" if not v.strip(".") else v
+
+
+def _title_town(s):
+    s = _sc(s)
+    return s.title() if s and s == s.lower() else s
+
+
+def read_odhf(path, sub):
+    kinds = {"hospitals": "hospital", "ambulatory health care services": "clinic", "nursing and residential care facilities": "care_home"}
+    rows = []
+    for r in _csv_in(path, "odhf"):
+        if clean(r.get("province")).upper() != sub:
+            continue
+        kind, lat, lon = kinds.get(clean(r.get("odhf_facility_type")).lower()), num(r.get("latitude")), num(r.get("longitude"))
+        if not kind or lat is None or lon is None:
+            continue
+        street = " ".join(x for x in (_sc(r.get("street_no")), _title_town(r.get("street_name"))) if x)
+        rows.append({"kind": kind, "name": clean(r.get("facility_name")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": "",
+                     "address": addr(street, _title_town(r.get("city")), sub, _sc(r.get("postal_code"))), "website": "", "source": "statcan-odhf", "er": None, "note": ""})
+    return rows
+
+
+def read_odef(path, sub):
+    rows = []
+    for r in _csv_in(path, "odef"):
+        if clean(r.get("Prov_Terr")).upper() != sub:
+            continue
+        lat, lon = num(r.get("Latitude")), num(r.get("Longitude"))
+        if lat is None or lon is None:
+            continue
+        kind = "college" if clean(r.get("ISCED4Plus")) == "1" else "school"
+        street = " ".join(x for x in (_sc(r.get("Street_No")), _title_town(r.get("Street_Name"))) if x)
+        rows.append({"kind": kind, "name": clean(r.get("Facility_Name")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": "",
+                     "address": addr(street, _title_town(r.get("City")), sub, _sc(r.get("Postal_Code"))), "website": "", "source": "statcan-odef", "er": None, "note": ""})
+    return rows
+
+
+def read_odcaf(path, sub):
+    kinds = {"library or archives": "library", "museum": "culture", "gallery": "culture", "theatre/performance and concert hall": "culture",
+             "art or cultural centre": "culture", "heritage or historic site": "culture"}
+    rows = []
+    for r in _csv_in(path, "odcaf"):
+        if clean(r.get("Prov_Terr")).upper() != sub:
+            continue
+        kind, lat, lon = kinds.get(clean(r.get("ODCAF_Facility_Type")).lower()), num(r.get("Latitude")), num(r.get("Longitude"))
+        if not kind or lat is None or lon is None:
+            continue
+        street = " ".join(x for x in (_sc(r.get("Street_No")), _title_town(r.get("Street_Name"))) if x)
+        rows.append({"kind": kind, "name": clean(r.get("Facility_Name")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": "",
+                     "address": addr(street, _title_town(r.get("City")), sub, _sc(r.get("Postal_Code"))), "website": "", "source": "statcan-odcaf", "er": None, "note": ""})
+    return rows
+
+
+# ---- NCES school locations (US): pipe-delimited text without a header, or (private schools) a shapefile's table
+def _nces_lines(path):
+    with zipfile.ZipFile(path) as z:
+        inner = next((n for n in z.namelist() if n.lower().endswith(".txt")), None)
+        if inner:
+            return [l.split("|") for l in z.read(inner).decode("utf-8", "replace").splitlines() if l.strip()]
+    return None
+
+
+def read_nces(path, which, sub):
+    """which: public (id|lea|name|opstfips|street|city|state|zip|...|lat|lon at 12, 13), postsec (id|name|street|city|state|zip|...|lat|lon
+    at 10, 11), private (a shapefile: NAME, STREET, CITY, STATE, ZIP, LAT, LON)."""
+    rows = []
+    lines = _nces_lines(path)
+    if lines is not None:
+        cols = {"public": (2, 4, 5, 6, 7, 12, 13), "postsec": (1, 2, 3, 4, 5, 10, 11)}[which]
+        for f in lines:
+            if len(f) <= max(cols) or f[cols[3]] != sub:
+                continue
+            lat, lon = num(f[cols[5]]), num(f[cols[6]])
+            if lat is None or lon is None:
+                continue
+            rows.append({"kind": "college" if which == "postsec" else "school", "name": clean(f[cols[0]]), "lat": round(lat, 6), "lon": round(lon, 6),
+                         "phone": "", "address": addr(f[cols[1]], f[cols[2]], sub, f[cols[4]]), "website": "", "source": "nces-" + which, "er": None, "note": ""})
+        return rows
+    import shapefile                                    # pyshp, only in the builder's own environment
+    with zipfile.ZipFile(path) as z:
+        dbf = next(n for n in z.namelist() if n.lower().endswith(".dbf"))
+        rd = shapefile.Reader(dbf=io.BytesIO(z.read(dbf)))
+        names = [f[0] for f in rd.fields[1:]]
+        for rec in rd.iterRecords():
+            r = dict(zip(names, rec))
+            if str(r.get("STATE", "")).strip() != sub:
+                continue
+            lat, lon = num(r.get("LAT")), num(r.get("LON"))
+            if lat is None or lon is None:
+                continue
+            rows.append({"kind": "school", "name": clean(r.get("NAME")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": "",
+                         "address": addr(r.get("STREET"), r.get("CITY"), sub, r.get("ZIP")), "website": "", "source": "nces-private", "er": None, "note": ""})
+    return rows
+
+
+# ---- USGS GNIS named natural features (US)
+GNIS_KINDS = {"Summit": "summit", "Gap": "gap", "Falls": "falls", "Spring": "spring", "Cliff": "landmark", "Pillar": "landmark",
+              "Arch": "landmark", "Ridge": "landmark", "Rapids": "landmark", "Crossing": "landmark", "Glacier": "landmark"}
+
+
+def read_gnis(path, name):
+    with zipfile.ZipFile(path) as z:
+        inner = next(n for n in z.namelist() if n.lower().endswith(".txt"))
+        text = z.read(inner).decode("utf-8-sig", "replace")
+    rows, as_of = [], ""
+    for r in csv.DictReader(io.StringIO(text), delimiter="|"):
+        kind = GNIS_KINDS.get(r.get("feature_class"))
+        if not kind or r.get("state_name") != name:
+            continue
+        lat, lon = num(r.get("prim_lat_dec")), num(r.get("prim_long_dec"))
+        if lat is None or lon is None or (lat == 0 and lon == 0):
+            continue
+        m = re.match(r"(\d\d)/(\d\d)/(\d{4})", r.get("date_edited") or r.get("date_created") or "")
+        if m and ("%s-%s-%s" % (m.group(3), m.group(1), m.group(2))) > as_of:
+            as_of = "%s-%s-%s" % (m.group(3), m.group(1), m.group(2))
+        rows.append({"kind": kind, "name": clean(r.get("feature_name")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": "", "address": "",
+                     "website": "", "source": "gnis", "er": None, "note": r["feature_class"] if kind == "landmark" else "", "ref": "gnis:" + clean(r.get("feature_id"), 20)})
+    return rows, as_of
+
+
+# ---- NREL Alternative Fuels Data Center (public stations; US and Canada)
+AFDC_FUELS = {"ELEC": ("ev_charging", ""), "LPG": ("alt_fuel", "Propane"), "CNG": ("alt_fuel", "Compressed natural gas"),
+              "LNG": ("alt_fuel", "Liquefied natural gas"), "E85": ("alt_fuel", "E85 ethanol"), "BD": ("alt_fuel", "Biodiesel"),
+              "HY": ("alt_fuel", "Hydrogen"), "RD": ("alt_fuel", "Renewable diesel")}
+
+
+def read_afdc(blob, sub):
+    rows = []
+    for r in csv.DictReader(io.StringIO(blob.decode("utf-8-sig", "replace"))):
+        if clean(r.get("State")).upper() != sub or clean(r.get("Status Code")) not in ("E", "T"):
+            continue
+        if clean(r.get("Groups With Access Code")).lower().startswith("private"):
+            continue
+        kind, fuel = AFDC_FUELS.get(clean(r.get("Fuel Type Code")), (None, ""))
+        lat, lon = num(r.get("Latitude")), num(r.get("Longitude"))
+        if not kind or lat is None or lon is None:
+            continue
+        note = [fuel] if fuel else []
+        if kind == "ev_charging":
+            dc, l2 = int(num(r.get("EV DC Fast Count")) or 0), int(num(r.get("EV Level2 EVSE Num")) or 0)
+            note.append(", ".join(x for x in (("%d fast" % dc) if dc else "", ("%d level 2" % l2) if l2 else "") if x))
+            if clean(r.get("EV Network")):
+                note.append(clean(r.get("EV Network")))
+        if clean(r.get("Status Code")) == "T":
+            note.append("Temporarily unavailable")
+        phone = clean(r.get("Station Phone"), 60)
+        rows.append({"kind": kind, "name": clean(r.get("Station Name")), "lat": round(lat, 6), "lon": round(lon, 6),
+                     "phone": phone if has_phone(phone) else "", "address": addr(r.get("Street Address"), r.get("City"), sub, r.get("ZIP")),
+                     "website": "", "source": "nrel-afdc", "er": None, "note": "; ".join(x for x in note if x)[:120], "ref": "afdc:" + clean(r.get("ID"), 20)})
+    return rows
+
+
+# ---- stream gauges (where they are; MeshFu fetches the readings itself)
+def get_json(url, timeout=120):
+    req = urllib.request.Request(url, headers={"User-Agent": "MeshFu places builder", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _paged(url):
+    """Every feature of an OGC API Features answer, following its "next" links."""
+    out = []
+    while url:
+        d = get_json(url)
+        out += d.get("features") or []
+        url = next((l["href"] for l in d.get("links") or [] if l.get("rel") == "next"), None)
+    return out
+
+
+def gauge_name(s):
+    """USGS writes station names in capitals with abbreviations: "BLACK RIVER NR COVENTRY, VT" -> "Black River near Coventry, VT"."""
+    s = clean(s)
+    if s != s.upper():
+        return s
+    small = {"AT": "at", "NEAR": "near", "NR": "near", "BELOW": "below", "BL": "below", "ABOVE": "above", "AB": "above", "OF": "of",
+             "AND": "and", "THE": "the", "IN": "in", "ON": "on", "TO": "to", "TRIB": "tributary", "BR": "Brook", "R": "River", "CR": "Creek"}
+    out, words = [], s.split()
+    for i, w in enumerate(words):
+        core = w.rstrip(",.")
+        tail = w[len(core):]
+        after_comma = i and words[i - 1].endswith(",")
+        if (after_comma and (core in STATES or core in PROVINCES)) or re.fullmatch(r"\d+[A-Z]?|I{1,3}|IV|[A-Z]\d+", core):
+            out.append(core + tail)
+        elif core in small and i:
+            out.append(small[core] + tail)
+        else:
+            out.append(core.capitalize() + tail)
+    return " ".join(out)
+
+
+def read_gauges_us(sub, name, box, since_days=60):
+    """USGS gauges in the state that report now (a gauge height or a flow in the last since_days days), and NOAA's NWS forecast
+    gauges there; an NWS gauge at a USGS one is the same gauge (one row, both ids)."""
+    w, s, e, n = box
+    recent = {}
+    for code in ("00065", "00060"):
+        for f in _paged("%s/latest-continuous/items?f=json&limit=10000&bbox=%f,%f,%f,%f&parameter_code=%s&properties=monitoring_location_id,time"
+                        % (USGS_WATER, w, s, e, n, code)):
+            p = f.get("properties") or {}
+            recent[p.get("monitoring_location_id")] = max(recent.get(p.get("monitoring_location_id"), ""), p.get("time") or "")
+    cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=since_days)).strftime("%Y-%m-%dT%H:%M")
+    rows = []
+    for st in ("ST", "LK"):
+        for f in _paged("%s/monitoring-locations/items?f=json&limit=10000&state_name=%s&site_type_code=%s"
+                        % (USGS_WATER, urllib.parse.quote(name), st)):
+            p, g = f.get("properties") or {}, f.get("geometry") or {}
+            mid = f.get("id") or p.get("id")
+            if recent.get(mid, "") < cutoff or g.get("type") != "Point":
+                continue
+            lon, lat = g["coordinates"][:2]
+            rows.append({"kind": "gauge", "name": gauge_name(p.get("monitoring_location_name")), "lat": round(lat, 6), "lon": round(lon, 6),
+                         "phone": "", "address": "", "website": "https://waterdata.usgs.gov/monitoring-location/%s/" % mid,
+                         "source": "usgs-water", "er": None, "note": "Lake gauge" if st == "LK" else "", "ref": "usgs:" + mid})
+    nws = get_json("%s/gauges?bbox.xmin=%f&bbox.ymin=%f&bbox.xmax=%f&bbox.ymax=%f&srid=EPSG_4326" % (NWPS, w, s, e, n))
+    for g in nws.get("gauges", nws) if isinstance(nws, dict) else nws:
+        if (g.get("state") or {}).get("abbreviation") != sub or g.get("latitude") is None:
+            continue
+        lat, lon, lid = g["latitude"], g["longitude"], clean(g.get("lid"), 10)
+        near = [r for r in rows if r["source"] == "usgs-water" and _metres(lat, lon, r["lat"], r["lon"]) <= 300]
+        if near:
+            best = min(near, key=lambda r: _metres(lat, lon, r["lat"], r["lon"]))
+            best["ref"] += " nws:" + lid
+            continue
+        rows.append({"kind": "gauge", "name": clean(g.get("name")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": "", "address": "",
+                     "website": "https://water.noaa.gov/gauges/%s" % lid.lower(), "source": "nws", "er": None, "note": "", "ref": "nws:" + lid})
+    return rows
+
+
+def read_gauges_ca(sub):
+    rows = []
+    for f in _paged("%s/hydrometric-stations/items?f=json&limit=10000&PROV_TERR_STATE_LOC=%s&STATUS_EN=Active" % (WSC, sub)):
+        p, g = f.get("properties") or {}, f.get("geometry") or {}
+        if p.get("REAL_TIME") != 1 or g.get("type") != "Point":
+            continue
+        lon, lat = g["coordinates"][:2]
+        sid = clean(p.get("STATION_NUMBER"), 12)
+        rows.append({"kind": "gauge", "name": gauge_name(p.get("STATION_NAME")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": "", "address": "",
+                     "website": "https://wateroffice.ec.gc.ca/report/real_time_e.html?stn=%s" % sid, "source": "wsc", "er": None, "note": "", "ref": "wsc:" + sid})
+    return rows
+
+
+def _metres(lat1, lon1, lat2, lon2):
+    r = math.pi / 180
+    h = math.sin((lat2 - lat1) * r / 2) ** 2 + math.cos(lat1 * r) * math.cos(lat2 * r) * math.sin((lon2 - lon1) * r / 2) ** 2
+    return 12742017.6 * math.asin(min(1.0, math.sqrt(h)))
+
+
 # ---- getting the inputs
 def fetch(url, path):
     if os.path.exists(path):
@@ -271,52 +721,126 @@ def fetch(url, path):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Make a MeshFu place file for one US state.")
-    ap.add_argument("--state", required=True, help="the state's two-letter code, for example VT")
-    ap.add_argument("--osm", help="the state's OpenStreetMap extract (.osm.pbf)")
-    ap.add_argument("--hrsa", help="HRSA's Health_Center_Service_Delivery_and_LookAlike_Sites.csv")
-    ap.add_argument("--fetch", metavar="DIR", help="download the HRSA list and the Geofabrik extract into DIR first (when not there yet)")
+    ap = argparse.ArgumentParser(description="Make a MeshFu place file for one US state or Canadian province.")
+    ap.add_argument("--area", help="the area's code: US-VT, CA-NB, ...")
+    ap.add_argument("--state", help="a US state's two-letter code (the same as --area US-XX)")
+    ap.add_argument("--osm", help="the area's OpenStreetMap extract (.osm.pbf)")
+    ap.add_argument("--hrsa", help="HRSA's Health_Center_Service_Delivery_and_LookAlike_Sites.csv (US)")
+    ap.add_argument("--fetch", metavar="DIR", help="download the inputs for the area into DIR first (when not there yet): OpenStreetMap, "
+                                                   "HRSA, NCES and GNIS for a US state; Statistics Canada's databases for a province")
+    ap.add_argument("--overture", action="store_true", help="add Overture's places at confidence %.2f or more (reads Overture's public data)" % OVERTURE_MIN_CONFIDENCE)
+    ap.add_argument("--overture-release", help="an Overture release, such as 2026-11-18.0 (the newest when not given)")
+    ap.add_argument("--gauges", action="store_true", help="add the stream gauges (asks USGS and NOAA, or the Water Survey of Canada)")
+    ap.add_argument("--afdc", help="the Alternative Fuels Data Center's station CSV, downloaded from afdc.energy.gov/data_download")
+    ap.add_argument("--afdc-key", default=os.environ.get("NREL_API_KEY", ""), help="an NREL API key, to ask the station API instead (or NREL_API_KEY)")
+    ap.add_argument("--odhf", help="Statistics Canada's ODHF zip or CSV (Canada)")
+    ap.add_argument("--odef", help="Statistics Canada's ODEF zip or CSV (Canada)")
+    ap.add_argument("--odcaf", help="Statistics Canada's ODCAF zip or CSV (Canada)")
+    ap.add_argument("--nces", metavar="DIR", help="a folder with the NCES EDGE zips (US)")
+    ap.add_argument("--gnis", help="GNIS DomesticNames_XX_Text.zip for the state (US)")
     ap.add_argument("--hifld-police", help="archived HIFLD Local Law Enforcement Locations (CSV or GeoJSON)")
     ap.add_argument("--hifld-hospitals", help="archived HIFLD Hospitals (CSV or GeoJSON)")
     ap.add_argument("--hifld-urgent-care", help="archived HIFLD Urgent Care Facilities (CSV or GeoJSON)")
     ap.add_argument("--hifld-date", default="2022", help="the date of the HIFLD data, as the archive gives it")
     ap.add_argument("--out", required=True, help="the folder for the place file and index.json")
     a = ap.parse_args(argv)
-    abbr = a.state.upper()
-    if abbr not in STATES:
-        ap.error("unknown state code " + a.state)
+    try:
+        country, sub, name = area_of(a.area or a.state or "")
+    except ValueError as e:
+        ap.error(str(e) + " (give --area US-VT, CA-NB, ...)")
+    work = a.fetch or os.path.join(a.out, "work")
+    os.makedirs(work, exist_ok=True)
+    slug = name.lower().replace(" ", "-")
     if a.fetch:
-        os.makedirs(a.fetch, exist_ok=True)
-        a.hrsa = a.hrsa or fetch(HRSA_URL, os.path.join(a.fetch, "hrsa-sites.csv"))
-        slug = STATES[abbr].lower().replace(" ", "-")
-        a.osm = a.osm or fetch(GEOFABRIK % slug, os.path.join(a.fetch, slug + "-latest.osm.pbf"))
+        a.osm = a.osm or fetch(GEOFABRIK[country] % slug, os.path.join(a.fetch, slug + "-latest.osm.pbf"))
+        if country == "US":
+            a.hrsa = a.hrsa or fetch(HRSA_URL, os.path.join(a.fetch, "hrsa-sites.csv"))
+            a.nces = a.nces or a.fetch
+            for which, url in NCES.items():
+                fetch(url, os.path.join(a.fetch, url.rsplit("/", 1)[1]))
+            a.gnis = a.gnis or fetch(GNIS_URL % sub, os.path.join(a.fetch, "DomesticNames_%s_Text.zip" % sub))
+        else:
+            a.odhf = a.odhf or fetch(STATCAN["odhf"], os.path.join(a.fetch, STATCAN["odhf"].rsplit("/", 1)[1]))
+            a.odef = a.odef or fetch(STATCAN["odef"], os.path.join(a.fetch, STATCAN["odef"].rsplit("/", 1)[1]))
+            a.odcaf = a.odcaf or fetch(STATCAN["odcaf"], os.path.join(a.fetch, STATCAN["odcaf"].rsplit("/", 1)[1]))
 
-    rows, sources = [], {}
-    if a.hrsa:
-        got, as_of = read_hrsa(a.hrsa, abbr)
-        rows += [dict(r, as_of=as_of) for r in got]
-        sources["hrsa"] = dict(SOURCES["hrsa"], as_of=as_of)
+    rows, sources, box = [], {}, None
+
+    def add(key, got, as_of, **extra):
+        rows.extend(dict(r, as_of=as_of) for r in got)
+        sources[key] = dict(SOURCES[key], as_of=as_of, **extra)
+        print("%-16s %6d places" % (key, len(got)), file=sys.stderr)
+
+    if a.hrsa and country == "US":
+        got, as_of = read_hrsa(a.hrsa, sub)
+        add("hrsa", got, as_of)
     if a.osm:
-        got, as_of = read_osm(a.osm, abbr)
-        rows += [dict(r, as_of=as_of) for r in got]
-        sources["osm"] = dict(SOURCES["osm"], as_of=as_of)
+        got, as_of = read_osm(a.osm, sub)
+        add("osm", got, as_of)
+        try:                                            # the extract's box, for asking the gauge services
+            import osmium
+            b = osmium.io.Reader(a.osm, osmium.osm.osm_entity_bits.NOTHING).header().box()
+            box = (b.bottom_left.lon, b.bottom_left.lat, b.top_right.lon, b.top_right.lat)
+        except Exception:
+            box = None
+    if a.overture:
+        rel = a.overture_release or overture_release()
+        got, as_of = read_overture(country, sub, rel, work)
+        add("overture", got, as_of, credit=SOURCES["overture"]["credit"] + ", release " + rel)
+    for key, path, reader, made in (("statcan-odhf", a.odhf, read_odhf, "2020-08-06"), ("statcan-odef", a.odef, read_odef, "2022-11-21"),
+                                    ("statcan-odcaf", a.odcaf, read_odcaf, "2020-10-01")):
+        if path and country == "CA":
+            add(key, reader(path, sub), made)
+    if a.nces and country == "US":
+        for which, url in NCES.items():
+            path = os.path.join(a.nces, url.rsplit("/", 1)[1])
+            if os.path.exists(path):
+                year = re.search(r"(\d\d)_?(\d\d)\.zip$", path)
+                add("nces-" + which, read_nces(path, which, sub), "20%s-%s" % (year.group(1), year.group(2)) if year else "")
+    if a.gnis and country == "US":
+        got, as_of = read_gnis(a.gnis, name)
+        add("gnis", got, as_of)
+    if a.afdc or a.afdc_key:
+        if a.afdc:
+            blob = open(a.afdc, "rb").read()
+            as_of = datetime.date.fromtimestamp(os.path.getmtime(a.afdc)).isoformat()
+        else:
+            q = {"api_key": a.afdc_key, "status": "E,T", "access": "public", "state": sub, "country": country}
+            req = urllib.request.Request(AFDC_API + "?" + urllib.parse.urlencode(q), headers={"User-Agent": "MeshFu places builder"})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                blob = r.read()
+            as_of = datetime.date.today().isoformat()
+        add("nrel-afdc", read_afdc(blob, sub), as_of)
+    if a.gauges:
+        today = datetime.date.today().isoformat()
+        if country == "US":
+            if not box:
+                ap.error("--gauges needs the area's OpenStreetMap extract (for its box)")
+            got = read_gauges_us(sub, name, box)
+            add("usgs-water", [r for r in got if r["source"] == "usgs-water"], today)
+            if any(r["source"] == "nws" or " nws:" in r.get("ref", "") for r in got):
+                add("nws", [r for r in got if r["source"] == "nws"], today)
+        else:
+            add("wsc", read_gauges_ca(sub), today)
     for key, kind, path in (("hifld-police", "police", a.hifld_police), ("hifld-hospitals", "hospital", a.hifld_hospitals),
                             ("hifld-urgent-care", "urgent_care", a.hifld_urgent_care)):
-        if path:
-            rows += [dict(r, as_of=a.hifld_date) for r in read_hifld(path, kind, key, abbr)]
-            sources[key] = dict(SOURCES[key], as_of=a.hifld_date, url="")
+        if path and country == "US":
+            add(key, read_hifld(path, kind, key, sub), a.hifld_date)
+            sources[key]["url"] = ""
     if not rows:
-        ap.error("no places: give --osm, --hrsa, --fetch or a HIFLD file")
+        ap.error("no places: give --osm, --fetch or another source")
 
     built = datetime.date.today().isoformat()
-    code = "US-" + abbr
-    data = {"format": "meshfu-places", "version": 1, "area": STATES[abbr], "code": code, "built": built,
-            "licence": "ODbL 1.0 (it holds OpenStreetMap data)" if "osm" in sources else "Public domain (U.S. Government works)",
+    code = "%s-%s" % (country, sub)
+    lics = sorted({s["licence"] for s in sources.values()})
+    data = {"format": "meshfu-places", "version": 1, "area": name, "code": code, "built": built,
+            "licence": lics[0] if len(lics) == 1 else
+            "Each source keeps its own licence (see sources); the file is a collection of independent databases. The OpenStreetMap rows are under the ODbL 1.0.",
             "attribution": "; ".join(s["credit"] for s in sources.values()), "sources": sources, "fields": FIELDS,
             "places": [[r.get(f) for f in FIELDS] for r in rows]}
     os.makedirs(a.out, exist_ok=True)
-    name = "places-%s.json.gz" % code
-    path = os.path.join(a.out, name)
+    fname = "places-%s.json.gz" % code
+    path = os.path.join(a.out, fname)
     with gzip.open(path + ".part", "wt", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, separators=(",", ":"))
     os.replace(path + ".part", path)
@@ -326,7 +850,7 @@ def main(argv=None):
         c = counts.setdefault(r["kind"], {"places": 0, "phones": 0})
         c["places"] += 1
         c["phones"] += bool(r["phone"])
-    entry = {"area": STATES[abbr], "code": code, "file": name, "bytes": os.path.getsize(path), "built": built,
+    entry = {"area": name, "code": code, "file": fname, "bytes": os.path.getsize(path), "built": built,
              "places": len(rows), "phones": sum(1 for r in rows if r["phone"]), "sources": [dict(name=s["name"], as_of=s["as_of"], licence=s["licence"]) for s in sources.values()]}
     index_path = os.path.join(a.out, "index.json")
     index = {"format": "meshfu-places-index", "version": 1, "files": []}
