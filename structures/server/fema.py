@@ -16,6 +16,8 @@ FIELDS = ("shelter_id,shelter_name,address_1,city,state,zip,evacuation_capacity,
           "ada_compliant,pet_accommodations_desc,generator_onsite,in_100_yr_floodplain,org_organization_name,org_main_phone,latitude,longitude")
 SOURCE = {"name": "FEMA shelter locations", "licence": "Public domain (U.S. Government work)",
           "credit": "FEMA ESF#6 Shelter System (FEMA, Mass Care, American Red Cross)", "url": "https://gis.fema.gov/arcgis/rest/services/NSS/FEMA_NSS/FeatureServer"}
+# said of every shelter, wherever it is shown: the list says where shelters can be, never whether one is open
+CAVEAT = "Unknown status, may not be open."
 # two-letter codes and short words that stay in capitals when a name written in capitals is put in the usual case
 KEEP = {"AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
         "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD",
@@ -61,7 +63,7 @@ def _yes(v):
 
 def note(a):
     """A shelter location's facts as whole sentences (never whether it is open)."""
-    out = ["A place that can be opened as a shelter."]
+    out = ["A place that can be opened as a shelter.", CAVEAT]
     cap = a.get("evacuation_capacity") or a.get("post_impact_capacity")
     if isinstance(cap, (int, float)) and cap > 0:
         out.append("Room for about %d people." % int(cap))

@@ -34,7 +34,7 @@ Sources, each kept in the file with its own date and licence (rows are never mer
   - FEMA shelter locations (US, --fema): places that can be opened as shelters, with their capacity, wheelchair access,
     pets and generator where FEMA lists them; never the contact people's names, emails or phones. From FEMA's public
     ESF#6 Shelter System service. Public domain (U.S. Government work). The file lists where shelters are, never
-    whether one is open; that the Places plugin asks FEMA itself, when allowed.
+    whether one is open: every shelter's note carries "Unknown status, may not be open."
   - National Inventory of Dams (US, --nid, fetched with --fetch): dams with their hazard potential (what a failure
     would cost, not the dam's condition), height, river and purpose. USACE. Public domain (U.S. Government work).
   - EIA-860 (US, --eia860, fetched with --fetch): power plants with operating generators, their total capacity and
@@ -355,7 +355,13 @@ def read_osm(path, abbr):
                 self.rows.append(osm_row(k, t, sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts), abbr))
 
     h = Handler()
-    h.apply_file(path, locations=True)
+    # the node locations index: in memory by default; PLACES_OSM_INDEX (for example "sparse_file_array,/disk/nodes.idx")
+    # keeps it on disk for large extracts when memory is short
+    idx = os.environ.get("PLACES_OSM_INDEX")
+    if idx:
+        h.apply_file(path, locations=True, idx=idx)
+    else:
+        h.apply_file(path, locations=True)
     stamp = osmium.io.Reader(path, osmium.osm.osm_entity_bits.NOTHING).header().get("osmosis_replication_timestamp") or ""
     as_of = stamp[:10] if re.match(r"\d{4}-\d\d-\d\d", stamp) else datetime.date.fromtimestamp(os.path.getmtime(path)).isoformat()
     return h.rows, as_of
@@ -765,7 +771,7 @@ def read_imls(path, sub):
 
 
 # ---- FEMA shelter locations: places that can be opened as shelters (schools, churches, community halls...), from
-# FEMA's ESF#6 Shelter System. Whether one is open is a different, live question (the Places plugin asks FEMA). The
+# FEMA's ESF#6 Shelter System: where they are, never whether one is open (no status field is asked for or kept). The
 # contact people's names, emails and phones are left out; only the organization's main number is kept.
 # FEMA's shelter locations: the same module the Places plugin's "Get the latest shelter list from FEMA" button uses, so
 # both keep exactly the same fields (never the contact people, never any status)
@@ -1163,6 +1169,11 @@ def main(argv=None):
     if not rows:
         ap.error("no places: give --osm, --fetch or another source")
 
+    # every shelter carries the caveat in its note too, so Places versions that do not add it themselves (1.1.1 in
+    # MeshFu 0.99.1.3) show it in the popup as well
+    for r in rows:
+        if r.get("kind") == "shelter" and FEMA.CAVEAT not in (r.get("note") or ""):
+            r["note"] = (FEMA.CAVEAT + " " + (r.get("note") or "")).strip()
     built = datetime.date.today().isoformat()
     code = "%s-%s" % (country, sub)
     lics = sorted({s["licence"] for s in sources.values()})

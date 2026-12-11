@@ -39,7 +39,9 @@ folder (the plugin reads that index from the MeshFu project's releases).
 - `--fema` adds FEMA's shelter locations for the state (places that can be opened as shelters: schools, churches, halls),
   asked from FEMA's public ESF#6 Shelter System service, with capacity, wheelchair access, pets, generator and
   floodplain where FEMA lists them, and the organization's main number. The contact people's names, emails and phones
-  are never asked for. Whether a shelter is open now the Places plugin asks FEMA itself, when online and allowed.
+  are never asked for, nor any status: the files say where shelters can be, never whether one is open, and every
+  shelter carries "Unknown status, may not be open." In Places an administrator can get the latest list of locations
+  from FEMA ("Get the latest shelter list from FEMA", only when allowed to reach gis.fema.gov and never by itself).
 - Libraries (IMLS), dams (National Inventory of Dams: each dam's hazard potential, which is what a failure would cost
   and not the dam's condition, with height, river, purpose and condition where given) and power plants (EIA-860: plants
   with operating generators, their total nameplate capacity and main fuel) come with `--fetch`, or `--imls`, `--nid`
@@ -53,7 +55,9 @@ folder (the plugin reads that index from the MeshFu project's releases).
           --tippecanoe "docker run --rm -u 1000:1000 -v /abs/out:/abs/out IMAGE tippecanoe"
 
   The tiles are made without clipping (zooms 5 to 12), so Places draws each area whole; Vermont's is about 4 MB.
-  `index.json` lists it beside the place file (`"kind": "lands"`).
+  `index.json` lists it under `"lands"` (place files are under `"files"`: Places 1.1.1 reads only those).
+- Large extracts: `PLACES_OSM_INDEX=sparse_file_array,/disk/nodes.idx` keeps OpenStreetMap's node locations
+  on disk instead of in memory.
 
 ## Sources and licences
 
@@ -101,6 +105,5 @@ The place files are built by hand today. A daily rebuild, so that FEMA's shelter
 current, would need: a machine or a scheduled job (for example GitHub Actions on a schedule) with this builder's
 environment and tippecanoe; a loop over the states and provinces with `--fetch` into a work folder kept between runs
 (the national files are downloaded again only when removed); and a step that uploads the new files and `index.json` to
-the project's `places-data` release. The FEMA and National Inventory of Dams rows carry no stated licence, so their
-terms should be confirmed before the files are published. Which shelters are open now never needs a rebuild: Places
-asks FEMA for that itself, every few hours, when online and allowed.
+the project's `places-data` release. The FEMA and National Inventory of Dams rows are U.S. Government works in the
+public domain.

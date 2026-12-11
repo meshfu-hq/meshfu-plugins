@@ -9,6 +9,7 @@ addresses are. Each value of the merged place keeps the source it came from, and
 """
 import csv, datetime, difflib, gzip, io, json, math, re, sqlite3, threading, time, unicodedata
 
+from .fema import CAVEAT as SHELTER_CAVEAT        # "Unknown status, may not be open.", said of every shelter
 from .kinds import (KIND_COLORS, KINDS, LAYERS, NUMBER_KINDS, PRIORITY, USGS, US_STATES, WHERE_PRIORITY, family, kinds_to_read, layer_kinds,
                     source_family, usgs_codes)
 
@@ -248,19 +249,20 @@ def _one(group):
     return out
 
 
-SHELTER_CAVEAT = "Unknown status, may not be open."
 
 
 def feature(p, color):
     """A place as a map feature: its name, what it is and where each value came from; phone, address and website under
     the names the map's popups read."""
     lines = [p["label"]] if p["name"] else []
+    note = p["note"]
     if p["kind"] == "shelter":                  # the files list where shelters can be, never whether one is open
         lines.append(SHELTER_CAVEAT)
+        note = " ".join(note.replace(SHELTER_CAVEAT, " ").split())   # the files carry it in the note too (for older versions)
     if p["er"]:
         lines.append("Emergency department")
-    if p["note"]:
-        lines.append(p["note"])
+    if note:
+        lines.append(note)
     if p["approx"]:
         lines.append("Shown at its town: the exact spot is not known")
     for s in p["sources"]:

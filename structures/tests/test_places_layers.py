@@ -57,9 +57,28 @@ def test_fema_shelter_locations_without_contact_people():
     assert [r["name"] for r in got] == ["Example High School", "Example Community Hall"]
     a, b = got
     assert a["kind"] == "shelter" and a["source"] == "fema-shelters" and a["phone"] == "617-555-0140" and a["ref"] == "fema:101"
-    assert a["note"] == ("A place that can be opened as a shelter. Room for about 350 people. "
+    assert a["note"] == ("A place that can be opened as a shelter. Unknown status, may not be open. Room for about 350 people. "
                          "Wheelchair accessible. Pets: Service animals only. Generator on site. Run by Example Red Cross Chapter.")
     assert "Room for about 40 people." in b["note"] and "In the 100-year floodplain." in b["note"] and b["phone"] == ""
+
+
+def test_every_shelter_in_a_file_carries_the_caveat(tmp_path, monkeypatch):
+    """In the note too, so Places versions that do not add it themselves (1.1.1) show it; the new popup shows it once."""
+    B = builder()
+    fema = B.FEMA.row({"shelter_id": 7, "shelter_name": "Example Gym", "latitude": 42.34, "longitude": -71.1, "evacuation_capacity": 80}, "MA")
+    other = dict(fema, name="Example Night Shelter", note="", ref="", source="fema-shelters", lat=42.35)
+    monkeypatch.setattr(B, "read_fema_shelters", lambda sub, get=None: [fema, other])
+    out = tmp_path / "out"
+    B.main(["--state", "MA", "--fema", "--out", str(out)])
+    P, _K = pkg()
+    _about, rows = P.read_place_file((out / "places-US-MA.json.gz").read_bytes())
+    notes = {r["name"]: r["note"] for r in rows}
+    assert notes == {"Example Gym": "A place that can be opened as a shelter. Unknown status, may not be open. Room for about 80 people.",
+                     "Example Night Shelter": "Unknown status, may not be open."}
+    for r in rows:
+        r.update(label="Shelter", sources=[], phones=[], approx=False)
+        lines = P.feature(r, "#000")["properties"]["lines"]
+        assert lines[1] == "Unknown status, may not be open." and " ".join(lines).count("Unknown status") == 1
 
 
 def test_dams_from_the_national_inventory(tmp_path):
@@ -221,7 +240,7 @@ def test_fema_rows_never_keep_status_or_contact_people():
     rows = F.read_shelters("MA", lambda url: fema_page("New Example Gym"))
     flat = json.dumps(rows)
     assert len(rows) == 1 and "OPEN" not in flat and "Somebody" not in flat and "617-555-0199" not in flat and "x@example.org" not in flat
-    assert rows[0]["note"] == "A place that can be opened as a shelter. Room for about 100 people. Wheelchair accessible."
+    assert rows[0]["note"] == "A place that can be opened as a shelter. Unknown status, may not be open. Room for about 100 people. Wheelchair accessible."
     with pytest.raises(ValueError):
         F.read_shelters("Massachusetts", lambda url: {})
 
@@ -258,7 +277,7 @@ def test_fema_shelter_list_fetched_again_only_when_asked(client):
     assert [f["properties"]["title"] for f in shapes(client, "power")] == ["Example Falls Hydro"]   # other sources stay
     props = shapes(client, "shelters")[0]["properties"]
     flat = json.dumps(props)
-    assert props["lines"][1] == "Unknown status, may not be open." and "OPEN" not in flat and "Somebody" not in flat and "617-555-0199" not in flat
+    assert props["lines"][1] == "Unknown status, may not be open." and flat.count("Unknown status, may not be open.") == 1 and "OPEN" not in flat and "Somebody" not in flat and "617-555-0199" not in flat
     assert st["sets"][0]["points"] == 6
 
 
