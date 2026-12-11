@@ -245,6 +245,7 @@ def _one(group):
                 out["phones"].append(dict(src, phone=phone_text(p)))
     where = min(group, key=lambda r: (r["approx"], WHERE_PRIORITY.get(source_family(r["src"]), 3.5)))
     out.update(lat=where["lat"], lon=where["lon"], approx=bool(where["approx"]))
+    out["fcode"] = next((r.get("fcode") for r in group if r.get("fcode") is not None), None)   # the USGS feature code, when one of them has it
     out["from"]["position"] = {"name": where["src_name"], "as_of": where["as_of"]}
     return out
 
@@ -466,6 +467,49 @@ def full_address(r):
     return ", ".join(x for x in (r.get("street"), town) if x)
 
 
+def style_of(p, styles):
+    """A place's look from the styles: its kind's, then its USGS feature code's on top."""
+    out = dict(styles.get("kind:" + str(p.get("kind")), {}))
+    if p.get("fcode") is not None:
+        out.update(styles.get("usgs:%s" % p["fcode"], {}))
+    return out
+
+
+def check_style_key(key):
+    key = str(key or "")
+    if key.startswith("kind:") and key[5:] in KINDS:
+        return key
+    if key.startswith("usgs:") and key[5:].isdigit() and len(key) <= 12:
+        return key
+    raise PlacesError("Unknown feature type.")
+
+
+def check_color(c):
+    c = str(c or "").strip()
+    if c == "":
+        return ""
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", c):
+        raise PlacesError("A colour is written #rrggbb.")
+    return c.lower()
+
+
+ICON_PLAIN = re.compile(r"[A-Za-z0-9<>&\"'\\]")
+
+
+def check_icon(icon):
+    """One emoji or symbol (a few code points at most: flags, skin tones and joined emoji take more than one), or ""."""
+    icon = str(icon or "").strip()
+    if icon == "":
+        return ""
+    if len(icon) > 8 or any(ch.isspace() for ch in icon) or ICON_PLAIN.search(icon):
+        raise PlacesError("An icon is one emoji or symbol.")
+    return icon
+
+
+def _has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
 # ---- the store
 class Places:
     def __init__(self, ctx, db_path, lock):
@@ -499,6 +543,69 @@ class Places:
             if "overture" in body:
                 db.execute("INSERT OR REPLACE INTO settings VALUES ('overture', ?)", ("1" if body["overture"] else "0",))
         return self.settings()
+
+    # how each feature type is shown: "kind:<kind>" for every source's places of a kind, "usgs:<code>" for one USGS
+    # feature code (which wins over its kind). Each: hidden, color ("#rrggbb"), icon (one emoji or symbol).
+    def styles(self):
+        with self._db() as db:
+            got = db.execute("SELECT value FROM settings WHERE key = 'styles'").fetchone()
+        try:
+            out = json.loads(got[0]) if got else {}
+        except ValueError:
+            out = {}
+        return out if isinstance(out, dict) else {}
+
+    def hidden_codes(self):
+        return {int(k[5:]) for k, v in self.styles().items() if k.startswith("usgs:") and v.get("hidden") and k[5:].isdigit()}
+
+    def set_style(self, key, hidden=None, color=None, icon=None, reset=False):
+        """Change one feature type's look; reset brings back its default. Returns every style."""
+        key = check_style_key(key)
+        with self.lock, self._db() as db:
+            got = db.execute("SELECT value FROM settings WHERE key = 'styles'").fetchone()
+            try:
+                styles = json.loads(got[0]) if got else {}
+            except ValueError:
+                styles = {}
+            if reset:
+                styles.pop(key, None)
+            else:
+                cur = dict(styles.get(key) or {})
+                if hidden is not None:
+                    cur["hidden"] = bool(hidden)
+                if color is not None:
+                    cur["color"] = check_color(color)
+                if icon is not None:
+                    cur["icon"] = check_icon(icon)
+                cur = {k: v for k, v in cur.items() if v}             # nothing set: the default
+                if cur:
+                    styles[key] = cur
+                else:
+                    styles.pop(key, None)
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('styles', ?)", (json.dumps(styles, sort_keys=True),))
+        return styles
+
+    def feature_types(self):
+        """Every kind, and every USGS feature code known or present, with how many are here, its layer and its look."""
+        styles = self.styles()
+        with self._db() as db:
+            by_kind = dict(db.execute("SELECT kind, COUNT(*) FROM places GROUP BY kind").fetchall())
+            by_code = dict(db.execute("SELECT fcode, COUNT(*) FROM points GROUP BY fcode").fetchall()) if _has_table(db, "points") else {}
+        for code, n in by_code.items():
+            k = USGS.get(code, ("other", ""))[0]
+            by_kind[k] = by_kind.get(k, 0) + n
+        rows = []
+        for k, (label, lay) in KINDS.items():
+            rows.append({"key": "kind:" + k, "level": "kind", "code": k, "label": label, "layer": LAYERS.get(lay, (lay,))[0],
+                         "count": by_kind.get(k, 0), "default_color": KIND_COLORS.get(k) or LAYERS.get(lay, ("", "#7a6a55"))[1],
+                         "style": styles.get("kind:" + k, {})})
+        for code in sorted(set(USGS) | {c for c in by_code if c is not None}):
+            k, label = USGS.get(code, ("other", "Structure"))
+            lay = KINDS.get(k, ("", "other"))[1]
+            rows.append({"key": "usgs:%d" % code, "level": "usgs", "code": str(code), "label": label, "kind": k, "layer": LAYERS.get(lay, (lay,))[0],
+                         "count": by_code.get(code, 0), "default_color": KIND_COLORS.get(k) or LAYERS.get(lay, ("", "#7a6a55"))[1],
+                         "style": styles.get("usgs:%d" % code, {})})
+        return rows
 
     def _db(self):
         return sqlite3.connect(self.db_path, timeout=30)
@@ -671,20 +778,24 @@ class Places:
             for set_id, src, kind, label, name, lat, lon, phone, address, website, as_of, er, note, approx, ref in db.execute(q, kinds + args):
                 out.append({"src": src, "src_name": names.get((set_id, src), src), "kind": kind, "label": label or KINDS.get(kind, ("",))[0],
                             "name": name or "", "lat": lat, "lon": lon, "phone": phone or "", "address": address or "", "website": website or "",
-                            "as_of": as_of or "", "er": None if er is None else bool(er), "note": note or "", "approx": bool(approx), "ref": ref or ""})
+                            "as_of": as_of or "", "er": None if er is None else bool(er), "note": note or "", "approx": bool(approx), "ref": ref or "",
+                            "fcode": None})
             codes = usgs_codes(set(kinds))
             cond = "fcode IN (%s)" % ",".join(str(c) for c in codes) if codes else "0"
             if "other" in kinds:
                 cond = "(%s OR fcode NOT IN (%s))" % (cond, ",".join(str(c) for c in USGS))
             q = ("SELECT p.fcode, p.name, p.address, p.city, p.zip, p.lat, p.lon, s.published, s.name FROM points p LEFT JOIN states s ON s.name = p.state "
                  "WHERE %s%s LIMIT %d" % (cond, where.replace("lat", "p.lat").replace("lon", "p.lon"), MAX_READ))
+            hidden = self.hidden_codes()
             for fcode, name, address, city, zipc, lat, lon, published, state in db.execute(q, args):
+                if fcode in hidden:                          # a feature type an administrator chose not to show
+                    continue
                 kind, label = USGS.get(fcode, ("other", "Structure"))
                 state_code = STATE_CODE.get(state, "")
                 town = " ".join(x for x in (city, state_code, zipc) if x)
                 out.append({"src": "usgs", "src_name": USGS_SOURCE["name"], "kind": kind, "label": label, "name": name or "", "lat": lat, "lon": lon,
                             "phone": "", "address": ", ".join(x for x in (address, town) if x), "website": "", "as_of": published or "",
-                            "er": None, "note": "", "approx": False, "ref": ""})
+                            "er": None, "note": "", "approx": False, "ref": "", "fcode": fcode})
         return out
 
     def layer(self, layer, view):
@@ -694,14 +805,20 @@ class Places:
         w, s, e, n = view
         want = layer_kinds(layer)
         merged = merge(self.records(view, kinds_to_read(layer), margin=0.01))
-        feats = []
+        feats, styles = [], self.styles()
         for p in merged:
             if p["kind"] not in want or not (s <= p["lat"] <= n and w <= p["lon"] <= e):
                 continue
             if layer == "numbers" and not p["phones"]:
                 continue
+            look = style_of(p, styles)
+            if look.get("hidden"):
+                continue
             color = LAYERS["numbers"][1] if layer == "numbers" else KIND_COLORS.get(p["kind"]) or LAYERS[KINDS[p["kind"]][1]][1]
-            feats.append(feature(p, color))
+            f = feature(p, look.get("color") or color)
+            if look.get("icon"):
+                f["properties"]["icon"] = look["icon"]
+            feats.append(f)
             if len(feats) >= MAX_FEATURES:
                 break
         return {"type": "FeatureCollection", "features": feats}
@@ -725,8 +842,9 @@ class Places:
         dlon = km / (111.0 * max(0.1, math.cos(math.radians(lat))))
         view = (lon - dlon, lat - dlat, lon + dlon, lat + dlat)
         out = []
+        styles = self.styles()
         for p in merge(self.records(view, kinds_to_read("numbers"), margin=0.01)):
-            if p["kind"] not in NUMBER_KINDS or not p["phones"]:
+            if p["kind"] not in NUMBER_KINDS or not p["phones"] or style_of(p, styles).get("hidden"):
                 continue
             d = metres(lat, lon, p["lat"], p["lon"])
             if d > km * 1000:

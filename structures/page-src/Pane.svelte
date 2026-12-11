@@ -183,8 +183,41 @@
     return ''
   }
 
+
+  // ---- how each feature type is shown: every kind, and each USGS feature code (which wins over its kind); hidden ones
+  // are not sent to the map or the lists at all. Everyone sees the list; an administrator changes it.
+  let ftypes = $state<any[] | null>(null), ftQuery = $state(''), ftHere = $state(true)
+  async function loadTypes() { try { ftypes = (await api('/api/structures/feature-types')).rows } catch (e: any) { say(err(e)) } }
+  async function setType(key: string, body: any) {
+    try { ftypes = (await api('/api/structures/feature-types', 'PUT', { key, ...body })).rows } catch (e: any) { say(err(e)) }
+  }
+  // a few icons to start from; any single emoji or symbol can be typed instead
+  const ICONS = ['🪦', '⛪', '🏫', '🏥', '🚒', '🚓', '⛺', '🏛️', '⚡', '💧', '🌲', '⛽', '⭐', '❗']
+  const oneIcon = (s: string) => {
+    const v = s.trim()
+    if (!v) return true
+    try { return [...new (Intl as any).Segmenter(undefined, { granularity: 'grapheme' }).segment(v)].length === 1 && !/[A-Za-z0-9]/.test(v) } catch { return [...v].length <= 2 }
+  }
+  function typeIcon(r: any, v: string) {
+    if (!oneIcon(v)) { say('An icon is one emoji or symbol.'); return }
+    setType(r.key, { icon: v.trim() })
+  }
+  const typeSort = sorter<any>('places-feature-types', {
+    label: { label: 'Type', get: (r) => r.label },
+    source: { label: 'Dataset', get: (r) => (r.level === 'usgs' ? 'USGS structures' : 'Every source') },
+    code: { label: 'Code', get: (r) => r.code },
+    layer: { label: 'Layer', get: (r) => r.layer },
+    count: { label: 'Here', get: (r) => r.count, kind: 'number' },
+    shown: { label: 'Shown', get: (r) => !r.style?.hidden, kind: 'flag' },
+    color: { label: 'Colour', get: (r) => r.style?.color || r.default_color },
+    icon: { label: 'Icon', get: (r) => r.style?.icon || '' },
+  }, 'label')
+  const typeRows = $derived((ftypes || []).filter((r: any) => (!ftHere || r.count > 0 || r.style?.hidden || r.style?.color || r.style?.icon)
+    && (!ftQuery.trim() || `${r.label} ${r.code} ${r.layer}`.toLowerCase().includes(ftQuery.trim().toLowerCase()))))
+
   onMount(async () => {
     await load()
+    loadTypes()
     try { const t = await meshfu.store.get('town'); if (t && isFinite(t.lat)) { town = t; useTown = !data?.can?.location } } catch { /* none kept */ }
     if (data?.can?.location || town) loadNumbers()
     if (admin && !data?.dark) loadOffered()
@@ -292,6 +325,46 @@
     <p class="small soft">Public lands: green when open to the public, orange when restricted, red when closed, grey when unknown. Check the signs and rules on the ground.</p>
   </div>
 
+  <div class="card">
+    <h3>Feature types</h3>
+    <p class="small soft">How each kind of place is shown on the map: hidden, its colour, or an icon. A USGS feature code's choice wins over its kind's. Hidden types are left out of the map and the lists.</p>
+    <div class="row wrap">
+      <input type="search" bind:value={ftQuery} placeholder="Find a type" aria-label="Find a feature type" style="max-width:16em" />
+      <label class="tick small"><input type="checkbox" bind:checked={ftHere} /> Only types on this server</label>
+    </div>
+    {#if ftypes === null}<p class="small soft">Loading…</p>
+    {:else if !typeRows.length}<p class="small soft">No feature types match.</p>
+    {:else}
+      <div class="scroll">
+        <table>
+          <thead><tr><SortTh s={typeSort} key="label" /><SortTh s={typeSort} key="source" /><SortTh s={typeSort} key="code" /><SortTh s={typeSort} key="layer" />
+            <SortTh s={typeSort} key="count" /><SortTh s={typeSort} key="shown" /><SortTh s={typeSort} key="color" /><SortTh s={typeSort} key="icon" />{#if admin}<th></th>{/if}</tr></thead>
+          <tbody>
+            {#each typeSort.sort(typeRows) as r (r.key)}
+              <tr class:off={r.style?.hidden}>
+                <td>{r.label}</td><td class="small">{r.level === 'usgs' ? 'USGS structures' : 'Every source'}</td><td class="small nowrap">{r.code}</td>
+                <td class="small">{r.layer}</td><td>{count(r.count)}</td>
+                <td><input type="checkbox" style="width:auto" checked={!r.style?.hidden} disabled={!admin} aria-label={`Show ${r.label}`}
+                  onchange={(e) => setType(r.key, { hidden: !e.currentTarget.checked })} /></td>
+                <td><input type="color" value={r.style?.color || r.default_color} disabled={!admin} aria-label={`Colour of ${r.label}`}
+                  onchange={(e) => setType(r.key, { color: e.currentTarget.value })} /></td>
+                <td class="nowrap">
+                  {#if admin}
+                    <input class="icon" value={r.style?.icon || ''} maxlength="8" placeholder="•" aria-label={`Icon of ${r.label}`} onchange={(e) => typeIcon(r, e.currentTarget.value)} />
+                    <select aria-label={`Choose an icon for ${r.label}`} value="" onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ''; if (v) typeIcon(r, v) }}>
+                      <option value="">…</option>{#each ICONS as i (i)}<option value={i}>{i}</option>{/each}
+                    </select>
+                  {:else}{r.style?.icon || '–'}{/if}
+                </td>
+                {#if admin}<td>{#if r.style && Object.keys(r.style).length}<button class="mini" onclick={() => setType(r.key, { reset: true })}>Default</button>{/if}</td>{/if}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </div>
+
   {#if admin}
     <div class="card">
       <h3>Get a place file</h3>
@@ -368,4 +441,6 @@
   select { width: auto; }
   .link { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
   h4 { margin: 0.8em 0 0.2em; }
+  .scroll { overflow-x: auto; } tr.off td { opacity: 0.55; }
+  input.icon { width: 3.2em; text-align: center; } input[type='color'] { width: 2.4em; height: 1.8em; padding: 0; border: 0; background: none; }
 </style>
