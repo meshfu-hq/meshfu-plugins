@@ -1,0 +1,1 @@
+# no dependencies beyond MeshFu (rtl_433 is a program of its own: on this server, or another computer)

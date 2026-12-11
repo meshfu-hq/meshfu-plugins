@@ -38,3 +38,10 @@ def test_telemetry_fleet_series_csv_and_prometheus(client):
     prom = client.get("/api/telemetry/prometheus", headers=H).text
     assert 'meshfu_reading{radio="%s",node="!demo0001",name="Alpha",kind="battery"} 59.0 ' % rid in prom and 'kind="temperature"} 21.5' in prom
     assert client.get("/api/telemetry/prometheus").status_code == 401
+
+
+def test_units_of_wireless_sensors_readings():
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location("telemetry_server", os.path.join(os.path.dirname(__file__), "..", "server", "__init__.py"))
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    assert [mod.unit(k) for k in ("temperature_2", "relative_humidity_1", "wind_gust", "rain_total", "tire_pressure", "uv_index")] == ["°C", "%", "m/s", "mm", "kPa", ""]

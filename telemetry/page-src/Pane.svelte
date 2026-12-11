@@ -13,7 +13,9 @@
 
   const NAMES: Record<string, string> = { battery: 'Battery', voltage: 'Voltage', channel_utilization: 'Channel use', air_util_tx: 'Airtime sending', temperature: 'Temperature', relative_humidity: 'Humidity',
     barometric_pressure: 'Pressure', snr: 'Signal to noise', rssi: 'Signal strength', noise_floor: 'Noise floor', uptime_seconds: 'Uptime', current: 'Current', lux: 'Light', iaq: 'Air quality index',
-    gas_resistance: 'Gas resistance', num_online_nodes: 'Nodes online', num_total_nodes: 'Nodes known', num_packets_rx: 'Packets received', num_packets_tx: 'Packets sent', num_packets_rx_bad: 'Bad packets', num_rx_dupe: 'Duplicate packets' }
+    gas_resistance: 'Gas resistance', wind_speed: 'Wind', wind_gust: 'Wind gusts', wind_direction: 'Wind direction', rain_total: 'Rain (total)', rain_rate: 'Rain rate',
+    uv_index: 'UV index', soil_moisture: 'Soil moisture', tire_pressure: 'Tire pressure', battery_ok: 'Sensor battery', setpoint: 'Set point', co2: 'CO₂', depth: 'Depth', power: 'Power',
+    num_online_nodes: 'Nodes online', num_total_nodes: 'Nodes known', num_packets_rx: 'Packets received', num_packets_tx: 'Packets sent', num_packets_rx_bad: 'Bad packets', num_rx_dupe: 'Duplicate packets' }
   const title = (k: string) => NAMES[k] || k.replace(/_/g, ' ')
   const COLS = ['battery', 'voltage', 'channel_utilization', 'air_util_tx', 'temperature', 'relative_humidity', 'barometric_pressure', 'snr']
   const COLORS = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0d9488', '#db2777', '#65a30d', '#0891b2', '#ea580c', '#4f46e5', '#b91c1c']
@@ -30,19 +32,20 @@
 
   function show(k: string, v: number | undefined) {
     if (v == null) return ''
-    if (k === 'temperature') return F.temp(v)
+    if (k === 'temperature' || k === 'setpoint' || /^temperature_\d$/.test(k)) return F.temp(v)
+    if (k === 'battery_ok') return v === 1 ? 'OK' : v === 0 ? 'Low' : Math.round(v * 100) + ' %'      // wireless sensors: good or low, or a level
     if (k === 'uptime_seconds') return v > 172800 ? Math.round(v / 86400) + ' d' : Math.round(v / 3600) + ' h'
     const unit = data?.keys.find((x: any) => x.key === k)?.unit || ''
     return (Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10) + (unit ? ' ' + unit : '')
   }
-  const low = (k: string, v: number | undefined) => v != null && ((k === 'battery' && v <= 20) || (k === 'channel_utilization' && v >= 25) || (k === 'air_util_tx' && v >= 8) || (k === 'voltage' && v > 0 && v < 3.4))
+  const low = (k: string, v: number | undefined) => v != null && ((k === 'battery' && v <= 20) || (k === 'battery_ok' && v < 0.2) || (k === 'channel_utilization' && v >= 25) || (k === 'air_util_tx' && v >= 8) || (k === 'voltage' && v > 0 && v < 3.4))
   async function load() { try { data = await api('/api/telemetry' + (radio ? '?radio=' + radio : '')) } catch (e: any) { meshfu.say(e.message || String(e)) } }
   async function draw() {
     series = await api(`/api/telemetry/series?key=${key}&hours=${hours}${radio ? '&radio=' + radio : ''}${picked.length ? '&nodes=' + picked.map(encodeURIComponent).join(',') : ''}`).catch(() => null)
     plot?.destroy(); plot = null
     if (!series?.lines.length || !box) return
     const times = [...new Set<number>(series.lines.flatMap((l: any) => l.points.map((p: number[]) => p[0])))].sort((a, b) => a - b)
-    const f = key === 'temperature' && tempUnit !== 'c' ? (v: number) => v * 9 / 5 + 32 : (v: number) => v
+    const f = (key === 'temperature' || key === 'setpoint' || /^temperature_\d$/.test(key)) && tempUnit !== 'c' ? (v: number) => v * 9 / 5 + 32 : (v: number) => v
     const cols = series.lines.map((l: any) => { const m = new Map<number, number>(l.points); return times.map((t) => (m.has(t) ? f(m.get(t)!) : null)) })
     const ink = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() || '#222', line = getComputedStyle(document.documentElement).getPropertyValue('--line').trim() || '#ccc'
     plot = new uPlot({ width: box.clientWidth, height: 320, tzDate: (ts) => new Date(ts * 1000),
