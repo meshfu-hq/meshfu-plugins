@@ -1,0 +1,132 @@
+{
+ "manifest": 2,
+ "id": "radio-sensors",
+ "name": "Wireless sensors",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99.1",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-sensors",
+ "about": "Weather stations, thermometers, rain gauges and other wireless sensors, received with an SDR receiver through rtl_433, in Telemetry",
+ "icon": "🌡️",
+ "kind": [
+  "driver"
+ ],
+ "protocols": {
+  "rtl433": {
+   "name": "Wireless sensors (rtl_433)",
+   "prefix": "ws",
+   "module": "mfdrv_sensors.sensors",
+   "class": "SensorsDriver",
+   "settings": [
+    {
+     "key": "frequency",
+     "label": "Frequency",
+     "kind": "choice",
+     "conn": "rtl433:sdr",
+     "section": "Receiver",
+     "default": "433.92M",
+     "choices": [
+      [
+       "433.92M",
+       "433.92 MHz: most sensors"
+      ],
+      [
+       "915M",
+       "915 MHz: many sensors sold in North America"
+      ],
+      [
+       "868M",
+       "868 MHz: many sensors sold in Europe"
+      ],
+      [
+       "315M",
+       "315 MHz: tire pressure sensors in North America"
+      ],
+      [
+       "345M",
+       "345 MHz: some home security sensors"
+      ]
+     ]
+    },
+    {
+     "key": "device",
+     "label": "Receiver",
+     "kind": "text",
+     "conn": "rtl433:sdr",
+     "section": "Receiver",
+     "default": "",
+     "hint": "Empty or 0 for the first SDR receiver, 1 for the second, or a receiver's serial number. A receiver serves one radio at a time."
+    },
+    {
+     "key": "gain",
+     "label": "Gain",
+     "kind": "text",
+     "conn": "rtl433:sdr",
+     "section": "Receiver",
+     "default": "auto",
+     "hint": "auto, or a number of decibels such as 40."
+    },
+    {
+     "key": "ppm",
+     "label": "Frequency correction (ppm)",
+     "kind": "number",
+     "conn": "rtl433:sdr",
+     "section": "Receiver",
+     "default": 0,
+     "min": -200,
+     "max": 200,
+     "hint": "Most receivers need none."
+    },
+    {
+     "key": "every_s",
+     "label": "Keep a sensor's readings",
+     "kind": "choice",
+     "section": "Sensors",
+     "default": 300,
+     "choices": [
+      [
+       60,
+       "Every minute"
+      ],
+      [
+       300,
+       "Every 5 minutes"
+      ],
+      [
+       900,
+       "Every 15 minutes"
+      ],
+      [
+       3600,
+       "Every hour"
+      ]
+     ],
+     "hint": "Most sensors send every minute or so. Keeping fewer readings saves room."
+    },
+    {
+     "key": "only",
+     "label": "Only these sensors",
+     "kind": "list",
+     "section": "Sensors",
+     "hint": "Their IDs as shown on their node page, or models such as Acurite-Tower. Empty keeps every sensor heard that reports readings."
+    },
+    {
+     "key": "tpms",
+     "label": "Tire pressure sensors",
+     "kind": "bool",
+     "section": "Sensors",
+     "default": false,
+     "hint": "Off: those heard are mostly cars driving by. On keeps them like any other sensor."
+    }
+   ]
+  }
+ },
+ "depends": [],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false
+}

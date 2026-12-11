@@ -1,0 +1,1 @@
+# no dependencies beyond MeshFu (rtl_fm and multimon-ng are programs of their own: on this server, or another computer)

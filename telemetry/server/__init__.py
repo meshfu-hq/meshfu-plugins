@@ -5,7 +5,13 @@ from fastapi import HTTPException, Response
 
 UNITS = {"battery": "%", "voltage": "V", "channel_utilization": "%", "air_util_tx": "%", "temperature": "°C", "relative_humidity": "%",
          "barometric_pressure": "hPa", "snr": "dB", "rssi": "dBm", "noise_floor": "dBm", "current": "mA", "lux": "lx", "uptime_seconds": "s",
-         "gas_resistance": "MΩ", "wind_speed": "m/s", "wind_direction": "°"}
+         "gas_resistance": "MΩ", "wind_speed": "m/s", "wind_direction": "°", "wind_gust": "m/s", "rain_total": "mm", "rain_rate": "mm/h",
+         "tire_pressure": "kPa", "soil_moisture": "%", "co2": "ppm", "pm2_5": "µg/m³", "pm10": "µg/m³", "depth": "cm", "power": "W", "setpoint": "°C"}
+
+
+def unit(key):
+    """The unit of one kind of reading; a sensor's second probe (temperature_2) has the first one's."""
+    return UNITS.get(key) or UNITS.get(re.sub(r"_\d$", "", key), "")
 
 
 def setup(ctx):
@@ -30,7 +36,7 @@ def setup(ctx):
             row["values"][m["key"]], row["t"] = {"v": m["value"], "t": m["t"]}, max(row["t"], m["t"])
             keys[m["key"]] = keys.get(m["key"], 0) + 1
         return {"nodes": sorted(rows.values(), key=lambda x: -x["t"]),
-                "keys": [{"key": k, "nodes": n, "unit": UNITS.get(k, "")} for k, n in sorted(keys.items(), key=lambda kv: -kv[1])]}
+                "keys": [{"key": k, "nodes": n, "unit": unit(k)} for k, n in sorted(keys.items(), key=lambda kv: -kv[1])]}
 
     @ctx.router.get("/api/telemetry/series")
     def series(key: str, hours: float = 24, radio: str = "", nodes: str = "", format: str = "", who=viewer):
@@ -51,7 +57,7 @@ def setup(ctx):
             rows = ["time_utc,radio,node,name,%s" % key] + ["%s,%s,%s,%s,%s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(p[0])), l["radio_id"], l["node_id"],
                                                                              '"%s"' % l["name"].replace('"', "'"), p[1]) for l in out for p in l["points"]]
             return Response("\n".join(rows) + "\n", media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="telemetry-%s.csv"' % key})
-        return {"key": key, "unit": UNITS.get(key, ""), "step_s": step, "lines": out}
+        return {"key": key, "unit": unit(key), "step_s": step, "lines": out}
 
     @ctx.router.get("/api/telemetry/prometheus")
     def prometheus(who=viewer):

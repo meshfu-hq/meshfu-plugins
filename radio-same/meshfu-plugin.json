@@ -1,0 +1,133 @@
+{
+ "manifest": 2,
+ "id": "radio-same",
+ "name": "Weather radio alerts",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99.1",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-same",
+ "about": "The alert codes (SAME) NOAA Weather Radio and Weatheradio Canada broadcast, decoded by multimon-ng from an SDR receiver and raised as MeshFu alerts",
+ "icon": "📢",
+ "kind": [
+  "driver"
+ ],
+ "protocols": {
+  "same": {
+   "name": "Weather radio alerts (SAME)",
+   "prefix": "wx",
+   "module": "mfdrv_same.same",
+   "class": "SameDriver",
+   "settings": [
+    {
+     "key": "frequency",
+     "label": "Weather radio channel",
+     "kind": "choice",
+     "conn": "same:sdr",
+     "section": "Receiver",
+     "default": "162.550M",
+     "choices": [
+      [
+       "162.550M",
+       "162.550 MHz (WX1)"
+      ],
+      [
+       "162.400M",
+       "162.400 MHz (WX2)"
+      ],
+      [
+       "162.475M",
+       "162.475 MHz (WX3)"
+      ],
+      [
+       "162.425M",
+       "162.425 MHz (WX4)"
+      ],
+      [
+       "162.450M",
+       "162.450 MHz (WX5)"
+      ],
+      [
+       "162.500M",
+       "162.500 MHz (WX6)"
+      ],
+      [
+       "162.525M",
+       "162.525 MHz (WX7)"
+      ]
+     ],
+     "hint": "The channel of the nearest weather radio transmitter: the one a weather radio plays clearest here, or NOAA's and Environment Canada's lists of transmitters."
+    },
+    {
+     "key": "device",
+     "label": "Receiver",
+     "kind": "text",
+     "conn": "same:sdr",
+     "section": "Receiver",
+     "default": "",
+     "hint": "Empty or 0 for the first SDR receiver, 1 for the second, or a receiver's serial number. A receiver serves one radio at a time."
+    },
+    {
+     "key": "gain",
+     "label": "Gain",
+     "kind": "text",
+     "conn": "same:sdr",
+     "section": "Receiver",
+     "default": "auto",
+     "hint": "auto, or a number of decibels such as 40."
+    },
+    {
+     "key": "ppm",
+     "label": "Frequency correction (ppm)",
+     "kind": "number",
+     "conn": "same:sdr",
+     "section": "Receiver",
+     "default": 0,
+     "min": -200,
+     "max": 200,
+     "hint": "Most receivers need none."
+    },
+    {
+     "key": "ring",
+     "label": "Alerts that ring MeshFu's alert",
+     "kind": "choice",
+     "section": "Alerts",
+     "default": "watches",
+     "choices": [
+      [
+       "watches",
+       "Warnings, emergencies and watches"
+      ],
+      [
+       "warnings",
+       "Warnings and emergencies only"
+      ],
+      [
+       "all",
+       "Every alert, statements and tests too"
+      ],
+      [
+       "none",
+       "None: keep them as messages only"
+      ]
+     ],
+     "hint": "Every alert heard is also a message on this radio's channel. The weekly and monthly tests ring only with Every alert."
+    },
+    {
+     "key": "areas",
+     "label": "Only these areas",
+     "kind": "list",
+     "section": "Alerts",
+     "hint": "Six-digit SAME codes, such as 029095 for Jackson County, Missouri (0, then the state and county numbers); NOAA lists them by county. Empty keeps every alert heard."
+    }
+   ]
+  }
+ },
+ "depends": [],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false
+}
