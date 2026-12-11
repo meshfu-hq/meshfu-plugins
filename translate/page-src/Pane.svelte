@@ -2,6 +2,8 @@
   // The Translation plugin's pane: what is installed, a box to try it, and how to add languages.
   // (a plugin now: it reaches MeshFu only through `meshfu`, the page interface, version 2)
   import { onMount } from 'svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortPick from '../../lib/SortPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (p: string, m = 'GET', b?: any) => meshfu.api(p, m, b)
   async function attempt(fn: () => Promise<any>) { try { return await fn() } catch (e: any) { meshfu.say(e?.message || String(e)); return null } }
@@ -16,7 +18,10 @@
     if (st?.job?.state === 'working') timer = setTimeout(load, 1500)
   }
   onMount(() => { load(); to = (meshfu.prefs().lang || 'en').slice(0, 2); const off = meshfu.on('granted', load); return () => { off?.(); clearTimeout(timer) } })
-  const offered = $derived(Object.entries(st?.offered || {}).filter(([c]) => !(st?.languages || []).includes(c)).sort((a: any, b: any) => a[1].localeCompare(b[1])) as [string, string][])
+  // both lists sort by name, either way
+  const pairSort = sorter<any>('translate-pairs', { name: { label: 'Name', get: (p) => p.name } }, 'name')
+  const offerSort = sorter<[string, string]>('translate-offered', { name: { label: 'Name', get: (o) => o[1] } }, 'name')
+  const offered = $derived(offerSort.sort(Object.entries(st?.offered || {}).filter(([c]) => !(st?.languages || []).includes(c)) as [string, string][]))
   const chosen = $derived(Object.keys(want).filter((k) => want[k]))
   const mb = (n: number) => Math.max(1, Math.round(n / 1048576)) + ' MB'
   async function getThem() {
@@ -34,24 +39,24 @@
   <p class="small soft">Messages are translated on this server. Nothing is sent to the internet. In chats, a translated message always shows the original above the translation, and what you write can be translated before you send it (the 🌐 button beside the message box).</p>
   {#if st}
     <div class="card">
-      <h3>Installed</h3>
+      <div class="row"><h3 class="grow">Installed</h3>{#if st.pairs.length > 1}<SortPick s={pairSort} />{/if}</div>
       {#if !st.engine}<p class="bad">The translation engine is not installed on this server. It comes with MeshFu Super; elsewhere an administrator can install it with: <code>pip install ctranslate2 sentencepiece py3langid</code></p>{/if}
-      {#each st.pairs as p}<span class="chip pair">{p.name}</span>{:else}<p class="soft">No language models are installed.</p>{/each}
+      {#each pairSort.sort(st.pairs) as p}<span class="chip pair">{p.name}</span>{:else}<p class="soft">No language models are installed.</p>{/each}
     </div>
     {#if admin}
       <div class="card">
-        <h3>Add languages</h3>
+        <div class="row"><h3 class="grow">Add languages</h3>{#if offered.length > 1 && st.job?.state !== 'working'}<SortPick s={offerSort} />{/if}</div>
         <p class="small soft">Each language is two models, to and from English, of about 60 to 100 MB each, from the Argos Translate project. After that it works with no internet.</p>
-        {#if st.job?.state === 'working'}<p class="small">Getting {st.job.step}{st.job.total ? `: ${Math.round((100 * st.job.done) / st.job.total)}% of ${mb(st.job.total)}` : '…'}</p>
+        {#if st.job?.state === 'working'}<p class="small">{st.job.total ? `Getting ${st.job.step}: ${Math.round((100 * st.job.done) / st.job.total)}% of ${mb(st.job.total)}` : `Getting ${st.job.step}…`}</p>
         {:else}
           {#if st.job?.state === 'failed'}<p class="small bad">It did not finish: {st.job.error}</p>{/if}
-          {#if st.job?.state === 'done' && st.job.got?.length}<p class="small ok">Added {st.job.got.length} model{st.job.got.length === 1 ? '' : 's'}.</p>{/if}
+          {#if st.job?.state === 'done' && st.job.got?.length}<p class="small ok">{st.job.got.length === 1 ? 'Added 1 model.' : `Added ${st.job.got.length} models.`}</p>{/if}
           <div class="langs">{#each offered as [code, name] (code)}<label><input type="checkbox" bind:checked={want[code]} /> {name}</label>{/each}</div>
           <div class="row"><button class="primary" onclick={getThem} disabled={!chosen.length || !st.can_fetch || st.dark || !st.engine}>{chosen.length > 1 ? `Get ${chosen.length} languages` : 'Get it'}</button>
             {#if !st.can_fetch}<span class="small bad">Translation needs permission to reach the internet first.</span> <button onclick={() => meshfu.open({ permissions: true })}>Allow it…</button>{/if}
             {#if st.dark}<span class="small bad">MeshFu is dark, so nothing is downloaded.</span>{/if}</div>
         {/if}
-        <p class="small soft">With no internet, a model file (.argosmodel) can be added on the server with <code>meshfu translate add FILE</code>, or in a translation data pack (Plugin manager, Data packs).</p>
+        <p class="small soft">{`With no internet, a model file (.argosmodel) can be added on the server with ${'meshfu translate add FILE'}, or in a translation data pack (Plugin manager, Data packs).`}</p>
       </div>
     {/if}
     <p class="small soft">Options (translating automatically, and into which language) are under this plugin in the Plugin manager.</p>

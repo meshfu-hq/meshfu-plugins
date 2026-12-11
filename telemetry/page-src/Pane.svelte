@@ -4,6 +4,8 @@
   // (a plugin now: it reaches MeshFu only through `meshfu`, the page interface, version 2)
   import { onMount, onDestroy } from 'svelte'
   import uPlot from 'uplot'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortTh from '../../lib/SortTh.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string) => meshfu.api(path)
   const F = meshfu.format
@@ -15,11 +17,16 @@
   const title = (k: string) => NAMES[k] || k.replace(/_/g, ' ')
   const COLS = ['battery', 'voltage', 'channel_utilization', 'air_util_tx', 'temperature', 'relative_humidity', 'barometric_pressure', 'snr']
   const COLORS = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0d9488', '#db2777', '#65a30d', '#0891b2', '#ea580c', '#4f46e5', '#b91c1c']
-  let data = $state<any>(null), radio = $state(''), key = $state('battery'), hours = $state(24), picked = $state<string[]>([]), series = $state<any>(null), sort = $state('t'), find = $state('')
+  let data = $state<any>(null), radio = $state(''), key = $state('battery'), hours = $state(24), picked = $state<string[]>([]), series = $state<any>(null), find = $state('')
   let box = $state<HTMLDivElement>(), plot: uPlot | null = null, timer: ReturnType<typeof setInterval>
   const cols = $derived(COLS.filter((c) => data?.keys.some((k: any) => k.key === c)))
-  const rows = $derived((data?.nodes || []).filter((n: any) => !find || (n.name + n.node_id).toLowerCase().includes(find.toLowerCase()))
-    .sort((a: any, b: any) => sort === 't' ? b.t - a.t : sort === 'name' ? a.name.localeCompare(b.name) : (a.values[sort]?.v ?? Infinity) - (b.values[sort]?.v ?? Infinity)))
+  // the fleet table sorts by any column it shows, either way (the chart tick is not a reading)
+  const fleetSort = sorter<any>('telemetry-fleet', {
+    name: { label: 'Node', get: (n) => n.name },
+    ...Object.fromEntries(COLS.map((c) => [c, { label: title(c), get: (n: any) => n.values[c]?.v, kind: 'number' as const }])),
+    t: { label: 'Last reading', get: (n) => n.t, kind: 'time' },
+  }, 't')
+  const rows = $derived(fleetSort.sort((data?.nodes || []).filter((n: any) => !find || (n.name + n.node_id).toLowerCase().includes(find.toLowerCase()))))
 
   function show(k: string, v: number | undefined) {
     if (v == null) return ''
@@ -64,7 +71,7 @@
   <div class="card">
     <div class="row wrap"><h3 class="grow" style="margin:0">Fleet: newest readings ({rows.length} nodes)</h3><input bind:value={find} placeholder="Find a node" style="width:12em" aria-label="Find a node" /></div>
     <div class="scroll"><table class="small">
-      <thead><tr><th></th><th><button class="th" onclick={() => (sort = 'name')}>Node</button></th>{#each cols as c}<th><button class="th" class:on={sort === c} onclick={() => (sort = c)}>{title(c)}</button></th>{/each}<th><button class="th" class:on={sort === 't'} onclick={() => (sort = 't')}>Last reading</button></th></tr></thead>
+      <thead><tr><th></th><SortTh s={fleetSort} key="name" />{#each cols as c}<SortTh s={fleetSort} key={c} />{/each}<SortTh s={fleetSort} key="t" /></tr></thead>
       <tbody>{#each rows.slice(0, 400) as n (n.radio_id + n.node_id)}
         <tr><td><input type="checkbox" checked={picked.includes(n.node_id)} onchange={() => toggle(n.node_id)} aria-label="Chart this node" style="width:auto" /></td>
           <td><button class="link" translate="no" onclick={() => meshfu.open({ node: { radio: n.radio_id, id: n.node_id } })}>{n.name}</button></td>
@@ -75,15 +82,17 @@
   </div>
   <div class="card small">
     <h3>Grafana and other tools</h3>
-    <p>The newest readings are served in the Prometheus format at <code translate="no">{location.origin}/api/telemetry/prometheus</code>. Point a Prometheus scrape job at it with an API token as the bearer token, then add Prometheus as a data source in Grafana. The metric is <code translate="no">meshfu_reading</code> with the labels radio, node, name and kind.</p>
+    <p>The newest readings are served in the Prometheus format at this address:</p>
+    <p><code translate="no">{location.origin}/api/telemetry/prometheus</code></p>
+    <p>{`Point a Prometheus scrape job at it with an API token as the bearer token, then add Prometheus as a data source in Grafana. The metric is ${'meshfu_reading'} with the labels radio, node, name and kind.`}</p>
   </div>
 </div>
 
 <style>
   .page { flex: 1; overflow-y: auto; padding: 1em; display: flex; flex-direction: column; gap: 0.8em; min-width: 0; } .wrap { flex-wrap: wrap; }
   .plot { margin-top: 0.6em; min-height: 40px; } .scroll { overflow-x: auto; max-height: 60vh; overflow-y: auto; margin-top: 0.5em; }
-  table { width: 100%; border-collapse: collapse; white-space: nowrap; } th { text-align: left; position: sticky; top: 0; background: var(--panel); } th, td { padding: 0.25em 0.8em 0.25em 0; border-bottom: 1px solid var(--line); }
-  .th { border: 0; background: none; padding: 0; color: var(--soft); font-weight: 600; } .th.on { color: var(--accent); } .low { color: #dc2626; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; white-space: nowrap; } table :global(th) { text-align: left; position: sticky; top: 0; background: var(--panel); color: var(--soft); } table :global(th), td { padding: 0.25em 0.8em 0.25em 0; border-bottom: 1px solid var(--line); }
+  table :global(th[aria-sort="ascending"]), table :global(th[aria-sort="descending"]) { color: var(--accent); } .low { color: #dc2626; font-weight: 600; }
   .link { border: 0; background: none; padding: 0; color: var(--accent); text-align: left; } .btn { border: 1px solid var(--line); border-radius: 6px; padding: 0.2em 0.6em; text-decoration: none; color: var(--ink); }
   :global(.plot .u-legend) { font-size: 0.8em; } :global(.plot .u-legend .u-series > *) { padding: 1px 4px; }
 </style>

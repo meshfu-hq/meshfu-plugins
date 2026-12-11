@@ -4,21 +4,52 @@
 <h2>Stopwatch</h2>
 <div class="card"><div class="big" id="sw">0:00.0</div>
   <p class="row"><button class="primary" id="swgo">Start</button><button id="lap">Lap</button><button id="swreset">Reset</button></p>
-  <ol id="laps" class="small"></ol></div>
+  <table id="laptable" class="small" hidden><thead><tr id="heads"></tr></thead><tbody id="laps"></tbody></table></div>
 <h2 style="margin-top:1em">Timer</h2>
 <div class="card"><div class="big" id="tm">5:00</div>
   <p class="row"><input id="min" type="number" min="0" max="999" value="5" style="width:5em" aria-label="Minutes"> min <input id="sec" type="number" min="0" max="59" value="0" style="width:5em" aria-label="Seconds"> s
     <button class="primary" id="tmgo">Start</button><button id="tmreset">Reset</button></p>
   <p class="small soft">The timer runs while this plugin is open and plays a sound when it finishes.</p></div>
+<style>
+  th button { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; white-space: nowrap; }
+  th[aria-sort="ascending"] button::after { content: ' ▲'; font-size: 0.75em; }
+  th[aria-sort="descending"] button::after { content: ' ▼'; font-size: 0.75em; }
+</style>
 <script>
   const $ = (id) => document.getElementById(id)
+  // the laps sort by any column, either way: [key, heading, value to sort by, the way a first click takes]
+  const COLS = [
+    ['n', 'Lap', (l) => l.n, 'ascending'],
+    ['time', 'Time', (l) => l.t, 'ascending'],
+    ['split', 'Split', (l) => l.split, 'ascending'],
+  ]
+  let sort = { key: 'n', dir: 'ascending' }
+  function heads() {
+    const tr = $('heads'); tr.textContent = ''
+    for (const [key, label, , first] of COLS) {
+      const th = document.createElement('th'), b = document.createElement('button')
+      b.type = 'button'; b.textContent = label
+      th.setAttribute('aria-sort', sort.key === key ? sort.dir : 'none')
+      b.onclick = () => { sort = sort.key === key ? { key, dir: sort.dir === 'ascending' ? 'descending' : 'ascending' } : { key, dir: first }; meshfu.store.set('sort', sort); heads(); laps() }
+      th.append(b); tr.append(th)
+    }
+  }
   const fmt = (ms, tenths) => { const s = Math.max(0, ms) / 1000, h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + (tenths ? r.toFixed(1).padStart(4, '0') : String(Math.floor(r)).padStart(2, '0')) }
   let sw = { run: false, base: 0, from: 0, laps: [] }, tm = { run: false, end: 0, left: 300000 }
   const swNow = () => sw.base + (sw.run ? Date.now() - sw.from : 0)
   $('swgo').onclick = () => { if (sw.run) { sw.base = swNow(); sw.run = false } else { sw.from = Date.now(); sw.run = true } keep() }
   $('lap').onclick = () => { if (!swNow()) return; sw.laps.push(swNow()); keep(); laps() }
   $('swreset').onclick = () => { sw = { run: false, base: 0, from: 0, laps: [] }; keep(); laps() }
-  function laps() { const o = $('laps'); o.textContent = ''; sw.laps.forEach((t, i) => { const li = document.createElement('li'); li.textContent = fmt(t, true) + (i ? '  (+' + fmt(t - sw.laps[i - 1], true) + ')' : ''); o.append(li) }) }
+  function laps() {
+    const o = $('laps'); o.textContent = ''; $('laptable').hidden = !sw.laps.length
+    const by = (COLS.find((c) => c[0] === sort.key) || COLS[0])[2], dir = sort.dir === 'descending' ? -1 : 1
+    const list = sw.laps.map((t, i) => ({ n: i + 1, t, split: t - (i ? sw.laps[i - 1] : 0) })).sort((a, b) => (by(a) - by(b)) * dir || a.n - b.n)
+    for (const l of list) {
+      const tr = document.createElement('tr')
+      for (const text of [String(l.n), fmt(l.t, true), fmt(l.split, true)]) { const td = document.createElement('td'); td.textContent = text; tr.append(td) }
+      o.append(tr)
+    }
+  }
   const set = () => (Math.min(999, +$('min').value || 0) * 60 + Math.min(59, +$('sec').value || 0)) * 1000
   $('tmgo').onclick = () => { if (tm.run) { tm.left = tm.end - Date.now(); tm.run = false } else { if (tm.left <= 0) tm.left = set(); if (tm.left > 0) { tm.end = Date.now() + tm.left; tm.run = true } } keep() }
   $('tmreset').onclick = () => { tm = { run: false, end: 0, left: set() }; keep() }
@@ -35,5 +66,10 @@
     if (tm.run && left <= 0) { tm.run = false; tm.left = 0; left = 0; meshfu.store.set('clocks', { sw, tm }) }
     $('tm').textContent = fmt(Math.ceil(left / 1000) * 1000, false); $('tmgo').textContent = tm.run ? 'Pause' : 'Start'
   }, 100)
-  meshfu.store.get('clocks', null).then((k) => { if (k) { sw = k.sw; tm = k.tm; laps() } })
+  Promise.all([meshfu.store.get('clocks', null), meshfu.store.get('sort', null)]).then(([k, s]) => {
+    if (s && COLS.some((c) => c[0] === s.key) && ['ascending', 'descending'].includes(s.dir)) sort = s
+    heads()
+    if (k) { sw = k.sw; tm = k.tm }
+    laps()
+  })
 </script>

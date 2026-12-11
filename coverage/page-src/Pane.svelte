@@ -24,7 +24,7 @@
   <div class="card">
     <h3>What it assumes</h3>
     {#if v}
-      <p class="small">Estimated out to <strong>{o.range_km} km</strong>, for receivers on the <strong translate="no">{o.preset}</strong> preset in the <strong translate="no">{o.region}</strong> band.</p>
+      <p class="small">{`Estimated out to ${o.range_km} km, for receivers on the ${o.preset} preset in the ${o.region} band.`}</p>
       <p class="small soft">An administrator changes these under Plugin manager, Coverage estimate. A node's own antenna height and power are not known to MeshFu; typical figures stand in, so treat the picture as a guide and confirm it by walking or driving the ground (the Wardrive plugin records what is really heard).</p>
     {:else}<p class="soft">Loading…</p>{/if}
   </div>

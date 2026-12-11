@@ -3,6 +3,9 @@
   // memory grid (every slot, empty ones too) edited in place, the usual keys, and Download from radio / Upload to radio.
   // It reaches MeshFu only through `meshfu`, the page interface (version 2).
   import { flushSync, onDestroy, onMount, tick } from 'svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortTh from '../../lib/SortTh.svelte'
+  import SortPick from '../../lib/SortPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
 
   // ---- CHIRP's columns and value lists (chirp/chirp_common.py)
@@ -71,12 +74,23 @@
   let hidden = $state<string[]>(JSON.parse(localStorage.getItem('meshfu-hh-cols') || '["RxDtcsCode","CrossMode","TStep"]'))
   $effect(() => { localStorage.setItem('meshfu-hh-empty', showEmpty ? '1' : '0'); localStorage.setItem('meshfu-hh-big', big ? '1' : '0'); localStorage.setItem('meshfu-hh-cols', JSON.stringify(hidden)) })
   const cols = $derived(COLS.filter((c) => !hidden.includes(c.key)))
+  // the grid sorts by any column, either way; its own order is the memory slots (Location), as CHIRP shows them.
+  // Memories are edited and moved only in that order: elsewhere a row would jump away under the cursor.
+  const NUMERIC = ['Frequency', 'Offset', 'rToneFreq', 'cToneFreq', 'TStep']
+  const memSort = sorter<number>('handhelds-memories', {
+    loc: { label: 'Location', get: (loc) => loc, kind: 'order' },
+    ...Object.fromEntries(COLS.map((c) => [c.key, NUMERIC.includes(c.key)
+      ? { label: c.title, get: (loc: number) => { const x = tab?.rows[loc]?.[c.key]; return x === undefined || x === '' ? null : +x }, kind: 'number' as const }
+      : { label: c.title, get: (loc: number) => cell(loc, c) }])),
+  }, 'loc')
+  const inSlots = $derived(memSort.natural())
+  const SLOTS_ONLY = 'Sort by Location to edit or move memories.'
   const slots = $derived.by(() => {
     if (!tab) return [] as number[]
     const used = Object.keys(tab.rows).map(Number).sort((a, b) => a - b)
-    if (!showEmpty) return used
+    if (!showEmpty) return memSort.sort(used)
     const last = used.length ? used[used.length - 1] : 0
-    return Array.from({ length: Math.max(last + 25, 128) }, (_, i) => i)
+    return memSort.sort(Array.from({ length: Math.max(last + 25, 128) }, (_, i) => i))
   })
   let cur = $state({ row: 0, col: 0 }), sel = $state(new Set<number>()), anchor = 0
   let editing = $state<{ row: number; col: number; value: string } | null>(null)
@@ -92,7 +106,7 @@
   function focusCell() { tick().then(() => { if (editing) return; gridEl?.querySelector<HTMLElement>(`[data-r="${cur.row}"][data-c="${cur.col}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); gridEl?.focus({ preventScroll: true }) }) }
 
   function startEdit(first?: string) {
-    if (!tab || !canEdit) return
+    if (!tab || !canEdit || !inSlots) return
     const loc = slots[cur.row], c = cols[cur.col], r = tab.rows[loc]
     const value = first !== undefined ? first : r ? String(r[c.key] ?? '') : ''
     // drawn at once and focused at once, so the keys typed right after the first one land in the cell, not on the grid
@@ -131,12 +145,17 @@
     if (!tab) return
     clip = selected.map((loc) => tab!.rows[loc]).filter(Boolean).map((r) => ({ ...r }))
     navigator.clipboard?.writeText(toCsv(clip)).catch(() => {})                         // CHIRP's CSV, for pasting elsewhere
-    status = clip.length ? `Copied ${clip.length} memor${clip.length === 1 ? 'y' : 'ies'}.` : 'Nothing to copy: the selected memories are empty.'
+    status = !clip.length ? 'Nothing to copy: the selected memories are empty.' : clip.length === 1 ? 'Copied 1 memory.' : `Copied ${clip.length} memories.`
   }
-  function clear(locs: number[], what = 'Deleted') { if (!tab || !canEdit) return; remember(); for (const l of locs) delete tab.rows[l]; tab.rows = { ...tab.rows }; status = `${what} ${locs.length} memor${locs.length === 1 ? 'y' : 'ies'}.` }
-  function cut() { copy(); if (clip.length) clear(selected, 'Cut') }
+  function clear(locs: number[], cut = false) {
+    if (!tab || !canEdit || !inSlots) return
+    remember(); for (const l of locs) delete tab.rows[l]; tab.rows = { ...tab.rows }
+    const n = locs.length
+    status = cut ? (n === 1 ? 'Cut 1 memory.' : `Cut ${n} memories.`) : n === 1 ? 'Deleted 1 memory.' : `Deleted ${n} memories.`
+  }
+  function cut() { if (!inSlots) return; copy(); if (clip.length) clear(selected, true) }
   async function paste() {
-    if (!tab || !canEdit) return
+    if (!tab || !canEdit || !inSlots) return
     let rows = clip
     try {                                                                                  // CHIRP CSV text on the clipboard works too
       const text = await navigator.clipboard?.readText?.()
@@ -145,10 +164,10 @@
     if (!rows.length) { status = 'Nothing to paste.'; return }
     const start = slots[cur.row]
     const targets = rows.map((_, i) => start + i)
-    if (targets.some((l) => tab!.rows[l]) && !confirm(`Paste ${rows.length} memor${rows.length === 1 ? 'y' : 'ies'} from ${start} on, over memories that are not empty?`)) return
+    if (targets.some((l) => tab!.rows[l]) && !confirm(rows.length === 1 ? `Paste 1 memory from ${start} on, over memories that are not empty?` : `Paste ${rows.length} memories from ${start} on, over memories that are not empty?`)) return
     remember()
     rows.forEach((r, i) => { tab!.rows[start + i] = { ...DEFAULTS, ...r, Location: String(start + i) } })
-    tab.rows = { ...tab.rows }; sel = new Set(targets); status = `Pasted ${rows.length} memor${rows.length === 1 ? 'y' : 'ies'} at ${start}.`
+    tab.rows = { ...tab.rows }; sel = new Set(targets); status = rows.length === 1 ? `Pasted 1 memory at ${start}.` : `Pasted ${rows.length} memories at ${start}.`
   }
   function parseCsv(text: string) {
     const lines = text.replace(/\r/g, '').split('\n').filter((l) => l.trim())
@@ -163,16 +182,16 @@
     for (const [k, r] of Object.entries(tab.rows)) { const n = +k; const to = n >= from ? n + by : n; if (to >= 0) out[to] = { ...r, Location: String(to) } }
     tab.rows = out
   }
-  function insertAbove() { if (!tab || !canEdit) return; remember(); shift(slots[cur.row], 1); status = `A free memory at ${slots[cur.row]}; the ones after it moved down.` }
+  function insertAbove() { if (!tab || !canEdit || !inSlots) return; remember(); shift(slots[cur.row], 1); status = `A free memory at ${slots[cur.row]}; the ones after it moved down.` }
   function deleteShift() {
-    if (!tab || !canEdit) return
+    if (!tab || !canEdit || !inSlots) return
     remember()
     const locs = [...selected].sort((a, b) => b - a)
     for (const l of locs) { delete tab.rows[l]; shift(l + 1, -1) }
     sel = new Set(); status = `Deleted ${locs.length}; the memories after moved up.`
   }
   function move(by: number) {
-    if (!tab || !canEdit) return
+    if (!tab || !canEdit || !inSlots) return
     const locs = [...selected].sort((a, b) => (by < 0 ? a - b : b - a))
     if (locs.some((l) => l + by < 0)) return
     remember()
@@ -266,7 +285,7 @@
   const stockBlock = $derived(lib.find((b) => b.id === stock))
   function pickStock(id: string) { stock = id; const b = lib.find((x) => x.id === id); stockPick = new Set(b ? b.rows.map((_: any, i: number) => i) : []) }
   function addStock() {
-    if (!tab || !stockBlock) return
+    if (!tab || !stockBlock || !inSlots) return
     const add = stockBlock.rows.filter((_: any, i: number) => stockPick.has(i))
     let at0 = slots[cur.row]
     if (add.some((_: any, i: number) => tab!.rows[at0 + i]) && !confirm(`Put ${add.length} memories from ${at0} on, over memories that are not empty?`)) return
@@ -315,9 +334,9 @@
     progress = null; lastJob = j; load()
     if (j?.state === 'failed') { status = `${busyMsg} did not finish: ${j.error}`; meshfu.say(status); return }
     if (j?.state !== 'done') return
-    if (j.kind === 'read' && j.result?.list) { await openList(j.result.list); status = `${busyMsg}: ${j.result.channels} memories${j.result.model ? ' (' + j.result.model.replace(/_/g, ' ') + ')' : ''}.` }
+    if (j.kind === 'read' && j.result?.list) { await openList(j.result.list); status = j.result.model ? `${busyMsg}: ${j.result.channels} memories (${j.result.model.replace(/_/g, ' ')}).` : `${busyMsg}: ${j.result.channels} memories.` }
     else if (j.kind === 'write' && j.result?.file) { const a = document.createElement('a'); a.href = '/api/handhelds/images/' + j.result.file; a.download = (tab?.name || 'radio') + '.img'; a.click(); status = 'Radio image saved.' }
-    else if (j.kind === 'write') status = `Uploaded ${j.result.written} memories${j.result.problems?.length ? `; ${j.result.problems.length} not taken by this radio (see Radio, Last upload)` : ''}.`
+    else if (j.kind === 'write') status = j.result.problems?.length ? `Uploaded ${j.result.written} memories; ${j.result.problems.length} not taken by this radio (see Radio, Last upload).` : `Uploaded ${j.result.written} memories.`
     else if (j.kind === 'drivers') { models = []; status = j.result.updated ? `Radio drivers updated: CHIRP of ${j.result.date}.` : 'The radio drivers are already the newest published.' }
     else status = `${busyMsg}: done.`
   }
@@ -339,7 +358,7 @@
   let props = $state<any>(null), propsLoc = 0
   function openProps() { if (!tab) return; propsLoc = slots[cur.row]; props = { ...DEFAULTS, Location: String(propsLoc), ...(tab.rows[propsLoc] || {}) }; dialog = 'props' }
   function saveProps() {
-    if (!tab || !canEdit) return
+    if (!tab || !canEdit || !inSlots) return
     if (!props.Frequency || !/^\d+(\.\d+)?$/.test(props.Frequency)) { status = 'A frequency is in MHz, like 146.520.'; return }
     remember(); tab.rows[propsLoc] = { ...props, Location: String(propsLoc) }; tab.rows = { ...tab.rows }; dialog = ''
   }
@@ -354,6 +373,22 @@
     status = `"${findText}" is not in this list.`
   }
   const cell = (loc: number, c: Col) => { const r = tab?.rows[loc]; if (!r) return ''; const x = String(r[c.key] ?? ''); return c.show ? c.show(x) : c.key === 'Power' && !x ? 'High' : x }
+  // the lists on this server (the start screen and the Open dialog: one list, one sort) and the saved copies of radios
+  const listSort = sorter<any>('handhelds-lists', {
+    order: { label: 'List order', get: (l) => (v?.lists || []).indexOf(l), kind: 'order' },
+    name: { label: 'Name', get: (l) => l.name },
+    channels: { label: 'Memories', get: (l) => l.channels, kind: 'number' },
+    owner: { label: 'Owner', get: (l) => l.owner },
+    updated: { label: 'Updated', get: (l) => l.updated, kind: 'time' },
+  }, 'order')
+  const copySort = sorter<any>('handhelds-copies', {
+    model: { label: 'Model', get: (b) => b.model.replace(/_/g, ' ') },
+    t: { label: 'Time', get: (b) => b.t, kind: 'time' },
+    what: { label: 'What', get: (b) => b.what },
+  }, 't')
+  const driversText = (d: any) => (d.models
+    ? (d.source === 'pack' ? `CHIRP of ${d.date || '?'}, ${d.models} models (updated here).` : `CHIRP of ${d.date || '?'}, ${d.models} models (built in).`)
+    : (d.source === 'pack' ? `CHIRP of ${d.date || '?'} (updated here).` : `CHIRP of ${d.date || '?'} (built in).`))
   const isOff = (loc: number, c: Col) => { const r = tab?.rows[loc]; if (!r) return false
     return (c.key === 'rToneFreq' && !['Tone', 'Cross'].includes(r.Tone)) || (c.key === 'cToneFreq' && !['TSQL', 'TSQL-R', 'Cross'].includes(r.Tone)) ||
       (['DtcsCode', 'DtcsPolarity'].includes(c.key) && !['DTCS', 'DTCS-R', 'Cross'].includes(r.Tone)) || (c.key === 'Offset' && (!r.Duplex || r.Duplex === 'off')) }
@@ -370,7 +405,7 @@
             {#if id === 'file'}
               <button onclick={run(newList)}>New <kbd>Ctrl+N</kbd></button>
               <button onclick={run(() => (dialog = 'open'))}>Open… <kbd>Ctrl+O</kbd></button>
-              <button onclick={run(openStock)} disabled={!tab || !canEdit}>Import from stock config…</button>
+              <button onclick={run(openStock)} disabled={!tab || !canEdit || !inSlots}>Import from stock config…</button>
               <hr />
               <button onclick={run(() => save())} disabled={!tab || !canEdit}>Save <kbd>Ctrl+S</kbd></button>
               <button onclick={run(() => { saveName = tab?.name || ''; dialog = 'saveas' })} disabled={!tab}>Save As…</button>
@@ -384,14 +419,14 @@
               <button onclick={run(undo)} disabled={!tab?.undo.length}>Undo <kbd>Ctrl+Z</kbd></button>
               <button onclick={run(redo)} disabled={!tab?.redo.length}>Redo <kbd>Ctrl+Y</kbd></button>
               <hr />
-              <button onclick={run(cut)} disabled={!canEdit}>Cut <kbd>Ctrl+X</kbd></button>
+              <button onclick={run(cut)} disabled={!canEdit || !inSlots}>Cut <kbd>Ctrl+X</kbd></button>
               <button onclick={run(copy)} disabled={!tab}>Copy <kbd>Ctrl+C</kbd></button>
-              <button onclick={run(paste)} disabled={!canEdit}>Paste <kbd>Ctrl+V</kbd></button>
-              <button onclick={run(() => clear(selected))} disabled={!canEdit}>Delete <kbd>Del</kbd></button>
-              <button onclick={run(deleteShift)} disabled={!canEdit}>Delete (and shift up) <kbd>Shift+Del</kbd></button>
-              <button onclick={run(insertAbove)} disabled={!canEdit}>Insert row above <kbd>Ins</kbd></button>
-              <button onclick={run(() => move(-1))} disabled={!canEdit}>Move up <kbd>Ctrl+↑</kbd></button>
-              <button onclick={run(() => move(1))} disabled={!canEdit}>Move down <kbd>Ctrl+↓</kbd></button>
+              <button onclick={run(paste)} disabled={!canEdit || !inSlots}>Paste <kbd>Ctrl+V</kbd></button>
+              <button onclick={run(() => clear(selected))} disabled={!canEdit || !inSlots}>Delete <kbd>Del</kbd></button>
+              <button onclick={run(deleteShift)} disabled={!canEdit || !inSlots}>Delete (and shift up) <kbd>Shift+Del</kbd></button>
+              <button onclick={run(insertAbove)} disabled={!canEdit || !inSlots}>Insert row above <kbd>Ins</kbd></button>
+              <button onclick={run(() => move(-1))} disabled={!canEdit || !inSlots}>Move up <kbd>Ctrl+↑</kbd></button>
+              <button onclick={run(() => move(1))} disabled={!canEdit || !inSlots}>Move down <kbd>Ctrl+↓</kbd></button>
               <hr />
               <button onclick={run(() => { if (tab) sel = new Set(slots.filter((l) => tab!.rows[l])) })} disabled={!tab}>Select all <kbd>Ctrl+A</kbd></button>
               <button onclick={run(() => (dialog = 'find'))} disabled={!tab}>Find…</button>
@@ -430,7 +465,8 @@
   {#if tab}
     <div class="grid" bind:this={gridEl} tabindex="0" role="grid" aria-label="Memories" onkeydown={onKey}>
       <table>
-        <thead><tr><th class="loc">Loc</th>{#each cols as c}<th style="min-width:{c.w}em">{c.title}</th>{/each}</tr></thead>
+        <colgroup><col />{#each cols as c (c.key)}<col style="width:{c.w}em" />{/each}</colgroup>
+        <thead><tr><SortTh s={memSort} key="loc" label="Loc" title="Location" />{#each cols as c (c.key)}<SortTh s={memSort} key={c.key} />{/each}</tr></thead>
         <tbody>
           {#each slots as loc, r (loc)}
             <tr class:sel={sel.has(loc)} class:empty={!tab.rows[loc]}>
@@ -458,21 +494,22 @@
       <h2>Handheld radios</h2>
       <p class="soft">Channel lists for analog handhelds, edited the way CHIRP edits them: they are CHIRP CSV files, so they open in CHIRP and CHIRP's exports open here. Programming a radio transmits nothing; using the channels is the license holder's part.</p>
       <div class="row"><button class="primary" onclick={() => (dialog = 'open')}>Open…</button><button onclick={newList}>New</button>{#if admin}<button onclick={() => openClone('download')}>Download from radio…</button>{/if}</div>
-      {#if v?.lists?.length}<h3>On this server</h3>
-        {#each v.lists as l (l.id)}<button class="plain item" onclick={() => openList(l.id)}><strong translate="no">{l.name}</strong> <span class="soft small">{l.channels} memories · {l.owner || '?'} · {stamp(l.updated)}</span></button>{/each}{/if}
+      {#if v?.lists?.length}<div class="row listhead"><h3 class="grow">On this server</h3><SortPick s={listSort} /></div>
+        {#each listSort.sort(v.lists) as l (l.id)}<button class="plain item" onclick={() => openList(l.id)}><strong translate="no">{l.name}</strong> <span class="soft small">{l.channels} memories · {l.owner || '?'} · {stamp(l.updated)}</span></button>{/each}{/if}
     </div>
   {/if}
 
   <!-- status bar -->
   <div class="statusbar"><span class="grow">{status}</span>{#if progress != null}<progress max="100" value={progress}></progress>{/if}
-    {#if tab}<span>{Object.keys(tab.rows).length} memories{sel.size > 1 ? ` · ${sel.size} selected` : ''}{canEdit ? '' : ' · read only (' + tab.owner + "'s list)"}</span>{/if}</div>
+    {#if tab}{#if !inSlots}<span class="soft">{SLOTS_ONLY}</span>{/if}<span>{`${Object.keys(tab.rows).length} memories`}</span>{#if sel.size > 1}<span>{`${sel.size} selected`}</span>{/if}{#if !canEdit}<span>{`read only (${tab.owner}'s list)`}</span>{/if}{/if}</div>
 
   <!-- right-click menu -->
   {#if ctxMenu}
     <div class="ctx dd" style="left:{ctxMenu.x}px;top:{ctxMenu.y}px" role="menu">
-      <button onclick={run(cut)} disabled={!canEdit}>Cut</button><button onclick={run(copy)}>Copy</button><button onclick={run(paste)} disabled={!canEdit}>Paste</button>
-      <hr /><button onclick={run(() => clear(selected))} disabled={!canEdit}>Delete</button><button onclick={run(deleteShift)} disabled={!canEdit}>Delete (and shift up)</button>
-      <button onclick={run(insertAbove)} disabled={!canEdit}>Insert row above</button><button onclick={run(() => move(-1))} disabled={!canEdit}>Move up</button><button onclick={run(() => move(1))} disabled={!canEdit}>Move down</button>
+      <button onclick={run(cut)} disabled={!canEdit || !inSlots}>Cut</button><button onclick={run(copy)}>Copy</button><button onclick={run(paste)} disabled={!canEdit || !inSlots}>Paste</button>
+      <hr /><button onclick={run(() => clear(selected))} disabled={!canEdit || !inSlots}>Delete</button><button onclick={run(deleteShift)} disabled={!canEdit || !inSlots}>Delete (and shift up)</button>
+      <button onclick={run(insertAbove)} disabled={!canEdit || !inSlots}>Insert row above</button><button onclick={run(() => move(-1))} disabled={!canEdit || !inSlots}>Move up</button><button onclick={run(() => move(1))} disabled={!canEdit || !inSlots}>Move down</button>
+      {#if !inSlots}<div class="sub">{SLOTS_ONLY}</div>{/if}
       <hr /><button onclick={run(openProps)}>Properties…</button>
     </div>
   {/if}
@@ -484,8 +521,8 @@
       {#if dialog === 'open'}
         <h3>Open</h3>
         <label class="button">From this computer (CHIRP .img or .csv)…<input type="file" accept=".img,.csv,text/csv" hidden bind:this={fileInput} onchange={openFile} /></label>
-        <div class="sub">Saved on this server</div>
-        <div class="listbox">{#each v?.lists || [] as l (l.id)}<button class="plain item" onclick={() => { dialog = ''; openList(l.id) }}><strong translate="no">{l.name}</strong> <span class="soft small">{l.channels} memories · {l.owner || '?'} · {stamp(l.updated)}</span></button>{:else}<p class="soft">None yet.</p>{/each}</div>
+        <div class="row"><div class="sub grow">Saved on this server</div>{#if v?.lists?.length}<SortPick s={listSort} />{/if}</div>
+        <div class="listbox">{#each listSort.sort(v?.lists || []) as l (l.id)}<button class="plain item" onclick={() => { dialog = ''; openList(l.id) }}><strong translate="no">{l.name}</strong> <span class="soft small">{l.channels} memories · {l.owner || '?'} · {stamp(l.updated)}</span></button>{:else}<p class="soft">None yet.</p>{/each}</div>
         <div class="row end"><button onclick={() => (dialog = '')}>Cancel</button></div>
       {:else if dialog === 'saveas'}
         <h3>Save As</h3>
@@ -493,9 +530,9 @@
         <div class="row end"><button onclick={() => (dialog = '')}>Cancel</button><button class="primary" disabled={!saveName.trim()} onclick={() => { dialog = ''; save(saveName.trim()) }}>Save</button></div>
       {:else if dialog === 'stock'}
         <h3>Import from stock config</h3>
-        <select bind:value={stock} onchange={(e) => pickStock(e.currentTarget.value)}>{#each lib as b}<option value={b.id}>{b.name} ({b.rows.length}){b.custom ? ' · added on this server' : ''}</option>{/each}</select>
+        <select bind:value={stock} onchange={(e) => pickStock(e.currentTarget.value)}>{#each lib as b}<option value={b.id}>{b.custom ? `${b.name} (${b.rows.length}) · added on this server` : `${b.name} (${b.rows.length})`}</option>{/each}</select>
         {#if stockBlock}<p class="small soft">{stockBlock.note}</p>
-          <div class="listbox">{#each stockBlock.rows as r, i}<label class="pick small"><input type="checkbox" checked={stockPick.has(i)} onchange={(e) => { const x = new Set(stockPick); e.currentTarget.checked ? x.add(i) : x.delete(i); stockPick = x }} /> <span translate="no">{r.Name}</span> <span class="soft">{(+r.Frequency).toFixed(4)}{r.Duplex === 'off' ? ' · receive only' : ''}</span></label>{/each}</div>
+          <div class="listbox">{#each stockBlock.rows as r, i}<label class="pick small"><input type="checkbox" checked={stockPick.has(i)} onchange={(e) => { const x = new Set(stockPick); e.currentTarget.checked ? x.add(i) : x.delete(i); stockPick = x }} /> <span translate="no">{r.Name}</span> <span class="soft">{r.Duplex === 'off' ? `${(+r.Frequency).toFixed(4)} · receive only` : (+r.Frequency).toFixed(4)}</span></label>{/each}</div>
           <p class="small soft">Added from memory {tab ? slots[cur.row] : 0} on (the selected memory).</p>{/if}
         <div class="row end"><button onclick={() => (dialog = '')}>Cancel</button><button class="primary" disabled={!stockPick.size} onclick={addStock}>Add {stockPick.size}</button></div>
       {:else if dialog === 'clone'}
@@ -503,20 +540,21 @@
         <label>Port<select bind:value={port}>{#each ports as p}<option value={p.device}>{p.name}</option>{:else}<option value="">No programming cable found</option>{/each}</select></label>
         <label>Vendor<select bind:value={vendor} onchange={() => (model = '')}><option value="">Choose…</option>{#each vendors as x}<option value={x}>{x}</option>{/each}</select></label>
         <label>Model<select bind:value={model}><option value="">Choose…</option>{#each vmodels as m (m.id)}<option value={m.id}>{m.model}{m.variant ? ' ' + m.variant : ''}</option>{/each}</select></label>
-        <p class="small soft">Plug the cable into the server and the radio, turn the radio on and the volume up. {cloneKind === 'upload' ? 'The radio is read first and that copy is kept, so it can be put back.' : 'Nothing on the radio changes.'}</p>
+        <p class="small soft">{cloneKind === 'upload' ? 'Plug the cable into the server and the radio, turn the radio on and the volume up. The radio is read first and that copy is kept, so it can be put back.' : 'Plug the cable into the server and the radio, turn the radio on and the volume up. Nothing on the radio changes.'}</p>
         <div class="row end"><button onclick={() => (dialog = '')}>Cancel</button><button class="primary" disabled={!model || !port} onclick={clone}>OK</button></div>
       {:else if dialog === 'props' && props}
         <h3>Memory {props.Location}</h3>
-        <div class="form">{#each COLS as c}<label>{c.title}{#if c.opts}<select bind:value={props[c.key]} disabled={!canEdit}>{#each c.opts as o}<option value={o}>{o || '(none)'}</option>{/each}</select>{:else}<input bind:value={props[c.key]} disabled={!canEdit} placeholder={c.hint || ''} />{/if}</label>{/each}</div>
-        <div class="row end"><button onclick={() => (dialog = '')}>Cancel</button><button class="primary" disabled={!canEdit} onclick={saveProps}>OK</button></div>
+        <div class="form">{#each COLS as c}<label>{c.title}{#if c.opts}<select bind:value={props[c.key]} disabled={!canEdit || !inSlots}>{#each c.opts as o}<option value={o}>{o || '(none)'}</option>{/each}</select>{:else}<input bind:value={props[c.key]} disabled={!canEdit || !inSlots} placeholder={c.hint || ''} />{/if}</label>{/each}</div>
+        {#if !inSlots}<p class="small soft">{SLOTS_ONLY}</p>{/if}
+        <div class="row end"><button onclick={() => (dialog = '')}>Cancel</button><button class="primary" disabled={!canEdit || !inSlots} onclick={saveProps}>OK</button></div>
       {:else if dialog === 'find'}
         <h3>Find</h3>
         <input bind:value={findText} placeholder="A name, frequency or comment" onkeydown={(e) => e.key === 'Enter' && find()} />
         <div class="row end"><button onclick={() => (dialog = '')}>Close</button><button class="primary" onclick={find}>Find next</button></div>
       {:else if dialog === 'copies'}
-        <h3>Saved copies of radios</h3>
+        <div class="row"><h3 class="grow">Saved copies of radios</h3>{#if v?.backups?.length}<SortPick s={copySort} />{/if}</div>
         <p class="small soft">Taken every time a radio is read, or before it is written. The newest 60 are kept. "Save as image" writes the open list into a copy of that radio's image: a .img file CHIRP opens.</p>
-        <div class="listbox">{#each v?.backups || [] as b (b.file)}
+        <div class="listbox">{#each copySort.sort(v?.backups || []) as b (b.file)}
           <div class="row line small"><div class="grow">{b.model.replace(/_/g, ' ')} · {stamp(b.t)}<div class="soft">{b.what}</div></div>
             <a class="button" href={`/api/handhelds/backups/${b.file}`} download>Download</a>
             <button disabled={!tab?.id} onclick={() => saveImage(b)}>Save as image</button>
@@ -525,7 +563,7 @@
         <div class="row end"><button onclick={() => (dialog = '')}>Close</button></div>
       {:else if dialog === 'drivers'}
         <h3>Radio drivers</h3>
-        {#if v?.drivers}<p class="small">CHIRP of {v.drivers.date || '?'}{v.drivers.models ? `, ${v.drivers.models} models` : ''} ({v.drivers.source === 'pack' ? 'updated here' : 'built in'}).</p>{/if}
+        {#if v?.drivers}<p class="small">{driversText(v.drivers)}</p>{/if}
         <div class="row"><button onclick={checkDrivers}>Check for an update</button>
           {#if check}{#if check.newer}<span class="small">CHIRP of {check.available.date} is available ({check.available.models} models, tested).</span><button class="primary" onclick={updateDrivers}>Update</button>{:else}<span class="small soft">These are the newest published drivers.</span>{/if}{/if}</div>
         {#if v?.drivers?.previous}<button onclick={undoDrivers}>Go back to CHIRP of {v.drivers.previous.date}</button>{/if}
@@ -555,16 +593,16 @@
   .tab.on { background: var(--panel); font-weight: 600; } .x { border: 0; background: none; padding: 0 0.3em; color: var(--soft); }
   .grid { flex: 1; overflow: auto; outline: none; min-height: 0; }
   table { border-collapse: collapse; white-space: nowrap; }
-  th, td { border: 1px solid var(--line); padding: 0.1em 0.45em; text-align: left; height: 1.6em; }
-  thead th { position: sticky; top: 0; background: var(--panel); z-index: 2; font-weight: 600; }
+  table :global(th), td { border: 1px solid var(--line); padding: 0.1em 0.45em; text-align: left; height: 1.6em; }
+  thead :global(th) { position: sticky; top: 0; background: var(--panel); z-index: 2; font-weight: 600; }
   th.loc { position: sticky; left: 0; background: var(--panel); z-index: 1; text-align: right; min-width: 3em; cursor: default; user-select: none; }
-  thead th.loc { z-index: 3; }
+  thead :global(th:first-child) { left: 0; z-index: 3; text-align: right; min-width: 3em; }
   tr.empty td { color: var(--soft); } tr.sel td, tr.sel th.loc { background: rgba(67, 140, 255, 0.18); }
   td.cur { outline: 2px solid var(--accent); outline-offset: -2px; } td.off span { opacity: 0.4; }
   td { cursor: cell; } td .ed { width: 100%; min-width: 4em; padding: 0 0.2em; font: inherit; border: 0; background: var(--bg); color: var(--ink); }
   .statusbar { display: flex; gap: 1em; align-items: center; padding: 0.25em 0.6em; border-top: 1px solid var(--line); background: var(--panel); font-size: 0.85em; }
   .statusbar progress { width: 12em; }
-  .start { padding: 1.2em; max-width: 50em; overflow-y: auto; } .start .row { gap: 0.5em; margin: 0.8em 0; }
+  .start { padding: 1.2em; max-width: 50em; overflow-y: auto; } .start .row { gap: 0.5em; margin: 0.8em 0; } .start .listhead { margin: 1em 0 0.3em; } .listhead h3 { margin: 0; }
   .item { display: flex; gap: 0.6em; align-items: baseline; width: 100%; text-align: left; padding: 0.35em 0.5em; border-radius: 4px; } .item:hover { background: rgba(127,127,127,0.12); }
   .veil { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 40; }
   .dlg { position: fixed; z-index: 41; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(38em, 94vw); max-height: 88vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 1em; display: flex; flex-direction: column; gap: 0.5em; }

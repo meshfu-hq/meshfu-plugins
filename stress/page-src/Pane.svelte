@@ -2,6 +2,8 @@
   // The Network stress test plugin's pane: pick a radio and the nodes of a private channel, run the test, read the result.
   // (a plugin now: it reaches MeshFu only through `meshfu`, the page interface, version 2)
   import { onMount } from 'svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortTh from '../../lib/SortTh.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (p: string, m = 'GET', b?: any) => meshfu.api(p, m, b)
   const say = (t: string) => meshfu.say(t), clock = (t: number) => meshfu.format.clock(t)
@@ -37,6 +39,17 @@
     const out = await attempt(() => api('/api/stress', 'POST', { radio: rid, nodes: chosen, kind, rounds, gap_s: gap }))
     if (out) v = out
   }
+  // the result table sorts by any column, either way; verdicts go from the best to the worst
+  const RANK: Record<string, number> = { 'Stable': 0, 'Mostly stable': 1, 'Mostly stable (slow)': 2, 'Unstable': 3, 'Unreliable': 4, 'Unreachable': 5 }
+  const resultSort = sorter<any>('stress-results', {
+    node: { label: 'Node', get: (n) => nodeName(v?.radio, n.node_id) },
+    verdict: { label: 'Verdict', get: (n) => RANK[n.verdict], kind: 'number' },
+    answered: { label: 'Answered', get: (n) => n.answered, kind: 'number' },
+    rate: { label: 'Rate', get: (n) => n.rate, kind: 'number' },
+    median: { label: 'Median', get: (n) => n.median_s, kind: 'number' },
+    worst: { label: 'Worst', get: (n) => n.worst_s, kind: 'number' },
+    hops: { label: 'Hops', get: (n) => n.hops, kind: 'number' },
+  }, 'node')
   const color = (w: string) => (w.startsWith('Stable') ? 'var(--ok)' : w.startsWith('Mostly') ? '#b7950b' : w === 'No data' ? 'var(--soft)' : 'var(--bad)')
   function csv() {
     const q = (x: unknown) => '"' + String(x ?? '').replace(/"/g, '""') + '"'
@@ -82,9 +95,9 @@
       </div>
       {#if v.note}<p class="small soft">{v.note}</p>{/if}
       <table>
-        <thead><tr><th>Node</th><th>Verdict</th><th>Answered</th><th>Rate</th><th>Median</th><th>Worst</th><th>Hops</th></tr></thead>
+        <thead><tr><SortTh s={resultSort} key="node" /><SortTh s={resultSort} key="verdict" /><SortTh s={resultSort} key="answered" /><SortTh s={resultSort} key="rate" /><SortTh s={resultSort} key="median" /><SortTh s={resultSort} key="worst" /><SortTh s={resultSort} key="hops" /></tr></thead>
         <tbody>
-          {#each v.nodes as n (n.node_id)}
+          {#each resultSort.sort(v.nodes) as n (n.node_id)}
             <tr><td><button class="link" onclick={() => meshfu.open({ node: { radio: v.radio, id: n.node_id } })}>{nodeName(v.radio, n.node_id)}</button></td>
               <td style="color:{color(n.verdict)};font-weight:600">{n.verdict}</td><td>{n.answered} of {n.sent}</td><td>{n.rate ?? '–'}{n.rate != null ? '%' : ''}</td>
               <td>{n.median_s ?? '–'}{n.median_s != null ? ' s' : ''}</td><td>{n.worst_s ?? '–'}{n.worst_s != null ? ' s' : ''}</td><td>{n.hops ?? '–'}</td></tr>
@@ -102,6 +115,6 @@
   .nodes { display: flex; flex-wrap: wrap; gap: 0.2em 1em; max-height: 12em; overflow-y: auto; padding: 0.4em 0; }
   .tick { display: inline-flex; gap: 0.3em; align-items: center; color: var(--ink); margin: 0; min-width: 0; } .tick input { width: auto; }
   .sum { gap: 2em; margin: 0.8em 0; } .big { font-size: 1.7em; font-weight: 600; }
-  table { border-collapse: collapse; width: 100%; } th { text-align: left; font-weight: normal; color: var(--soft); font-size: 0.85em; } td, th { padding: 0.3em 0.8em 0.3em 0; border-bottom: 1px solid var(--line); }
+  table { border-collapse: collapse; width: 100%; } table :global(th) { text-align: left; font-weight: normal; color: var(--soft); font-size: 0.85em; } td, table :global(th) { padding: 0.3em 0.8em 0.3em 0; border-bottom: 1px solid var(--line); }
   .link { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
 </style>

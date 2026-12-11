@@ -2,14 +2,14 @@
   "manifest": 2,
   "id": "radio-meshtastic",
   "name": "Meshtastic radios",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 2,
   "meshfu": ">=0.99",
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
   "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-meshtastic",
-  "about": "Meshtastic radios over USB, the network or Bluetooth",
+  "about": "Meshtastic radios over USB, the network or Bluetooth, with push-to-talk voice that stock Meshtastic's Audio module hears",
   "icon": "📡",
   "kind": [
     "driver"

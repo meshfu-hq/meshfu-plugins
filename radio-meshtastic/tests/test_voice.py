@@ -1,0 +1,111 @@
+"""Push-to-talk voice as stock Meshtastic's Audio module does it: the packets are the firmware's own (header c0 de c2
+and the Codec2 mode, then whole frames, 228 bytes at 1300 bit/s), what is heard is played, what cannot be is said, and
+voice is not sent where the firmware would not play it."""
+import base64
+import numpy as np
+import pytest
+from meshfu.drivers.base import RadioError
+from mfdrv_meshtastic import voice as V
+from mfdrv_meshtastic.meshtastic_driver import MeshtasticDriver
+
+
+def tone(seconds, hz=300):
+    t = np.arange(int(seconds * V.RATE)) / V.RATE
+    return (np.sin(2 * np.pi * hz * t) * 8000).astype("<i2").tobytes()
+
+
+def test_packets_are_the_firmwares_own():
+    s = V.Sender()
+    out = []
+    pcm = tone(3.3)
+    for i in range(0, len(pcm), 5120):
+        out += s.add(pcm[i:i + 5120])
+    out += s.end()
+    assert [len(p) for p in out[:2]] == [228, 228] and 4 < len(out[-1]) < 228      # 4 + 32 frames of 7 bytes, then the rest
+    assert all(p[:4] == b"\xc0\xde\xc2\x04" for p in out)                          # Codec2 1300: the firmware's setting 5, minus one
+    heard = [V.read_payload(p) for p in out]
+    assert {b for b, _ in heard} == {1300}
+    assert abs(sum(len(pcm) for _, pcm in heard) / 2 / V.RATE - 3.3) < 0.05
+
+
+def test_every_mode_the_firmware_sends_is_played_but_the_old_ones():
+    import pycodec2
+    for mode, bitrate in V.MODES.items():
+        c = pycodec2.Codec2(bitrate)
+        frames = b"".join(bytes(c.encode(np.frombuffer(tone(c.samples_per_frame() / V.RATE), dtype="<i2").astype(np.int16))) for _ in range(3))
+        got, pcm = V.read_payload(V.MAGIC + bytes([mode]) + frames)
+        assert got == bitrate and len(pcm) == 3 * c.samples_per_frame() * 2
+    with pytest.raises(V.VoiceError, match="1300 or 1200"):
+        V.read_payload(V.MAGIC + b"\x06" + b"\0" * 8)                              # the firmware's default "700"
+    with pytest.raises(V.VoiceError):
+        V.read_payload(b"text, not voice")
+
+
+def test_where_voice_may_be_sent():
+    assert V.may_send({"region": "US", "use_preset": True, "modem_preset": "SHORT_FAST"}) is None
+    assert V.may_send({"region": "US", "use_preset": True, "modem_preset": "MEDIUM_FAST"}) is None
+    assert "too slow" in V.may_send({"region": "US", "use_preset": True, "modem_preset": "LONG_FAST"})
+    assert "EU_868" in V.may_send({"region": "EU_868", "use_preset": True, "modem_preset": "SHORT_FAST"})
+    assert V.may_send({"region": "US", "use_preset": False, "bandwidth": 250, "spread_factor": 7, "coding_rate": 5}) is None
+    long_ = V.Sender()
+    with pytest.raises(V.VoiceError, match="60 seconds"):
+        long_.add(tone(V.MAX_SECONDS + 1))
+
+
+class Iface:
+    """A stand-in radio: its LoRa settings, and what would go on the air."""
+    def __init__(self, preset="SHORT_FAST", region="US"):
+        from meshtastic.protobuf import config_pb2
+        L = config_pb2.Config.LoRaConfig
+        self.localNode = type("N", (), {})()
+        from meshtastic.protobuf import localonly_pb2
+        self.localNode.localConfig = localonly_pb2.LocalConfig()
+        self.localNode.localConfig.lora.region = L.RegionCode.Value(region)
+        self.localNode.localConfig.lora.use_preset = True
+        self.localNode.localConfig.lora.modem_preset = L.ModemPreset.Value(preset)
+        self.sent = []
+
+    def sendData(self, data, **kw):
+        self.sent.append((bytes(data), kw))
+        return type("P", (), {"id": len(self.sent)})()
+
+
+def driver(iface):
+    events = []
+    d = MeshtasticDriver("tcp:127.0.0.1:4403", lambda ev, data=None: events.append((ev, data)))
+    d.iface, d.state, d.my_num, d.me = iface, "connected", 0x1234, {"id": "!00001234"}
+    return d, events
+
+
+def test_the_driver_sends_and_hears_voice():
+    iface = Iface()
+    d, events = driver(iface)
+    assert d.ptt_check()["ok"]
+    d.ptt_begin(channel=1)
+    pcm = tone(2.0)
+    for i in range(0, len(pcm), 5120):
+        d.ptt_audio(base64.b64encode(pcm[i:i + 5120]).decode())
+    done = d.ptt_end()
+    assert done["sent"] == len(iface.sent) == 2 and done["seconds"] == 2.0
+    data, kw = iface.sent[0]
+    assert len(data) == 228 and kw["portNum"] == 9 and kw["channelIndex"] == 1 and kw["wantAck"] is False and kw["priority"] == 127
+    assert kw["destinationId"] == 0xFFFFFFFF
+    with pytest.raises(RadioError, match="Press the button"):
+        d.ptt_audio("AAAA")
+    # heard: the same packets from another node become sound for the page
+    for data, _ in iface.sent:
+        d._on_receive({"from": 0xBEEF, "to": 0xFFFFFFFF, "channel": 1, "id": 7, "decoded": {"portnum": "AUDIO_APP", "payload": data}})
+    heard = [e for k, e in events if k == "ptt"]
+    assert len(heard) == 2 and heard[0]["from"] == "!0000beef" and heard[0]["bitrate"] == 1300 and heard[0]["ms"] == 1280
+    assert sum(len(base64.b64decode(e["pcm"])) for e in heard) // 2 >= 2 * V.RATE
+    d._on_receive({"from": 0xBEEF, "to": 0xFFFFFFFF, "decoded": {"portnum": "AUDIO_APP", "payload": V.MAGIC + b"\x06" + b"\0" * 4}})
+    assert "1300 or 1200" in [e for k, e in events if k == "ptt"][-1]["error"]
+
+
+def test_the_driver_refuses_where_the_firmware_would_not_play():
+    for iface, why in ((Iface("LONG_FAST"), "too slow"), (Iface("SHORT_FAST", "EU_868"), "EU_868")):
+        d, _ = driver(iface)
+        assert not d.ptt_check()["ok"]
+        with pytest.raises(RadioError, match=why):
+            d.ptt_begin()
+        assert not iface.sent

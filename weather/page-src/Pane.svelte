@@ -2,6 +2,8 @@
   // The Weather plugin's pane: the warnings in force and the settings. Its layers are drawn on the map (Layers).
   // (a plugin now: it reaches MeshFu only through `meshfu`, the page interface, version 2)
   import { onMount } from 'svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortPick from '../../lib/SortPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
@@ -22,6 +24,15 @@
     if (await attempt(() => api('/api/weather', 'PUT', body))) { say('Saved.'); await load() }
   }
   const when = (iso: string | null) => (iso ? clock(Date.parse(iso) / 1000) : '')
+  // the warnings sort by anything they show, either way (the most severe first, as the server lists them)
+  const SEV: Record<string, number> = { Extreme: 4, Severe: 3, Moderate: 2, Minor: 1 }
+  const warnSort = sorter<any>('weather-warnings', {
+    event: { label: 'Event', get: (a) => a.event },
+    severity: { label: 'Severity', get: (a) => SEV[a.severity] ?? 0, kind: 'number' },
+    area: { label: 'Area', get: (a) => a.area },
+    ends: { label: 'Until', get: (a) => (a.ends ? Date.parse(a.ends) / 1000 : null), kind: 'time' },
+    where: { label: 'Where', get: (a) => a.where },
+  }, 'severity', 'desc')
   function showOnMap(a: any) {
     meshfu.map.layer('warning', { data: { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: a.shape }] }, style: [{ type: 'fill', paint: { 'fill-color': '#c0392b', 'fill-opacity': 0.2 } }, { type: 'line', paint: { 'line-color': '#c0392b', 'line-width': 2.5 } }] })
     const ring = a.shape.type === 'Polygon' ? a.shape.coordinates[0] : a.shape.coordinates[0][0]
@@ -36,7 +47,7 @@
 
   <div class="card">
     <h3>Map overlays</h3>
-    <p>Weather overlays are turned on from <strong>Layers</strong> on the map: precipitation radar, precipitation in the last hour, temperature, wind, and watches and warnings. "Weather here" on the map gives the forecast at the center of the map.</p>
+    <p>Weather overlays are turned on from "Layers" on the map: precipitation radar, precipitation in the last hour, temperature, wind, and watches and warnings. "Weather here" on the map gives the forecast at the center of the map.</p>
     {#if w}
       <label for="wf">Forecast service</label>
       <select id="wf" value={w.conf.forecast} disabled={!admin} onchange={(e) => save({ forecast: e.currentTarget.value })}>
@@ -51,7 +62,7 @@
   </div>
 
   <div class="card">
-    <h3>Active warnings</h3>
+    <div class="row"><h3 class="grow">Active warnings</h3>{#if w?.alerts?.length > 1}<SortPick s={warnSort} />{/if}</div>
     {#if admin}
       <form class="row" onsubmit={(e) => { e.preventDefault(); save({ areas: areas.split(/[\s,]+/).filter(Boolean) }) }}>
         <input bind:value={areas} placeholder="Areas, for example: KS CO" aria-label="Areas" class="grow" /><button>Save areas</button>
@@ -61,9 +72,9 @@
     {#if !w}<p class="soft">{busy ? 'Loading…' : 'No data yet.'}</p>
     {:else}
       {#each w.problems as p}<p class="bad small">Could not load warnings for {p}</p>{/each}
-      {#if !w.conf.areas.length}<p class="soft">No area selected{admin ? '' : '. An administrator can select one'}.</p>
+      {#if !w.conf.areas.length}<p class="soft">{admin ? 'No area selected.' : 'No area selected. An administrator can select one.'}</p>
       {:else if !w.alerts.length && !w.problems.length}<p class="soft">No active warnings for {w.conf.areas.join(', ')}.</p>{/if}
-      {#each w.alerts as a (a.id)}
+      {#each warnSort.sort(w.alerts) as a (a.id)}
         <details class="alert sev-{(a.severity || '').toLowerCase()}">
           <summary><strong>{a.event}</strong> <span class="small soft">{a.severity} · {a.area}{a.ends ? ' · until ' + when(a.ends) : ''}</span><div class="small">{a.where}</div></summary>
           {#if a.headline}<p><strong>{a.headline}</strong></p>{/if}

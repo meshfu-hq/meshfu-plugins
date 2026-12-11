@@ -9,9 +9,16 @@ const ABOUT = 'An estimate from terrain and typical hardware figures, for up to 
 
 function note(est: any, mode: string) {
   if (!est.nodes) return 'No nodes with a position in or near this view.'
-  return `${est.nodes} node${est.nodes === 1 ? '' : 's'} included` + (est.unknown_hw ? `; ${est.unknown_hw} with unknown hardware (22 dBm, 2 dBi assumed)` : '')
-    + (est.no_terrain ? `; ${est.no_terrain} without elevation data (flat land assumed)` : '') + '.'
-    + (mode === 'hops' ? ` Counted from ${origin ? origin.split('|').slice(1).join('|') : 'the home base'}; ${Object.keys(est.hops || {}).length} nodes reachable.` : '')
+  // whole sentences, one per fact, so each can be translated (" · " keeps them apart)
+  const from = origin ? origin.split('|').slice(1).join('|') : ''
+  const reach = Object.keys(est.hops || {}).length
+  return [
+    est.nodes === 1 ? '1 node included.' : `${est.nodes} nodes included.`,
+    est.unknown_hw ? (est.unknown_hw === 1 ? '1 of them has unknown hardware: 22 dBm and 2 dBi assumed.' : `${est.unknown_hw} of them have unknown hardware: 22 dBm and 2 dBi assumed.`) : '',
+    est.no_terrain ? (est.no_terrain === 1 ? '1 of them has no elevation data: flat land assumed.' : `${est.no_terrain} of them have no elevation data: flat land assumed.`) : '',
+    mode === 'hops' ? (from ? `Counted from ${from}.` : 'Counted from the home base.') : '',
+    mode === 'hops' ? (reach === 1 ? '1 node reachable.' : `${reach} nodes reachable.`) : '',
+  ].filter(Boolean).join(' · ')
 }
 
 export function register(meshfu: any) {

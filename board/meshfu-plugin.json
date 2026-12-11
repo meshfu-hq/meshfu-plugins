@@ -2,7 +2,7 @@
   "manifest": 2,
   "id": "board",
   "name": "Bulletin board",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 2,
   "meshfu": ">=0.99",
   "machine": "any",

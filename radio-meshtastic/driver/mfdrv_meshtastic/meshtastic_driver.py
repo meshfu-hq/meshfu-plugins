@@ -8,11 +8,12 @@ import base64, os, re, threading, time
 
 from meshfu.drivers.base import Driver, RadioError, fingerprint
 from . import meshtastic_settings as S
+from . import voice as V
 
 BROADCAST = 0xFFFFFFFF
 MAX_CHANNELS = 8
 DEFAULT_KEY = bytes.fromhex("d4f1bb3a20290759f0bcffabcf4e6901")   # the well-known key behind the one-byte "default" settings
-PORT_KIND = {"TEXT_MESSAGE_APP": "text", "POSITION_APP": "position", "NODEINFO_APP": "nodeinfo", "TELEMETRY_APP": "telemetry",
+PORT_KIND = {"AUDIO_APP": "voice", "TEXT_MESSAGE_APP": "text", "POSITION_APP": "position", "NODEINFO_APP": "nodeinfo", "TELEMETRY_APP": "telemetry",
              "ROUTING_APP": "routing", "TRACEROUTE_APP": "traceroute", "NEIGHBORINFO_APP": "neighbors", "WAYPOINT_APP": "waypoint",
              "STORE_FORWARD_APP": "store_forward", "RANGE_TEST_APP": "range_test", "ADMIN_APP": "admin", "MAP_REPORT_APP": "map_report",
              "ATAK_PLUGIN": "atak", "ATAK_FORWARDER": "atak", "DETECTION_SENSOR_APP": "detection", "PAXCOUNTER_APP": "paxcounter"}
@@ -159,7 +160,8 @@ def nodedb_facts(n):
 class MeshtasticDriver(Driver):
     protocol, title, mark = "meshtastic", "Meshtastic", "MT"
     capabilities = ("channels", "direct", "position", "acks", "replies", "reactions", "telemetry", "mqtt_marks", "waypoints", "store_forward")
-    extras = ("send_waypoint", "delete_waypoint", "store_forward_history", "remote_sections", "remote_settings", "remote_set", "remote_action", "silence")
+    extras = ("send_waypoint", "delete_waypoint", "store_forward_history", "remote_sections", "remote_settings", "remote_set", "remote_action", "silence",
+              "ptt_check", "ptt_begin", "ptt_audio", "ptt_end")
     max_text = 200
     key_lengths, max_name, slots_shift = (0, 1, 16, 32), 11, True
     DEFAULT_PRECISION = 12                  # a new channel shares the position to within about 6 km until told otherwise
@@ -234,6 +236,83 @@ class MeshtasticDriver(Driver):
                 self.emit("packet", ev)
         except Exception as e:
             self.emit("log", {"level": "warning", "text": "packet not read: %s" % e})
+        d = packet.get("decoded") or {}
+        if d.get("portnum") == "AUDIO_APP" and packet.get("from") not in (None, self.my_num):
+            self._heard_voice(packet, d)
+
+    # ---- push-to-talk voice, as stock Meshtastic's Audio module does it (voice.py)
+    def _heard_voice(self, packet, d):
+        """A voice packet heard: its sound (16-bit PCM, 8 kHz) for the page to play, or why it cannot be played."""
+        ev = {"from": node_id(packet["from"]), "channel": packet.get("channel", 0) or 0, "t": time.time(), "packet_id": packet.get("id")}
+        try:
+            bitrate, pcm = V.read_payload(d.get("payload") or b"")
+            ev.update(bitrate=bitrate, pcm=base64.b64encode(pcm).decode(), ms=len(pcm) * 1000 // (2 * V.RATE))
+        except V.VoiceError as e:
+            ev["error"] = str(e)
+        self.emit("ptt", ev)
+
+    def _lora(self):
+        """The radio's LoRa settings by name: region, preset or bandwidth, spreading factor and coding rate."""
+        from meshtastic.protobuf import config_pb2
+        lc = self._iface().localNode.localConfig.lora
+        L = config_pb2.Config.LoRaConfig
+        return {"region": L.RegionCode.Name(lc.region), "use_preset": bool(lc.use_preset), "modem_preset": L.ModemPreset.Name(lc.modem_preset),
+                "bandwidth": lc.bandwidth, "spread_factor": lc.spread_factor, "coding_rate": lc.coding_rate}
+
+    def ptt_check(self):
+        """Whether this radio may send voice now: {ok, why, kbps, max_s}."""
+        lora = self._lora()
+        why = V.may_send(lora)
+        return {"ok": why is None, "why": why or "", "kbps": V.channel_kbps(lora), "max_s": V.MAX_SECONDS}
+
+    def ptt_begin(self, channel=0):
+        """The button pressed: voice to everyone on a channel follows with ptt_audio, until ptt_end."""
+        why = V.may_send(self._lora())
+        if why:
+            raise RadioError(why)
+        ch = int(channel or 0)
+        if not 0 <= ch <= 7:
+            raise RadioError("No such channel.")
+        try:
+            self._ptt = {"channel": ch, "sender": V.Sender(), "sent": 0}
+        except V.VoiceError as e:
+            raise RadioError(str(e))
+        return {"ok": True, "max_s": V.MAX_SECONDS}
+
+    def ptt_audio(self, pcm):
+        """More sound while the button is held (base64 of 16-bit PCM at 8 kHz): each full packet goes out at once."""
+        p = getattr(self, "_ptt", None)
+        if not p:
+            raise RadioError("Press the button first.")
+        try:
+            data = base64.b64decode(pcm or "")
+            out = p["sender"].add(data[: len(data) // 2 * 2])
+        except V.VoiceError as e:
+            self.ptt_end()
+            raise RadioError(str(e))
+        except ValueError:
+            raise RadioError("That is not sound.")
+        for payload in out:
+            self._send_voice(p, payload)
+        return {"sent": p["sent"], "seconds": round(p["sender"].seconds, 1)}
+
+    def ptt_end(self):
+        """The button let go: what is left goes out as a last, shorter packet."""
+        p = getattr(self, "_ptt", None)
+        self._ptt = None
+        if not p:
+            return {"sent": 0}
+        for payload in p["sender"].end():
+            self._send_voice(p, payload)
+        return {"sent": p["sent"], "seconds": round(p["sender"].seconds, 1)}
+
+    def _send_voice(self, p, payload):
+        from meshtastic.protobuf import mesh_pb2
+        pkt = self._iface().sendData(payload, destinationId=BROADCAST, portNum=V.PORT, wantAck=False, channelIndex=p["channel"],
+                                     priority=mesh_pb2.MeshPacket.Priority.MAX)
+        p["sent"] += 1
+        self.emit("packet", {"t": time.time(), "dir": "tx", "src": self.me["id"], "dst": "^all", "channel": p["channel"], "kind": "voice",
+                             "packet_id": getattr(pkt, "id", None), "bytes": len(payload)})
 
     def _iface(self):
         if self.state != "connected" or self.iface is None:

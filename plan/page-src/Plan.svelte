@@ -3,6 +3,9 @@
   import maplibregl from 'maplibre-gl'
   import { nav } from './nav.svelte'
   import { shown, showOnMap } from './shown.svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortTh from '../../lib/SortTh.svelte'
+  import SortPick from '../../lib/SortPick.svelte'
   let { mode = 'routes', onEdit, meshfu }: { mode?: 'routes' | 'printer'; onEdit?: (r: any) => void; meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
@@ -109,14 +112,37 @@
     map.addLayer({ id: 'base', type: 'raster', source: 'base' }, map.getStyle().layers.find((l) => l.id !== 'bg')?.id)   // under the routes
   }
   const admin = meshfu.me().role === 'admin'
-  // saved routes in any order of what the list shows: name, length or when saved, either way (kept in this browser)
-  let routeSort = $state(localStorage.getItem('meshfu-plan-route-sort') || 'name:asc')
-  $effect(() => { localStorage.setItem('meshfu-plan-route-sort', routeSort) })
-  const sortedRoutes = $derived.by(() => {
-    const [k, d] = routeSort.split(':'), sign = d === 'desc' ? -1 : 1
-    const v = (r: any) => (k === 'length' ? r.length_m || 0 : k === 'saved' ? r.created || 0 : String(r.name || '').toLowerCase())
-    return [...routes].sort((a, b) => { const x = v(a), y = v(b); return sign * (x < y ? -1 : x > y ? 1 : 0) || String(a.name).localeCompare(String(b.name)) })
-  })
+  // every list sorts by anything it shows, either way (lib/sorting.svelte.ts). Saved routes: name, length or when saved
+  // (the choice made before this helper is carried over once).
+  try {
+    const old = localStorage.getItem('meshfu-plan-route-sort')
+    if (old && !localStorage.getItem('meshfu-sort:plan-routes')) { const [key, dir] = old.split(':'); localStorage.setItem('meshfu-sort:plan-routes', JSON.stringify({ key, dir })) }
+    localStorage.removeItem('meshfu-plan-route-sort')
+  } catch { /* private window: nothing kept */ }
+  const routeSort = sorter<any>('plan-routes', {
+    name: { label: 'Name', get: (r) => r.name },
+    length: { label: 'Length', get: (r) => r.length_m || 0, kind: 'number' },
+    saved: { label: 'Saved', get: (r) => r.created || 0, kind: 'time' },
+  }, 'name')
+  // a route's stops, legs and turns: their own order is the route's, the default
+  const stopSort = sorter<{ s: [number, number, string]; i: number }>('plan-stops', {
+    order: { label: 'Route order', get: (x) => x.i, kind: 'order' },
+    name: { label: 'Name', get: (x) => x.s[2] },
+  }, 'order')
+  const legSort = sorter<{ l: any; i: number }>('plan-legs', {
+    leg: { label: 'Leg', get: (x) => x.i, kind: 'order' },
+    bearing: { label: 'Bearing', get: (x) => x.l.bearing, kind: 'number' },
+    m: { label: 'Distance', get: (x) => x.l.m, kind: 'number' },
+  }, 'leg')
+  const turnSort = sorter<{ t: any; i: number }>('plan-turns', {
+    order: { label: 'Route order', get: (x) => x.i, kind: 'order' },
+    kind: { label: 'Direction', get: (x) => (x.t.kind === 'start' ? 'Start' : x.t.kind === 'arrive' ? 'Arrive' : x.t.kind) },
+    at: { label: 'Distance', get: (x) => x.t.at_m, kind: 'number' },
+  }, 'order')
+  const exportSort = sorter<any>('plan-exports', {
+    file: { label: 'File', get: (f) => f.file },
+    bytes: { label: 'Size', get: (f) => f.bytes, kind: 'number' },
+  }, 'file', 'desc')
   function drawLine(line: number[][]) {
     if (!map) return
     const data: any = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: line } }
@@ -240,7 +266,8 @@
         </div>
       {:else}<p class="small soft">Direct mode draws straight lines between stops and gives a compass bearing for each leg. It uses no road or trail data, so check the terrain yourself.</p>{/if}
     {/if}
-    {#each stops as s, i}
+    {#if stops.length > 1}<div class="row small"><span class="grow"></span><SortPick s={stopSort} /></div>{/if}
+    {#each stopSort.sort(stops.map((s, i) => ({ s, i }))) as { i } (i)}
       <div class="row small stop"><span class="num">{i + 1}</span><input bind:value={stops[i][2]} placeholder={i === 0 ? 'Start' : i === stops.length - 1 ? 'Destination' : 'Stop'} maxlength="30" aria-label={'Name of stop ' + (i + 1)} />
         <button onclick={() => { stops = stops.filter((_, k) => k !== i); replan() }} aria-label="Remove stop">×</button></div>
     {/each}
@@ -256,8 +283,8 @@
         <div class="small soft">Elevation {up(chartPath.lo)} to {up(chartPath.hi)}</div>
       {/if}
       {#if plan.legs}
-        <table class="small legs"><thead><tr><th>Leg</th><th>Bearing</th><th>Distance</th></tr></thead><tbody>
-          {#each plan.legs as l, i}<tr><td>{i + 1} → {i + 2}</td><td>{l.bearing}° {WIND[Math.round(l.bearing / 22.5) % 16]} (true)</td><td>{dm(l.m)}</td></tr>{/each}</tbody></table>
+        <table class="small legs"><thead><tr><SortTh s={legSort} key="leg" /><SortTh s={legSort} key="bearing" /><SortTh s={legSort} key="m" /></tr></thead><tbody>
+          {#each legSort.sort(plan.legs.map((l: any, i: number) => ({ l, i }))) as { l, i }}<tr><td>{i + 1} → {i + 2}</td><td>{l.bearing}° {WIND[Math.round(l.bearing / 22.5) % 16]} (true)</td><td>{dm(l.m)}</td></tr>{/each}</tbody></table>
       {/if}
       <div class="row small tools">
         <button class:on={guiding} onclick={() => (guiding = !guiding)} disabled={!here} title={here ? 'Follow this server\'s position along the route' : 'This server has no position'}>{guiding ? 'Stop guidance' : 'Start guidance'}</button>
@@ -274,7 +301,8 @@
         </div>
       {/if}
       {#if showTurns}
-        <ol class="turns small">{#each plan.turns as t}<li><button class="turn" onclick={() => map?.flyTo({ center: [t.lon, t.lat], zoom: 16 })}>{t.kind === 'start' ? `Start, heading ${t.heading}° ${WIND[Math.round(t.heading / 22.5) % 16]}` : t.kind === 'arrive' ? 'Arrive' : t.kind}</button><span class="soft"> at {dm(t.at_m)}</span></li>{/each}</ol>
+        <div class="row small"><span class="grow"></span><SortPick s={turnSort} /></div>
+        <ol class="turns small">{#each turnSort.sort(plan.turns.map((t: any, i: number) => ({ t, i }))) as { t, i }}<li value={i + 1}><button class="turn" onclick={() => map?.flyTo({ center: [t.lon, t.lat], zoom: 16 })}>{t.kind === 'start' ? `Start, heading ${t.heading}° ${WIND[Math.round(t.heading / 22.5) % 16]}` : t.kind === 'arrive' ? 'Arrive' : t.kind}</button><span class="soft"> at {dm(t.at_m)}</span></li>{/each}</ol>
         <p class="small soft">Directions are derived from the shape of the route. The routing data has no street names.</p>
       {/if}
       {#if can && !shownRoute}<form class="row" onsubmit={save}><input bind:value={name} placeholder="Route name" required maxlength="60" /><button class="primary">Save</button></form>{/if}
@@ -316,7 +344,8 @@
       <div class="row small">Zoom <input type="number" min="0" max="19" bind:value={zmin} style="width:4.5em" aria-label="Minimum zoom" /> to <input type="number" min="0" max="19" bind:value={zmax} style="width:4.5em" aria-label="Maximum zoom" />
         <input bind:value={segName} placeholder="Name" maxlength="60" aria-label="Export name" /><button onclick={cut} disabled={!can || seg?.state === 'working'}>Export</button></div>
       {#if seg}<div class="small" class:bad={seg.state === 'failed'}>{seg.state === 'working' ? `Downloading tiles: ${seg.done} of ${seg.total}` : seg.state === 'done' ? 'Done. ' + (seg.error || '') : 'Failed: ' + seg.error}</div>{/if}
-      {#each exportsList.filter((f) => f.kind === 'mbtiles') as f (f.file)}
+      {#if exportsList.filter((f) => f.kind === 'mbtiles').length > 1}<div class="row small"><span class="grow"></span><SortPick s={exportSort} /></div>{/if}
+      {#each exportSort.sort(exportsList.filter((f) => f.kind === 'mbtiles')) as f (f.file)}
         <div class="small file"><div class="ellipsis" title={f.file}>{f.file}</div>
           <span class="soft">{size(f.bytes)}</span> <a href={'/api/exports/' + encodeURIComponent(f.file)} download>MBTiles</a> <a href={'/api/exports/' + encodeURIComponent(f.file) + '?package=tak'} download>TAK package</a>
           {#if can}<button class="danger" onclick={async () => { await attempt(() => api('/api/exports/' + encodeURIComponent(f.file), 'DELETE')); load() }}>Delete</button>{/if}</div>
@@ -326,9 +355,9 @@
     {/if}
 
     <h3>Saved routes</h3>
-    {#if routes.length > 1}<label class="small sortby">Sort <select bind:value={routeSort}><option value="name:asc">Name, A to Z</option><option value="name:desc">Name, Z to A</option><option value="length:asc">Shortest first</option><option value="length:desc">Longest first</option><option value="saved:desc">Newest first</option><option value="saved:asc">Oldest first</option></select></label>{/if}
+    {#if routes.length > 1}<SortPick s={routeSort} />{/if}
     {#if routes.length && !shown.can}<p class="small soft">To show routes on the main map, Plan and print needs permission to draw on the map.{#if admin} <button class="link" onclick={() => meshfu.open({ permissions: true })}>Allow it…</button>{:else} An administrator can allow it.{/if}</p>{/if}
-    {#each sortedRoutes as r (r.id)}
+    {#each routeSort.sort(routes) as r (r.id)}
       <div class="row small file wrap"><button class="grow ellipsis link" onclick={() => showRoute(r.id)}>{r.name}</button><span class="soft">{km(r.length_m || 0)}</span>
         {#if shown.can}<label class="onmap" title="Show this route on the main map"><input type="checkbox" checked={shown.ids.includes(r.id)} onchange={(e) => showOnMap(r.id, e.currentTarget.checked)} /> On main map</label>{/if}
         {#if can && onEdit && mode === 'routes'}<button onclick={() => onEdit(r)} title="Open this route in the route planner to change it">Edit</button>{/if}
@@ -341,7 +370,7 @@
   .tools { flex-wrap: wrap; margin: 0.3em 0; } .tools button { padding: 0.2em 0.6em; } button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   .surf { display: flex; height: 0.5em; border-radius: 3px; overflow: hidden; margin: 0.3em 0 0.1em; }
   .ele { width: 100%; height: 5em; display: block; margin-top: 0.4em; } .elearea { fill: color-mix(in srgb, var(--accent) 22%, transparent); } .eleline { fill: none; stroke: var(--accent); stroke-width: 2; }
-  .legs { border-collapse: collapse; width: 100%; margin: 0.4em 0; } .legs td, .legs th { text-align: left; padding: 0.15em 0.6em 0.15em 0; border-bottom: 1px solid var(--line); }
+  .legs { border-collapse: collapse; width: 100%; margin: 0.4em 0; } .legs td, .legs :global(th) { text-align: left; padding: 0.15em 0.6em 0.15em 0; border-bottom: 1px solid var(--line); }
   .guide { border: 2px solid var(--accent); border-radius: 8px; padding: 0.5em 0.7em; margin: 0.4em 0; } .guide .big { font-size: 1.25em; font-weight: 600; }
   .turns { padding-left: 1.6em; max-height: 16em; overflow-y: auto; margin: 0.3em 0; } .turn { border: 0; background: none; padding: 0; color: var(--accent); text-align: left; }
   :global(.here-dot) { width: 16px; height: 16px; border-radius: 50%; background: #1f6fd0; border: 3px solid #fff; box-shadow: 0 0 0 2px #1f6fd0; }
@@ -351,7 +380,7 @@
   .hint { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; max-width: 26em; padding: 0.8em 1em; border-radius: 8px;
     background: var(--panel); color: var(--ink); border: 1px solid var(--line); box-shadow: 0 2px 10px #0003; text-align: center; }
   .hint.quiet { top: 14px; transform: translateX(-50%); pointer-events: none; padding: 0.4em 0.8em; }
-  .wrap { flex-wrap: wrap; } .sortby { display: flex; gap: 0.4em; align-items: center; margin: 0; color: var(--ink); } .sortby select { width: auto; flex: 1; }
+  .wrap { flex-wrap: wrap; }
   .onmap { display: inline-flex; gap: 0.25em; align-items: center; margin: 0; white-space: nowrap; color: var(--ink); } .onmap input { width: auto; margin: 0; }
   aside { width: 22em; overflow-y: auto; border-left: 1px solid var(--line); background: var(--panel); padding: 0.7em; display: flex; flex-direction: column; gap: 0.45em; }
   h3 { margin: 0.7em 0 0; border-top: 1px solid var(--line); padding-top: 0.6em; } h3:first-child { border: 0; margin-top: 0; padding-top: 0; }

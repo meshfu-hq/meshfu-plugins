@@ -2,6 +2,8 @@
   // The Wardrive plugin's pane: start and stop a session, see what was logged, show it on the map, export it.
   // (a plugin now: it reaches MeshFu only through `meshfu`, the page interface, version 2)
   import { onMount, onDestroy } from 'svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortPick from '../../lib/SortPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (p: string, m = 'GET', b?: any) => meshfu.api(p, m, b)
   const say = (t: string) => meshfu.say(t)
@@ -11,6 +13,16 @@
 
   let w = $state<any>(null), name = $state('')
   const can = meshfu.me().role !== 'viewer'
+  // the sessions sort by anything they show, either way (newest last packet first, as the server lists them)
+  const sessSort = sorter<any>('wardrive-sessions', {
+    name: { label: 'Name', get: (x) => x.session },
+    first: { label: 'Start', get: (x) => x.first, kind: 'time' },
+    last: { label: 'End', get: (x) => x.last, kind: 'time' },
+    points: { label: 'Packets', get: (x) => x.points, kind: 'number' },
+    nodes: { label: 'Nodes', get: (x) => x.nodes, kind: 'number' },
+    km: { label: 'Distance', get: (x) => x.km, kind: 'number' },
+    snr: { label: 'Average SNR', get: (x) => x.snr, kind: 'number' },
+  }, 'last')
   async function load() { w = (await attempt(() => api('/api/wardrive'))) || w }
   onMount(load)
   const timer = setInterval(() => { if (w?.on) load() }, 10000)
@@ -51,8 +63,8 @@
       {#if !w.has_position}<p class="bad small">This server has no fresh position, so nothing can be logged. Enable a position source (GPS, modem or a radio's GPS) under the location button on the top bar. A fixed location logs every packet at the same place.</p>{/if}
     </div>
     <div class="card">
-      <h3>Sessions</h3>
-      {#each w.sessions as s (s.session)}
+      <div class="row"><h3 class="grow" style="margin:0">Sessions</h3>{#if w.sessions.length}<SortPick s={sessSort} />{/if}</div>
+      {#each sessSort.sort(w.sessions) as s (s.session)}
         <div class="row line">
           <div class="grow"><strong>{s.session}</strong>
             <div class="small soft">{clock(s.first)} to {clock(s.last)} · {s.points.toLocaleString('en-US')} packets · {s.nodes} nodes · {dist(s.km * 1000)}{s.snr != null ? ` · average SNR ${s.snr} dB` : ''}</div></div>

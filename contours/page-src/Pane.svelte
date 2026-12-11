@@ -2,6 +2,8 @@
   // The Contour lines pane: the states on this server, getting more from Contournado or from a file, and how far apart
   // the heights written on the lines are.
   import { onMount, onDestroy } from 'svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortPick from '../../lib/SortPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
@@ -47,25 +49,38 @@
     busy = false
     if (r.ok) { say('Added.'); if (file) file.value = ''; fileCode = ''; fileName = ''; load() } else say((await r.json().catch(() => ({}))).detail || r.statusText)
   }
-  const steps: Record<string, string> = { downloading: 'Downloading', checking: 'Checking', done: 'Done', failed: 'Failed' }
+  // the job's line, each step one whole sentence
+  function jobText(j: any) {
+    if (j.step === 'downloading') return j.total ? `${j.code}: Downloading ${Math.round((100 * j.done) / j.total)}% of ${mb(j.total)}` : `${j.code}: Downloading…`
+    if (j.step === 'checking') return `${j.code}: Checking…`
+    if (j.step === 'failed') return j.error ? `${j.code}: Failed (${j.error})` : `${j.code}: Failed`
+    return `${j.code}: ${j.step}…`
+  }
+  // the states sort by anything they show, either way (by code, as the server lists them)
+  const stateSort = sorter<any>('contours-states', {
+    name: { label: 'Name', get: (s) => s.name },
+    code: { label: 'Code', get: (s) => s.code },
+    bytes: { label: 'Size', get: (s) => s.bytes, kind: 'number' },
+    made: { label: 'Made', get: (s) => s.made },
+  }, 'code')
 </script>
 
 <div class="page">
   <h2>Contour lines</h2>
-  <p class="small soft">Contour lines from <a href="https://contournado.com" target="_blank" rel="noopener">Contournado</a>, every 20 feet, sharp at any zoom and laid over any base map. Turn them on from <strong>Layers</strong> on the map, under "Contour lines"; the <strong>heights</strong> tick beside them writes the heights on the lines, in feet or meters as set under Look. Once a state is downloaded, it works offline.</p>
+  <p class="small soft">Contour lines from Contournado, every 20 feet, sharp at any zoom and laid over any base map. Turn them on from "Layers" on the map, under "Contour lines"; the "heights" tick beside them writes the heights on the lines, in feet or meters as set under Look. Once a state is downloaded, it works offline. <a href="https://contournado.com" target="_blank" rel="noopener">contournado.com</a></p>
 
   <div class="card">
-    <h3>On this server</h3>
+    <div class="row"><h3 class="grow">On this server</h3>{#if data?.states?.length > 1}<SortPick s={stateSort} />{/if}</div>
     {#if data?.states?.length}
-      {#each data.states as s (s.code)}
-        <div class="row small"><span class="grow"><strong>{s.name}</strong> ({s.code}): {mb(s.bytes)}{s.made ? ` · made ${s.made}` : ''}</span>
+      {#each stateSort.sort(data.states) as s (s.code)}
+        <div class="row small"><span class="grow"><strong>{s.name}</strong> <span>{s.made ? `(${s.code}): ${mb(s.bytes)} · made on ${s.made}` : `(${s.code}): ${mb(s.bytes)}`}</span></span>
           {#if admin}<button class="mini" onclick={() => remove(s)}>Remove</button>{/if}</div>
       {/each}
     {:else}
       <p class="small soft">No states yet.</p>
     {/if}
     {#if data?.job && data.job.step !== 'done'}
-      <p class="small {data.job.step === 'failed' ? 'bad' : ''}">{data.job.code}: {steps[data.job.step] || data.job.step}{data.job.step === 'downloading' && data.job.total ? ` ${Math.round((100 * data.job.done) / data.job.total)}% of ${mb(data.job.total)}` : '…'}{data.job.error ? ` (${data.job.error})` : ''}</p>
+      <p class="small {data.job.step === 'failed' ? 'bad' : ''}">{jobText(data.job)}</p>
     {/if}
   </div>
 
@@ -88,7 +103,7 @@
       {:else if offerError}<p class="small bad">{offerError}</p>
       {:else if !offered}<p class="small soft">Asking Contournado…</p>
       {:else}
-        <div class="row"><select bind:value={pick}><option value="">Choose a state</option>{#each offered as o (o.code)}<option value={o.code}>{o.name}{have.has(o.code) ? ' (on this server)' : ''}</option>{/each}</select>
+        <div class="row"><select bind:value={pick}><option value="">Choose a state</option>{#each offered as o (o.code)}<option value={o.code}>{have.has(o.code) ? `${o.name} (on this server)` : o.name}</option>{/each}</select>
           <button class="primary" onclick={get} disabled={!pick || running()}>Download</button></div>
         {#if chosen}<p class="small soft">{mb(chosen.bytes)} to download.</p>{/if}
       {/if}
@@ -96,7 +111,7 @@
 
     <div class="card">
       <h3>Add a state from a file</h3>
-      <p class="small soft">For a server without internet: download the state's <code>-contours.pmtiles</code> file from Contournado elsewhere, then add it here.</p>
+      <p class="small soft">{`For a server without internet: download the state's ${'-contours.pmtiles'} file from Contournado elsewhere, then add it here.`}</p>
       <div class="row"><input type="file" accept=".pmtiles" bind:this={file} onchange={picked} />
         <input placeholder="Code (us-vt)" bind:value={fileCode} style="max-width:8em" /><input placeholder="Name (Vermont)" bind:value={fileName} style="max-width:10em" />
         <button onclick={fromFile} disabled={busy || !fileCode.trim()}>{busy ? 'Adding…' : 'Add'}</button></div>

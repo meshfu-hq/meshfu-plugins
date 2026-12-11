@@ -1,6 +1,8 @@
 <script lang="ts">
   // The USGS structures pane: which states are on this server, getting more, and adding one from a file.
   import { onMount, onDestroy } from 'svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortPick from '../../lib/SortPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
@@ -37,25 +39,44 @@
     busy = false
     if (r.ok) { say('Added.'); if (file) file.value = ''; load() } else say((await r.json().catch(() => ({}))).detail || r.statusText)
   }
-  const steps: Record<string, string> = { downloading: 'Downloading', unpacking: 'Unpacking', reading: 'Reading', done: 'Done', failed: 'Failed' }
+  // the job's line and a state's line, each one whole sentence
+  function jobText(j: any) {
+    if (j.step === 'downloading') return j.total ? `${j.state}: Downloading ${Math.round((100 * j.done) / j.total)}% of ${mb(j.total)}` : `${j.state}: Downloading…`
+    if (j.step === 'unpacking') return `${j.state}: Unpacking…`
+    if (j.step === 'reading') return `${j.state}: Reading…`
+    if (j.step === 'failed') return j.error ? `${j.state}: Failed (${j.error})` : `${j.state}: Failed`
+    return `${j.state}: ${j.step}…`
+  }
+  function stateText(s: any) {
+    const n = s.points.toLocaleString()
+    if (s.outlines) return s.published ? `${n} structures, building outlines (${mb(s.bytes)}) · USGS ${s.published}` : `${n} structures, building outlines (${mb(s.bytes)})`
+    return s.published ? `${n} structures · USGS ${s.published}` : `${n} structures`
+  }
+  // the states sort by anything they show, either way (by name, as the server lists them)
+  const stateSort = sorter<any>('structures-states', {
+    name: { label: 'Name', get: (s) => s.name },
+    points: { label: 'Structures', get: (s) => s.points, kind: 'number' },
+    bytes: { label: 'Outlines size', get: (s) => (s.outlines ? s.bytes : null), kind: 'number' },
+    published: { label: 'Published', get: (s) => s.published },
+  }, 'name')
 </script>
 
 <div class="page">
   <h2>USGS structures</h2>
-  <p class="small soft">Schools, fire and police stations, hospitals, government buildings, campgrounds and shelters from the USGS National Structures Dataset, and FEMA building outlines if you want them. Turn the layers on from <strong>Layers</strong> on the map. Once a state is downloaded, it works offline.</p>
+  <p class="small soft">Schools, fire and police stations, hospitals, government buildings, campgrounds and shelters from the USGS National Structures Dataset, and FEMA building outlines if you want them. Turn the layers on from "Layers" on the map. Once a state is downloaded, it works offline.</p>
 
   <div class="card">
-    <h3>On this server</h3>
+    <div class="row"><h3 class="grow">On this server</h3>{#if data?.states?.length > 1}<SortPick s={stateSort} />{/if}</div>
     {#if data?.states?.length}
-      {#each data.states as s (s.name)}
-        <div class="row small"><span class="grow"><strong>{s.name}</strong>: {s.points.toLocaleString()} structures{s.outlines ? `, building outlines (${mb(s.bytes)})` : ''}{s.published ? ` · USGS ${s.published}` : ''}</span>
+      {#each stateSort.sort(data.states) as s (s.name)}
+        <div class="row small"><span class="grow"><strong>{s.name}</strong>: <span>{stateText(s)}</span></span>
           {#if admin}<button class="mini" onclick={() => remove(s.name)}>Remove</button>{/if}</div>
       {/each}
     {:else}
       <p class="small soft">No states yet.</p>
     {/if}
     {#if data?.job && data.job.step !== 'done'}
-      <p class="small {data.job.step === 'failed' ? 'bad' : ''}">{data.job.state}: {steps[data.job.step] || data.job.step}{data.job.step === 'downloading' && data.job.total ? ` ${Math.round((100 * data.job.done) / data.job.total)}% of ${mb(data.job.total)}` : '…'}{data.job.error ? ` (${data.job.error})` : ''}</p>
+      <p class="small {data.job.step === 'failed' ? 'bad' : ''}">{jobText(data.job)}</p>
     {/if}
   </div>
 
@@ -68,7 +89,7 @@
       {:else}
         <div class="row"><select bind:value={pick}><option value="">Choose a state</option>{#each offered as o (o.state)}<option value={o.state}>{o.state}</option>{/each}</select>
           <button class="primary" onclick={get} disabled={!pick || running()}>Download</button></div>
-        {#if chosen}<p class="small soft">{mb(chosen.bytes)} to download{outlines ? '' : '; only the structures are kept (a few MB)'}.</p>{/if}
+        {#if chosen}<p class="small soft">{outlines ? `${mb(chosen.bytes)} to download.` : `${mb(chosen.bytes)} to download; only the structures are kept (a few MB).`}</p>{/if}
       {/if}
       <label class="row small"><input type="checkbox" bind:checked={outlines} style="width:auto" /> Keep building outlines (about four times the download size on disk)</label>
     </div>

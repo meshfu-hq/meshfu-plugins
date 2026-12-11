@@ -182,6 +182,24 @@ def test_settings_of_the_node(tmp_path):
             except RadioError:
                 f = None
         assert f and f["if.Reticulum node.target_port"]["value"] != port and f["name"]["value"] == "Base"
-        r.stop()
+        await r.stop()                               # (a coroutine: not awaited, nothing stopped and Loom outlived the test)
+        # Loom was restarted in place; it must not outlive the radio (found by its data folder, unique to this test)
+        mine = str(tmp_path / "me" / "loom")
+
+        def looms():
+            out = []
+            for pid in (x for x in os.listdir("/proc") if x.isdigit()):
+                try:
+                    cmd = open("/proc/%s/cmdline" % pid, "rb").read().split(b"\0")
+                    if b"meshfu_loom" in cmd and mine.encode() in cmd and open("/proc/%s/stat" % pid).read().rsplit(")", 1)[1].split()[0] != "Z":
+                        out.append(pid)
+                except OSError:
+                    pass
+            return out
+        for _ in range(100):
+            if not looms():
+                break
+            await asyncio.sleep(0.1)
+        assert not looms(), "MeshFu Loom kept running after the radio stopped"
 
     asyncio.run(go())

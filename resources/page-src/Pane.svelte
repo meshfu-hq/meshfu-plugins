@@ -4,6 +4,8 @@
   // Form: headline figures as tiles, then one table where a bar shows each part's share of the machine's memory
   // (one color: it is a magnitude), then two small charts of the last half hour, each with its own scale.
   import { onDestroy } from 'svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortTh from '../../lib/SortTh.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string) => meshfu.api(path)
 
@@ -21,6 +23,21 @@
   const pct = (x: number | null | undefined) => (x == null ? '–' : (x < 10 ? x.toFixed(1) : Math.round(x)) + ' %')
   const share = (x: number | null | undefined) => (m.memory_total_mb && x ? Math.max(0.4, Math.min(100, (x / m.memory_total_mb) * 100)) : 0)
   const kindName = (r: any) => r.kind_name || r.kind
+
+  // both tables sort by any column, either way; the totals stay at the bottom. The servers' table sorts the servers
+  // among themselves and each server's containers within it (a column a server has no value for keeps the servers' order).
+  const partSort = sorter<any>('resources-parts', {
+    name: { label: 'Part', get: (r) => r.name },
+    kind: { label: 'Kind', get: (r) => kindName(r) },
+    cpu: { label: 'Processor', get: (r) => (r.kind !== 'server' && !r.running ? null : r.cpu), kind: 'number' },
+    mem: { label: 'Memory', get: (r) => r.memory_mb, kind: 'number' },
+  }, 'name')
+  const serverSort = sorter<any>('resources-servers', {
+    server: { label: 'Server', get: (x) => (x.containers ? x.name : null) },
+    container: { label: 'Container', get: (x) => (x.containers ? null : x.name) },
+    cpu: { label: 'Processor', get: (x) => (x.containers || x.running ? x.cpu : null), kind: 'number' },
+    mem: { label: 'Memory', get: (x) => (x.containers || x.running ? x.memory_mb : null), kind: 'number' },
+  }, 'server')
 
   // a small line chart of one series: [t, value][]
   function chart(points: [number, number][]) {
@@ -42,18 +59,18 @@
   {#if !v}<p class="soft">{failed ? 'The figures could not be read.' : 'Reading…'}</p>
   {:else}
     <div class="tiles">
-      <div class="tile"><span class="lab">Processor, whole machine</span><strong>{pct(m.busy)}</strong><span class="small soft">busy, of {m.cores} cores{m.load != null ? ` · load ${m.load}` : ''}</span></div>
-      <div class="tile"><span class="lab">Memory, whole machine</span><strong>{mb(m.memory_used_mb)}</strong><span class="small soft">in use, of {mb(m.memory_total_mb)}</span></div>
-      <div class="tile"><span class="lab">MeshFu and its radios</span><strong>{mb(meshfuMb)}</strong><span class="small soft">{pct(meshfuCpu)} of one core</span></div>
-      <div class="tile"><span class="lab">Servers MeshFu manages</span><strong>{v.containers_asked ? mb(serversMb) : '–'}</strong><span class="small soft">{v.containers_asked ? pct(serversCpu) + ' of one core' : v.servers.length || v.note ? 'being read…' : 'none set up'}</span></div>
-      <div class="tile"><span class="lab">Disk, where the data is</span><strong>{m.disk_free_gb ?? '–'} GB</strong><span class="small soft">free, of {m.disk_total_gb ?? '–'} GB</span></div>
+      <div class="tile"><span class="lab">Processor, whole machine</span><strong>{pct(m.busy)}</strong><span class="small soft">{m.load != null ? `Busy, of ${m.cores} cores · load ${m.load}` : `Busy, of ${m.cores} cores`}</span></div>
+      <div class="tile"><span class="lab">Memory, whole machine</span><strong>{mb(m.memory_used_mb)}</strong><span class="small soft">{`In use, of ${mb(m.memory_total_mb)}`}</span></div>
+      <div class="tile"><span class="lab">MeshFu and its radios</span><strong>{mb(meshfuMb)}</strong><span class="small soft">{`${pct(meshfuCpu)} of one core`}</span></div>
+      <div class="tile"><span class="lab">Servers MeshFu manages</span><strong>{v.containers_asked ? mb(serversMb) : '–'}</strong><span class="small soft">{v.containers_asked ? `${pct(serversCpu)} of one core` : v.servers.length || v.note ? 'Being read…' : 'None set up'}</span></div>
+      <div class="tile"><span class="lab">Disk, where the data is</span><strong>{m.disk_free_gb ?? '–'} GB</strong><span class="small soft">{`Free, of ${m.disk_total_gb ?? '–'} GB`}</span></div>
     </div>
     <p class="small soft">Processor figures for a part are shares of one core: 100 % is one core fully busy, and this machine has {m.cores * 100} % to give. Updated every {v.every_s} seconds; servers every 30.</p>
 
     <div class="card">
       <h3>MeshFu</h3>
-      <table><thead><tr><th>Part</th><th>Kind</th><th class="num">Processor</th><th class="num">Memory</th><th class="barcol"><span class="sr">Share of the machine's memory</span></th></tr></thead><tbody>
-        {#each v.meshfu as r (r.id)}
+      <table><thead><tr><SortTh s={partSort} key="name" /><SortTh s={partSort} key="kind" /><SortTh s={partSort} key="cpu" /><SortTh s={partSort} key="mem" /><th class="barcol"><span class="sr">Share of the machine's memory</span></th></tr></thead><tbody>
+        {#each partSort.sort(v.meshfu) as r (r.id)}
           <tr title={`${r.name}: ${mb(r.memory_mb)}, ${pct(r.cpu)} of one core`}><td translate="no">{r.name}</td><td>{kindName(r)}</td>
             <td class="num">{r.kind !== 'server' && !r.running ? 'not running' : pct(r.cpu)}</td><td class="num">{mb(r.memory_mb)}</td>
             <td class="barcol"><span class="bar" style="width:{share(r.memory_mb)}%"></span></td></tr>
@@ -69,9 +86,9 @@
       {:else if !v.servers.length && v.containers_asked}<p class="soft">None is set up. The TAK installer and the Voice and Video relay plugins add them.</p>
       {:else if !v.containers_asked}<p class="soft">Being read…</p>
       {:else}
-        <table><thead><tr><th>Server</th><th>Container</th><th class="num">Processor</th><th class="num">Memory</th><th class="barcol"><span class="sr">Share of the machine's memory</span></th></tr></thead><tbody>
-          {#each v.servers as s (s.id)}
-            {#each s.containers as c, i (c.name)}
+        <table><thead><tr><SortTh s={serverSort} key="server" /><SortTh s={serverSort} key="container" /><SortTh s={serverSort} key="cpu" /><SortTh s={serverSort} key="mem" /><th class="barcol"><span class="sr">Share of the machine's memory</span></th></tr></thead><tbody>
+          {#each serverSort.sort(v.servers) as s (s.id)}
+            {#each serverSort.sort(s.containers) as c, i (c.name)}
               <tr title={`${c.name}: ${c.running ? mb(c.memory_mb) + ', ' + pct(c.cpu) + ' of one core' : 'not running'}`}><td>{#if i === 0}<strong translate="no">{s.name}</strong><div class="small soft">{s.kind_name}</div>{/if}</td><td translate="no">{c.name}</td>
                 <td class="num">{c.running ? pct(c.cpu) : 'not running'}</td><td class="num">{c.running ? mb(c.memory_mb) : ''}</td><td class="barcol"><span class="bar" style="width:{share(c.memory_mb)}%"></span></td></tr>
             {/each}
@@ -91,7 +108,7 @@
               <path d={(c as any).area} class="area" /><path d={(c as any).d} class="line" />
               {#each (c as any).pts as p}<circle cx={p.x} cy={p.y} r="5" class="hit"><title>{clock(p.t)}: {mb(p.v)}</title></circle>{/each}
             </svg>
-            <div class="row small soft"><span>{clock((c as any).from)}</span><span class="grow"></span><span>now {mb((c as any).last)} · top of chart {mb((c as any).hi)}</span></div>
+            <div class="row small soft"><span>{clock((c as any).from)}</span><span class="grow"></span><span>{`now ${mb((c as any).last)} · top of chart ${mb((c as any).hi)}`}</span></div>
           {:else}<p class="soft small">{String(title).startsWith('Managed') ? 'Shown while this page is open and a server is set up.' : 'Collecting…'}</p>{/if}
         </div>
       {/each}
@@ -106,9 +123,9 @@
   .tile strong { font-size: 1.5em; font-variant-numeric: tabular-nums; }
   .lab { font-size: 0.78em; color: var(--soft, inherit); opacity: 0.8; }
   table { border-collapse: collapse; width: 100%; font-size: 0.93em; font-variant-numeric: tabular-nums; }
-  th, td { text-align: left; padding: 0.3em 0.7em 0.3em 0; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-size: 0.8em; font-weight: 600; opacity: 0.75; }
-  .num { text-align: right; white-space: nowrap; }
+  table :global(th), td { text-align: left; padding: 0.3em 0.7em 0.3em 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table :global(th) { font-size: 0.8em; font-weight: 600; opacity: 0.75; }
+  .num, table :global(th:nth-child(3)), table :global(th:nth-child(4)) { text-align: right; white-space: nowrap; }
   .barcol { width: 30%; min-width: 6em; padding-right: 0; vertical-align: middle; }
   .bar { display: block; height: 0.7em; border-radius: 0 4px 4px 0; background: var(--accent); }
   .total td { font-weight: 600; border-bottom: 0; } .sub td { font-size: 0.9em; opacity: 0.85; }

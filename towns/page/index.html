@@ -6,16 +6,49 @@
 <p class="small soft" id="from"></p>
 <div class="row" style="margin-bottom:0.8em"><input id="q" class="grow" placeholder="Find a town by name" aria-label="Find a town by name"><select id="unit" style="width:auto"><option value="km">km</option><option value="mi">mi</option></select></div>
 <h3 id="title" style="font-size:1em"></h3>
-<table><thead><tr><th>Place</th><th>Distance</th><th>Bearing</th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table>
 <p class="soft" id="none"></p>
+<style>
+  th button { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; white-space: nowrap; }
+  th[aria-sort="ascending"] button::after { content: ' ▲'; font-size: 0.75em; }
+  th[aria-sort="descending"] button::after { content: ' ▼'; font-size: 0.75em; }
+</style>
 <script>
   const $ = (id) => document.getElementById(id)
   const WIND = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
-  let here = null, timer = null
+  let here = null, timer = null, shown = { places: [], title: '', empty: '' }
+  // every column sorts, either way: [key, heading, value to sort by, the way a first click takes]; empty values go last,
+  // and places without a distance (no position here) keep the order they were found in
+  const COLS = [
+    ['place', 'Place', (p) => p.name, 'ascending'],
+    ['dist', 'Distance', (p) => p.km, 'ascending'],
+    ['bearing', 'Bearing', (p) => p.bearing, 'ascending'],
+  ]
+  let sort = { key: 'dist', dir: 'ascending' }
+  const none = (v) => v == null || v === ''
+  function order(list) {
+    const by = (COLS.find((c) => c[0] === sort.key) || COLS[1])[2], dir = sort.dir === 'descending' ? -1 : 1
+    return [...list].sort((a, b) => {
+      const x = by(a), y = by(b)
+      if (none(x) || none(y)) return none(x) - none(y)
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: 'base' })) * dir
+    })
+  }
+  function heads() {
+    const tr = $('heads'); tr.textContent = ''
+    for (const [key, label, , first] of COLS) {
+      const th = document.createElement('th'), b = document.createElement('button')
+      b.type = 'button'; b.textContent = label
+      th.setAttribute('aria-sort', sort.key === key ? sort.dir : 'none')
+      b.onclick = () => { sort = sort.key === key ? { key, dir: sort.dir === 'ascending' ? 'descending' : 'ascending' } : { key, dir: first }; meshfu.store.set('sort', sort); heads(); list(shown.places, shown.title, shown.empty) }
+      th.append(b); tr.append(th)
+    }
+  }
   function list(places, title, empty) {
+    shown = { places, title, empty }
     const rows = $('rows'), mi = $('unit').value === 'mi'; rows.textContent = ''
     $('title').textContent = title; $('none').textContent = places.length ? '' : empty
-    for (const p of places) {
+    for (const p of order(places)) {
       const tr = document.createElement('tr'), td = () => { const c = document.createElement('td'); tr.append(c); return c }
       const b = document.createElement('button')
       b.textContent = p.name; b.title = 'Show on map'; b.onclick = () => meshfu.open({ place: p })
@@ -32,13 +65,17 @@
     here = await meshfu.here()
     $('from').textContent = here ? 'Measured from this server (' + here.lat.toFixed(4) + ', ' + here.lon.toFixed(4) + ').' : 'This server has no position, so distances cannot be shown. You can still search by name.'
     try {
-      if (q.length >= 2) list(await meshfu.places.find(q, here), 'Places matching “' + q + '”' + (here ? ', nearest first' : ''), 'No matching place names are stored on this server.')
+      if (q.length >= 2) list(await meshfu.places.find(q, here), 'Places matching “' + q + '”', 'No matching place names are stored on this server.')
       else if (here) list(await meshfu.places.near({ lat: here.lat, lon: here.lon, limit: 25, km: 150 }), 'Nearest places', 'No place names are stored for this area. An administrator can add them (see Admin, Place names).')
       else list([], '', 'Enter a name to find a town.')
     } catch (e) { list([], '', e.message) }
   }
   $('q').oninput = () => { clearTimeout(timer); timer = setTimeout(draw, 350) }
   $('unit').onchange = () => { meshfu.store.set('unit', $('unit').value); draw() }
-  meshfu.store.get('unit', meshfu.units === 'metric' ? 'km' : 'mi').then((u) => { $('unit').value = u; draw() })
+  Promise.all([meshfu.store.get('unit', meshfu.units === 'metric' ? 'km' : 'mi'), meshfu.store.get('sort', null)]).then(([u, s]) => {
+    $('unit').value = u
+    if (s && COLS.some((c) => c[0] === s.key) && ['ascending', 'descending'].includes(s.dir)) sort = s
+    heads(); draw()
+  })
   let slow = null; meshfu.on('location', () => { if (!slow && $('q').value.trim().length < 2) slow = setTimeout(() => { slow = null; draw() }, 30000) })
 </script>

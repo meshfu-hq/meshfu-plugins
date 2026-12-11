@@ -4,12 +4,48 @@
 <!-- needs: nodes packets -->
 <h2>Signal log</h2>
 <div class="row small" style="margin-bottom:0.6em"><select id="radio" style="width:auto"></select><span class="soft grow" id="note"></span><button id="csv">Export CSV</button></div>
-<table><thead><tr><th>Node</th><th>Packets</th><th>Latest SNR</th><th>Best</th><th>Worst</th><th>Latest RSSI</th><th>Hops</th><th>Last heard</th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table>
 <p class="soft" id="none"></p>
+<style>
+  th button { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; white-space: nowrap; }
+  th[aria-sort="ascending"] button::after { content: ' ▲'; font-size: 0.75em; }
+  th[aria-sort="descending"] button::after { content: ' ▼'; font-size: 0.75em; }
+</style>
 <script>
   const $ = (id) => document.getElementById(id)
   let log = [], names = {}
   const clock = (t) => meshfu.clock(t)
+  // every column sorts, either way: [key, heading, value to sort by, the way a first click takes]; empty values go last
+  const COLS = [
+    ['node', 'Node', (r) => names[r.id] || r.id, 'ascending'],
+    ['n', 'Packets', (r) => r.n, 'ascending'],
+    ['snr', 'Latest SNR', (r) => r.snr, 'ascending'],
+    ['best', 'Best', (r) => r.best, 'ascending'],
+    ['worst', 'Worst', (r) => r.worst, 'ascending'],
+    ['rssi', 'Latest RSSI', (r) => r.rssi, 'ascending'],
+    ['hops', 'Hops', (r) => r.hops, 'ascending'],
+    ['t', 'Last heard', (r) => r.t, 'descending'],
+  ]
+  let sort = { key: 't', dir: 'descending' }
+  const none = (v) => v == null || v === ''
+  function order(list) {
+    const by = (COLS.find((c) => c[0] === sort.key) || COLS[7])[2], dir = sort.dir === 'descending' ? -1 : 1
+    return [...list].sort((a, b) => {
+      const x = by(a), y = by(b)
+      if (none(x) || none(y)) return none(x) - none(y)
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: 'base' })) * dir || b.t - a.t
+    })
+  }
+  function heads() {
+    const tr = $('heads'); tr.textContent = ''
+    for (const [key, label, , first] of COLS) {
+      const th = document.createElement('th'), b = document.createElement('button')
+      b.type = 'button'; b.textContent = label
+      th.setAttribute('aria-sort', sort.key === key ? sort.dir : 'none')
+      b.onclick = () => { sort = sort.key === key ? { key, dir: sort.dir === 'ascending' ? 'descending' : 'ascending' } : { key, dir: first }; meshfu.store.set('sort', sort); heads(); draw() }
+      th.append(b); tr.append(th)
+    }
+  }
   function draw() {
     const by = {}
     for (const p of log) {
@@ -18,7 +54,7 @@
       r.n++; r.best = Math.max(r.best, p.snr); r.worst = Math.min(r.worst, p.snr)
       if (p.t >= r.t) { r.t = p.t; r.snr = p.snr; r.rssi = p.rssi; r.hops = p.hops }
     }
-    const list = Object.values(by).sort((a, b) => b.t - a.t), rows = $('rows'); rows.textContent = ''
+    const list = order(Object.values(by)), rows = $('rows'); rows.textContent = ''
     $('none').textContent = list.length ? '' : 'No packets with a signal reading yet. Radios that do not report signal readings (for example Reticulum) show nothing here.'
     $('note').textContent = log.length + ' packets analyzed'
     for (const r of list) {
@@ -41,7 +77,9 @@
     const text = 'time,node,name,snr_db,rssi_dbm,hops,kind\n' + log.filter((p) => p.dir === 'rx' && p.snr != null).map((p) => [new Date(p.t * 1000).toISOString(), p.src, names[p.src] || '', p.snr, p.rssi, p.hops, p.kind].map(q).join(',')).join('\n') + '\n'
     const a = document.createElement('a'); a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(text); a.download = 'signal-log.csv'; a.click()
   }
-  meshfu.radios().then((rs) => {
+  Promise.all([meshfu.radios(), meshfu.store.get('sort', null)]).then(([rs, s]) => {
+    if (s && COLS.some((c) => c[0] === s.key) && ['ascending', 'descending'].includes(s.dir)) sort = s
+    heads()
     for (const r of rs) { const o = document.createElement('option'); o.value = r.id; o.textContent = r.name; $('radio').append(o) }
     $('radio').onchange = load; load()
   })

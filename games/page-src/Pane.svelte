@@ -2,6 +2,8 @@
   // The Games plugin's pane: tic-tac-toe, checkers and chess against another node. It reaches MeshFu only through
   // `meshfu`, the page interface (version 2).
   import { onMount } from 'svelte'
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortPick from '../../lib/SortPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const TITLES: Record<string, string> = { tictactoe: 'Tic-tac-toe', checkers: 'Checkers', chess: 'Chess' }
   let offered = $state<string[]>([]), kind = $state<'tictactoe' | 'checkers' | 'chess'>('tictactoe'), tick = $state(0)
@@ -80,6 +82,15 @@
   }
   const who = (x: any) => nodeName(x.radio_id, x.peer)
   const outcome = (x: any) => (x.result === 'draw' ? 'A draw.' : x.result ? (x.result === x.side ? 'You won.' : `${who(x)} won.`) : '')
+  const statusText = (x: any) => (x.status === 'playing' ? (x.my_turn ? 'Your move' : 'Their move') : x.status === 'over' ? outcome(x) || STATUS.over : STATUS[x.status])
+  // the games sort by anything they show, either way; first the ones not finished, each part newest first, as the server lists them
+  const gameSort = sorter<any>('games-list', {
+    who: { label: 'Opponent', get: (x) => nameOf(x.radio_id, x.peer) },
+    status: { label: 'Status', get: (x) => statusText(x) },
+    turn: { label: 'Your move', get: (x) => (x.status === 'playing' ? !!x.my_turn : null), kind: 'flag' },
+    over: { label: 'Finished', get: (x) => x.status === 'over', kind: 'flag' },
+    updated: { label: 'Updated', get: (x) => x.updated, kind: 'time' },
+  }, 'over', 'asc')
 </script>
 
 <div class="games">
@@ -94,20 +105,21 @@
         <select bind:value={radio} aria-label="Radio" onchange={() => (peer = '')}><option value="">Radio…</option>{#each radios as r (r.id)}<option value={r.id}>{r.label || r.id}</option>{/each}</select>
         <select bind:value={peer} aria-label="Node to play against" disabled={!radio} translate="no"><option value="">Node to play against…</option>{#each nodes as n (n.node_id)}<option value={n.node_id}>{nodeName(radio, n.node_id)}</option>{/each}</select>
         <button class="primary" disabled={!peer || busy} onclick={invite}>Send invitation</button>
-        <p class="small soft">{kind === 'tictactoe' ? 'The other player can use MeshFu or the Mesh-Tac-Toe app. That app closes an invitation after one minute.' : 'The other player needs MeshFu with this plugin switched on.'} Every move is one direct message.</p>
+        <p class="small soft">{kind === 'tictactoe' ? 'The other player can use MeshFu or the Mesh-Tac-Toe app. That app closes an invitation after one minute. Every move is one direct message.' : 'The other player needs MeshFu with this plugin switched on. Every move is one direct message.'}</p>
       </div>
     {/if}
-    {#each games as x (x.id)}
+    {#if games.length > 1}<div class="row"><span class="grow"></span><SortPick s={gameSort} /></div>{/if}
+    {#each gameSort.sort(games) as x (x.id)}
       <button class="game" class:on={x.id === openId} onclick={() => (openId = x.id)}>
         <strong translate="no">{nameOf(x.radio_id, x.peer)}</strong>
-        <span class="small soft">{x.status === 'playing' ? (x.my_turn ? 'Your move' : 'Their move') : x.status === 'over' ? outcome(x) || STATUS.over : STATUS[x.status]}</span>
+        <span class="small soft"><span>{statusText(x)}</span> · <span>{meshfu.format.ago(x.updated)}</span></span>
       </button>
     {:else}<p class="soft">No games yet.</p>{/each}
   </aside>
   <section>
     {#if !g}<p class="soft">Send an invitation, or wait for one, to start a game.</p>
     {:else}
-      <h3><button class="nl" translate="no" onclick={() => meshfu.open({ node: { radio: g.radio_id, id: g.peer } })}>{nameOf(g.radio_id, g.peer)}</button> <span class="small soft">· {allRadios.find((r: any) => r.id === g.radio_id)?.label || g.radio_id}{#if g.side} · you play {SIDE[kind][g.side]}{/if}</span></h3>
+      <h3><button class="nl" translate="no" onclick={() => meshfu.open({ node: { radio: g.radio_id, id: g.peer } })}>{nameOf(g.radio_id, g.peer)}</button> <span class="small soft">· {allRadios.find((r: any) => r.id === g.radio_id)?.label || g.radio_id}{#if g.side} · <span>{`you play ${SIDE[kind][g.side]}`}</span>{/if}</span></h3>
       {#if g.status === 'invited_in'}
         <p>{who(g)} invites you to a game.</p>
         {#if can}<div class="row wrap">
@@ -140,8 +152,8 @@
             {/each}
           {/each}
         </div>
-        {#if kind === 'chess' && g.my_turn}<label class="row small pick">A pawn reaching the last row becomes a <select bind:value={promo} style="width:auto"><option value="q">queen</option><option value="r">rook</option><option value="b">bishop</option><option value="n">knight</option></select></label>{/if}
-        <p class="small soft">Move {g.n}{#if g.last} · last: <span translate="no">{g.last}</span>{/if}. {#if g.my_turn}{kind === 'tictactoe' ? 'Click a free cell.' : 'Click a piece, then where it goes. A marked square can be chosen.'}{/if}</p>
+        {#if kind === 'chess' && g.my_turn}<label class="row small pick">A pawn reaching the last row becomes: <select bind:value={promo} style="width:auto"><option value="q">queen</option><option value="r">rook</option><option value="b">bishop</option><option value="n">knight</option></select></label>{/if}
+        <p class="small soft"><span>{g.last ? `Move ${g.n} · last: ${g.last}.` : `Move ${g.n}.`}</span>{#if g.my_turn} <span>{kind === 'tictactoe' ? 'Click a free cell.' : 'Click a piece, then where it goes. A marked square can be chosen.'}</span>{/if}</p>
         {#if can}<div class="row wrap">
           {#if g.status === 'playing'}<button onclick={() => act(g.id, 'leave')}>Leave the game</button>
             {#if kind !== 'tictactoe'}<button onclick={() => act(g.id, 'sync')} title="When a move was lost and the two boards disagree, send yours for the other side to take over">Send my position</button>{/if}
@@ -152,7 +164,7 @@
       {/if}
       {#if g.status === 'over' && g.note && !g.grid?.length}<p class="soft">{g.note}</p>{/if}
     {/if}
-    {#if kind === 'tictactoe'}<p class="small soft credit">Plays with the Mesh-Tac-Toe app by <a href="https://specfive.com/" target="_blank" rel="noreferrer">SpecFive.com</a>, whose published message format this follows.</p>{/if}
+    {#if kind === 'tictactoe'}<p class="small soft credit">Plays with the Mesh-Tac-Toe app by SpecFive.com, whose published message format this follows. <a href="https://specfive.com/" target="_blank" rel="noreferrer">specfive.com</a></p>{/if}
   </section>
 </div>
 

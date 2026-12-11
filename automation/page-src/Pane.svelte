@@ -2,6 +2,8 @@
   // The Automation plugin's pane: rules, areas and notification addresses. Administrators only.
   // (a plugin now: it reaches MeshFu only through `meshfu`, the page interface, version 2; the radios, channels and
   // nodes it offers come with its own view, as far as its grants allow)
+  import { sorter } from '../../lib/sorting.svelte'
+  import SortPick from '../../lib/SortPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
@@ -47,6 +49,24 @@
   }
   async function addDest(e: Event) { e.preventDefault(); if (await put({ notify: [...v.notify, { name: dest.name, url: dest.url }] })) dest = { name: '', url: '' } }
   const fix = $derived(v?.fix)
+  // every list sorts by anything it shows, either way. Rules have no order of their own: every rule that matches fires.
+  const ruleSort = sorter<any>('automation-rules', {
+    on: { label: 'On', get: (r) => !!r.on, kind: 'flag' },
+    name: { label: 'Name', get: (r) => r.name },
+    words: { label: 'Description', get: (r) => words(r) },
+  }, 'name')
+  const areaSort = sorter<any>('automation-areas', {
+    name: { label: 'Name', get: (a) => a.name },
+    radius: { label: 'Radius', get: (a) => a.radius_m, kind: 'number' },
+    lat: { label: 'Latitude', get: (a) => a.lat, kind: 'number' },
+    lon: { label: 'Longitude', get: (a) => a.lon, kind: 'number' },
+  }, 'name')
+  const notifySort = sorter<any>('automation-notify', { name: { label: 'Name', get: (n) => n.name } }, 'name')
+  const logSort = sorter<any>('automation-log', {
+    t: { label: 'Time', get: (l) => l.t, kind: 'time' },
+    rule: { label: 'Rule', get: (l) => l.rule },
+    what: { label: 'What', get: (l) => l.what },
+  }, 't')
 </script>
 
 <div class="page">
@@ -56,8 +76,8 @@
   {:else}
     <p class="small soft">Rules that act by themselves. A rule never fires on what MeshFu itself sent or on another feature's commands, answers only the sender directly, and may send only to a private channel or to one node, never onto an open channel. Each rule rests at least a minute after firing. While MeshFu is dark nothing is sent.</p>
     <div class="card">
-      <h3>Rules ({v.rules.length} of {v.limits.rules})</h3>
-      {#each v.rules as r (r.id)}
+      <div class="row head"><h3 class="grow">Rules ({v.rules.length} of {v.limits.rules})</h3>{#if v.rules.length}<SortPick s={ruleSort} />{/if}</div>
+      {#each ruleSort.sort(v.rules) as r (r.id)}
         <div class="row line"><label class="row pick" title="On or off"><input type="checkbox" checked={r.on} onchange={(e) => put({ rules: v.rules.map((x: any) => (x.id === r.id ? { ...x, on: e.currentTarget.checked } : x)) }, e.currentTarget.checked ? 'Rule on.' : 'Rule off.')} /></label>
           <div class="grow"><strong translate="no">{r.name}</strong><div class="small soft">{words(r)}</div></div>
           <button onclick={() => open(r)}>Edit</button><button class="danger" onclick={() => { if (confirm(`Delete the rule "${r.name}"?`)) put({ rules: v.rules.filter((x: any) => x.id !== r.id) }, 'Deleted.') }}>Delete</button></div>
@@ -98,8 +118,8 @@
       {/if}
     </div>
     <div class="card">
-      <h3>Areas</h3>
-      {#each v.areas as a (a.id)}
+      <div class="row head"><h3 class="grow">Areas</h3>{#if v.areas.length}<SortPick s={areaSort} />{/if}</div>
+      {#each areaSort.sort(v.areas) as a (a.id)}
         <div class="row line"><span class="grow"><strong translate="no">{a.name}</strong> <span class="small soft">· within {a.radius_m >= 1000 ? (a.radius_m / 1000).toFixed(1) + ' km' : a.radius_m + ' m'} of {a.lat.toFixed(4)}, {a.lon.toFixed(4)}</span></span>
           <button class="danger" onclick={() => { if (confirm(`Delete the area "${a.name}"? Rules that use it are switched off.`)) put({ areas: v.areas.filter((x: any) => x.id !== a.id) }, 'Deleted.') }}>Delete</button></div>
       {:else}<p class="soft">No areas yet. An area is a circle; rules can act when a node enters or leaves it.</p>{/each}
@@ -111,9 +131,12 @@
         <button class="primary">Add area</button></form>
     </div>
     <div class="card">
-      <h3>Notifications outside</h3>
-      <p class="small soft">One address per place to notify, in the form the Apprise project uses (for example <code>ntfy://topic</code>, <code>mailto://user:password@example.com</code>, <code>signal://…</code>, <code>matrix://…</code>). An address can hold a password: it is stored sealed and never shown again. {#if !v.apprise}<strong>The apprise package is not installed on this server, so nothing can be sent yet.</strong>{/if}</p>
-      {#each v.notify as n (n.id)}
+      <div class="row head"><h3 class="grow">Notifications outside</h3>{#if v.notify.length}<SortPick s={notifySort} />{/if}</div>
+      <p class="small soft">One address per place to notify, in the form the Apprise project uses, for example:</p>
+      <p class="small soft examples" translate="no"><code>ntfy://topic</code> <code>mailto://user:password@example.com</code> <code>signal://…</code> <code>matrix://…</code></p>
+      <p class="small soft">An address can hold a password: it is stored sealed and never shown again.</p>
+      {#if !v.apprise}<p class="small"><strong>The apprise package is not installed on this server, so nothing can be sent yet.</strong></p>{/if}
+      {#each notifySort.sort(v.notify) as n (n.id)}
         <div class="row line"><span class="grow" translate="no">{n.name}</span>
           <button onclick={async () => { if (await attempt(() => api(`/api/automation/notify/${n.id}/test`, 'POST'))) say('Test notification sent.') }}>Send a test</button>
           <button class="danger" onclick={() => { if (confirm(`Delete "${n.name}"? Rules that notify it are switched off.`)) put({ notify: v.notify.filter((x: any) => x.id !== n.id) }, 'Deleted.') }}>Delete</button></div>
@@ -122,8 +145,8 @@
         <input bind:value={dest.url} placeholder="service://…" required aria-label="Notification address" autocomplete="off" translate="no" /><button class="primary">Add</button></form>
     </div>
     <div class="card">
-      <h3>What the rules did <button class="mini" onclick={load}>Refresh</button></h3>
-      {#each v.log as l (l.t + l.rule)}<div class="line small"><span class="soft">{stamp(l.t)}</span> <strong translate="no">{l.rule}</strong>: {l.what}</div>{:else}<p class="soft">Nothing yet since the server started.</p>{/each}
+      <div class="row head"><h3 class="grow">What the rules did <button class="mini" onclick={load}>Refresh</button></h3>{#if v.log.length}<SortPick s={logSort} />{/if}</div>
+      {#each logSort.sort(v.log) as l (l.t + l.rule)}<div class="line small"><span class="soft">{stamp(l.t)}</span> <strong translate="no">{l.rule}</strong>: <span>{l.what}</span></div>{:else}<p class="soft">Nothing yet since the server started.</p>{/each}
     </div>
   {/if}
 </div>
@@ -133,5 +156,5 @@
   .line { padding: 0.35em 0; border-bottom: 1px solid var(--line); } .line button { padding: 0.15em 0.6em; }
   .pick { margin: 0; } .pick input { width: auto; } .wrap { flex-wrap: wrap; }
   .rule { border: 1px solid var(--line); border-radius: 8px; padding: 0.7em; margin-top: 0.6em; display: flex; flex-direction: column; gap: 0.25em; } .rule label { margin: 0.4em 0 0; }
-  form { margin-top: 0.6em; }
+  form { margin-top: 0.6em; } .head h3 { margin: 0 0 0.3em; } .examples { margin: 0.2em 0; } .examples code { margin-right: 0.6em; }
 </style>
