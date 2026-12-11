@@ -168,7 +168,7 @@ class MeshtasticDriver(Driver):
     protocol, title, mark = "meshtastic", "Meshtastic", "MT"
     capabilities = ("channels", "direct", "position", "acks", "replies", "reactions", "telemetry", "mqtt_marks", "waypoints", "store_forward")
     extras = ("send_waypoint", "delete_waypoint", "store_forward_history", "remote_sections", "remote_settings", "remote_set", "remote_action", "silence",
-              "ptt_check", "ptt_begin", "ptt_audio", "ptt_end")
+              "ptt_check", "ptt_begin", "ptt_audio", "ptt_end", "has_key", "add_contact")
     max_text = 200
     key_lengths, max_name, slots_shift = (0, 1, 16, 32), 11, True
     DEFAULT_PRECISION = 12                  # a new channel shares the position to within about 6 km until told otherwise
@@ -226,7 +226,11 @@ class MeshtasticDriver(Driver):
                 raise RadioError("The radio did not send its settings.")
             self.my_num = iface.myInfo.my_node_num
             u = (iface.getMyNodeInfo() or {}).get("user") or {}
-            self.me = {"id": node_id(self.my_num), "name": u.get("longName") or node_id(self.my_num), "short_name": u.get("shortName"), "hw": u.get("hwModel")}
+            try:                                 # whether direct messages need the other node's key (shown on nodes without one)
+                pki = len(bytes(iface.localNode.localConfig.security.private_key)) == 32 and not u.get("isLicensed")
+            except AttributeError:
+                pki = False
+            self.me = {"id": node_id(self.my_num), "name": u.get("longName") or node_id(self.my_num), "short_name": u.get("shortName"), "hw": u.get("hwModel"), "pki": pki}
             facts = [f for n in list((iface.nodes or {}).values()) for f in nodedb_facts(n)]
             self.emit("packet", {"nolog": True, "t": time.time(), "facts": facts})
             self.iface = iface
@@ -502,6 +506,62 @@ class MeshtasticDriver(Driver):
                 say(ok=True, hops=S.route_hops(p, self.my_num), text="route found")
         except Exception as e:
             self.emit("log", {"level": "warning", "text": "answer to %s not read: %s" % (tool, e)})
+
+    # ---- keys for direct messages: newer firmware sends a direct message only with the other node's public key in
+    # the radio's own node list, and otherwise refuses it (PKI_SEND_FAIL_PUBLIC_KEY) and sends nothing
+    def has_key(self, node_id):
+        """Whether this radio can send node_id a private message now: it holds that node's public key, or it does not
+        use keys for direct messages at all (no key of its own, or licensed amateur mode, where messages go unencrypted)."""
+        with self.lock:
+            iface = self._iface()
+            try:
+                own = len(bytes(iface.localNode.localConfig.security.private_key)) == 32
+            except AttributeError:                       # firmware from before keys: direct messages use the channel's key
+                own = False
+            licensed = bool(((iface.getMyNodeInfo() or {}).get("user") or {}).get("isLicensed"))
+            if not own or licensed:
+                return True
+            return bool((((iface.nodes or {}).get(node_id) or {}).get("user") or {}).get("publicKey"))
+
+    def add_contact(self, node_id, user):
+        """Put a node, with its public key, into the radio's own node list (the AdminMessage add_contact the phone apps
+        use for shared contacts), so a private message can go to it at once. user: {long_name, short_name, hw, role,
+        public_key (base64)}, as MeshFu keeps them."""
+        from meshtastic.protobuf import admin_pb2, config_pb2, mesh_pb2
+        try:
+            key = base64.b64decode(str(user.get("public_key") or ""), validate=True)
+        except ValueError:
+            key = b""
+        if len(key) != 32:
+            raise RadioError("That node's key is not a Meshtastic key.")
+        try:
+            num = int(str(node_id).lstrip("!"), 16)
+        except ValueError:
+            raise RadioError("That is not a Meshtastic node.")
+        c = admin_pb2.SharedContact()
+        c.node_num = num
+        c.user.id = "!%08x" % num
+        c.user.long_name = str(user.get("long_name") or "")[:39]
+        c.user.short_name = str(user.get("short_name") or "")[:4]
+        for field, enum, value in (("hw_model", mesh_pb2.HardwareModel, user.get("hw")), ("role", config_pb2.Config.DeviceConfig.Role, user.get("role"))):
+            if value:
+                try:
+                    setattr(c.user, field, enum.Value(str(value)))
+                except ValueError:
+                    pass
+        c.user.public_key = key
+        msg = admin_pb2.AdminMessage()
+        msg.add_contact.CopyFrom(c)
+        with self.lock:
+            iface = self._iface()
+            iface.localNode._sendAdmin(msg)
+            # the radio holds the key now; its own word reaches this program only with its next node update
+            b64 = base64.b64encode(key).decode()
+            for table, k in ((iface.nodes, c.user.id), (getattr(iface, "nodesByNum", None), num)):
+                if table is not None:
+                    entry = table.setdefault(k, {"num": num, "user": {"id": c.user.id}})
+                    entry.setdefault("user", {"id": c.user.id})["publicKey"] = b64
+        return True
 
     def forget_node(self, node_id):
         with self.lock:

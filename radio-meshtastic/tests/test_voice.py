@@ -157,3 +157,34 @@ def test_asking_a_node_for_its_key():
     said = [e for k, e in events if k == "tool"][-1]
     assert said["ok"] and "key has arrived" in said["text"]
     assert ("nodeinfo", "Ask for its key") in d.node_tools
+
+
+def test_keys_for_direct_messages():
+    # has_key: the radio holds the node's public key, or does not use keys for direct messages at all
+    import threading
+    from meshtastic.protobuf import admin_pb2
+    iface = Iface()
+    me = {"user": {"id": "!00001234"}}
+    iface.getMyNodeInfo = lambda: me
+    iface.nodes = {"!0000beef": {"user": {"id": "!0000beef"}}, "!0000cafe": {"user": {"id": "!0000cafe", "publicKey": base64.b64encode(b"c" * 32).decode()}}}
+    iface.nodesByNum = {}
+    sent = []
+    iface.localNode._sendAdmin = lambda m: sent.append(m)
+    d, _ = driver(iface)
+    d.lock = threading.RLock()
+    assert d.has_key("!0000beef") is True                   # no key of its own: the old way, channel keys
+    iface.localNode.localConfig.security.private_key = b"p" * 32
+    assert (d.has_key("!0000beef"), d.has_key("!0000cafe"), d.has_key("!00000001")) == (False, True, False)
+    me["user"]["isLicensed"] = True
+    assert d.has_key("!0000beef") is True                   # licensed amateur mode sends without keys
+    me["user"]["isLicensed"] = False
+    # add_contact: the node and its key go into the radio's own list, and the radio is then taken to hold it
+    key = base64.b64encode(b"k" * 32).decode()
+    assert d.add_contact("!0000beef", {"long_name": "Ridge camp", "short_name": "RIDG", "hw": "HELTEC_V3", "role": "CLIENT", "public_key": key})
+    m = sent[-1]
+    assert isinstance(m, admin_pb2.AdminMessage) and m.WhichOneof("payload_variant") == "add_contact"
+    c = m.add_contact
+    assert (c.node_num, c.user.id, c.user.long_name, c.user.short_name, c.user.public_key) == (0xBEEF, "!0000beef", "Ridge camp", "RIDG", b"k" * 32)
+    assert d.has_key("!0000beef") is True and iface.nodesByNum[0xBEEF]["user"]["publicKey"] == key
+    with pytest.raises(RadioError, match="not a Meshtastic key"):
+        d.add_contact("!0000beef", {"public_key": "c2hvcnQ="})
