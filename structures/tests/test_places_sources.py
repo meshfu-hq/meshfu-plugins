@@ -223,6 +223,7 @@ def gauge_file():
                         "overture": {"name": "Overture Maps Places", "as_of": "2026-11-18", "licence": "CDLA-Permissive-2.0, Apache-2.0 or CC0-1.0", "credit": "Overture Maps Foundation, Places"},
                         "usgs-water": {"name": "USGS stream gauges", "as_of": "2026-12-11", "licence": "Public domain (U.S. Government work)", "credit": "U.S. Geological Survey"}},
             "places": [["pharmacy", "Example Pharmacy", 42.355, -71.06, "617-555-0190", "", "", "overture", "2026-11-18", None, "", ""],
+                       ["urgent_care", "Example Walk-in Clinic", 42.354, -71.059, "617-555-0191", "", "", "overture", "2026-11-18", None, "", ""],
                        ["aed", "", 42.356, -71.061, "", "", "", "osm", "2026-12-01", None, "Indoors", ""],
                        ["gauge", "Example River at Boston, MA", 42.357, -71.062, "", "", "https://waterdata.usgs.gov/monitoring-location/USGS-00000009/",
                         "usgs-water", "2026-12-11", None, "", "usgs:USGS-00000009"],
@@ -237,9 +238,13 @@ def test_overture_off_until_chosen_and_the_new_layers(client):
     layers = {l["id"] for l in client.get("/api/layers", headers=H).json()["layers"] if l.get("plugin") == "structures"}
     assert {"structures.equipment", "structures.hydrants", "structures.charging", "structures.community", "structures.features", "structures.gauges"} <= layers
     assert shapes(client, "pharmacies") == []                                 # Overture's places: off until chosen
+    assert client.get("/api/structures/numbers?lat=42.355&lon=-71.06&km=5", headers=H).json()["places"] == []   # in Emergency numbers too
     assert client.post("/api/structures/settings", json={"overture": True}, headers=H).json() == {"overture": True}
     assert [f["properties"]["title"] for f in shapes(client, "pharmacies")] == ["Example Pharmacy"]
+    near = client.get("/api/structures/numbers?lat=42.355&lon=-71.06&km=5", headers=H).json()["places"]
+    assert [n["name"] for n in near] == ["Example Walk-in Clinic"] and "617-555-0191" in json.dumps(near[0]["phones"])   # Overture's health places
     assert client.post("/api/structures/settings", json={"overture": False}, headers=H).json() == {"overture": False}
+    assert client.get("/api/structures/numbers?lat=42.355&lon=-71.06&km=5", headers=H).json()["places"] == []
     aed = shapes(client, "equipment")[0]["properties"]
     assert aed["title"] == "Defibrillator (AED)" and "Indoors" in aed["lines"]
     gauges = shapes(client, "gauges")
