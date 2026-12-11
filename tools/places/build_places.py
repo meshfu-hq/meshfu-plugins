@@ -49,7 +49,7 @@ only where this runs:
     venv/bin/python build_places.py --area US-VT --fetch work/ --overture --gauges --out out/
     venv/bin/python build_places.py --area CA-NB --fetch work/ --overture --gauges --out out/
 """
-import argparse, csv, datetime, gzip, io, json, math, os, re, shlex, subprocess, sys, time, urllib.parse, urllib.request, zipfile
+import argparse, csv, datetime, gzip, io, json, math, os, re, shlex, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
 
 HRSA_URL = "https://data.hrsa.gov/DataDownload/DD_Files/Health_Center_Service_Delivery_and_LookAlike_Sites.csv"
 GEOFABRIK = {"US": "https://download.geofabrik.de/north-america/us/%s-latest.osm.pbf",
@@ -943,13 +943,26 @@ def read_padus(sub, path, get=None):
     """The state's PAD-US fee lands, written to path as GeoJSON lines (one feature a line). Returns (count, as_of)."""
     get = get or get_json
     fields = "OBJECTID,Unit_Nm,Loc_Nm,Mang_Type,Mang_Name,Loc_Mang,Des_Tp,Loc_Ds,Pub_Access,GIS_Acres,Src_Date"
-    n, offset, latest = 0, 0, ""
+    n, offset, latest, size, tries = 0, 0, "", 500, 0
     with open(path, "w", encoding="utf-8") as out:
         while True:
             q = urllib.parse.urlencode({"where": "State_Nm='%s'" % sub, "outFields": fields, "outSR": 4326, "geometryPrecision": 6,
                                         "maxAllowableOffset": 0.00002, "orderByFields": "OBJECTID", "resultOffset": offset,
-                                        "resultRecordCount": 500, "f": "geojson"})
-            d = get(PADUS_SERVICE + "/query?" + q)
+                                        "resultRecordCount": size, "f": "geojson"})
+            try:
+                d = get(PADUS_SERVICE + "/query?" + q)
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as e:
+                # a page of large areas (Alaska's) can take the service longer than its gateway waits: ask again for fewer
+                if isinstance(e, urllib.error.HTTPError) and e.code < 500:
+                    raise
+                tries += 1
+                if tries > 6:
+                    raise
+                size = max(5, size // 4)
+                print("PAD-US: %s; asking again for %d areas at a time" % (e, size), file=sys.stderr)
+                time.sleep(15 * tries)
+                continue
+            tries = 0
             if d.get("error"):
                 raise RuntimeError("USGS's PAD-US service: %s" % (d["error"].get("message") or d["error"]))
             feats = d.get("features") or []

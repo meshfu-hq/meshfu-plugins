@@ -152,6 +152,28 @@ def test_public_lands_from_the_padus_service(tmp_path):
     assert feats[0]["properties"] == {"n": "Example State Forest", "m": "Example Parks Department", "t": "State", "d": "State Forest", "a": "o", "ac": 1234}
     assert feats[1]["properties"] == {"n": "Example National Forest", "m": "U.S. Forest Service", "t": "Federal", "d": "National Forest Land", "a": "x", "ac": 50}
 
+    # the service's gateway gives up on a heavy page (504): the page is asked again for fewer areas; a refusal (4xx) is not
+    import urllib.error
+    asked.clear()
+    calls = []
+
+    def slow(url):
+        calls.append(url)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(url, 504, "Gateway Timeout", {}, None)
+        return get(url)
+    B.time = types.SimpleNamespace(sleep=lambda s: None)
+    try:
+        n, _latest = B.read_padus("MA", str(out), slow)
+    finally:
+        B.time = time
+    assert n == 2 and "resultRecordCount=500" in calls[0] and "resultRecordCount=125" in calls[1] and "resultOffset=1" in calls[2]
+
+    def refused(url):
+        raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+    with pytest.raises(urllib.error.HTTPError):
+        B.read_padus("MA", str(out), refused)
+
 
 def test_index_keeps_place_and_lands_files_apart(tmp_path):
     B = builder()
