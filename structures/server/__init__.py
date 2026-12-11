@@ -9,6 +9,8 @@ from fastapi.responses import Response
 
 from .gauges import HOSTS as GAUGE_HOSTS, Gauges
 from .kinds import KINDS, LAYERS, US_STATES
+from .lands import CREDIT as LANDS_CREDIT, Lands, LandsError
+from .shelters import OpenShelters
 from .nsd import CREDIT, Structures, NSDError
 from .places import Places, PlacesError, TEMPLATE_COLUMNS, _plain
 
@@ -23,7 +25,9 @@ def setup(ctx):
     st = Structures(ctx)
     pl = Places(ctx, st.db_path, st.lock)
     gauges = Gauges(ctx, lambda host: has("internet:fetch@" + host))
-    ctx.structures, ctx.places_store = st, pl          # for tests
+    open_now = OpenShelters(ctx, lambda host: has("internet:fetch@" + host))
+    lands = Lands(ctx)
+    ctx.structures, ctx.places_store, ctx.open_shelters, ctx.lands = st, pl, open_now, lands      # for tests
     job = {"file": "", "step": "", "done": 0, "total": 0, "error": ""}
     starting = threading.Lock()
 
@@ -37,7 +41,14 @@ def setup(ctx):
             else:
                 ctx.overlay(lid, name, "live", shapes=lambda view, l=lid: pl.layer(l, view), color=color, attribution=credit)
         ctx.overlay("outlines", "Building outlines (zoom in close)", "live", shapes=lambda view: st.outlines(view), color="#8c8c8c", attribution=CREDIT, minzoom=14)
+        # shelters open now: FEMA's list, fetched by this plugin when online (its age in the attribution and the popups)
+        ctx.overlay("open_shelters", "Shelters open now (FEMA, when online)", "live", shapes=lambda view: open_now.layer(view, "#e4572e"),
+                    color="#e4572e", attribution=open_now.credit())
+        # public lands from PAD-US, coloured by public access
+        ctx.overlay("lands", "Public lands (PAD-US, coloured by public access)", "live", shapes=lambda view: lands.layer(view), color="#2e8b57",
+                    attribution="; ".join(lands.credits()) or LANDS_CREDIT + ": nothing here yet")
     layers()
+    open_now.on_new = layers                            # a new list of open shelters: the layer offered again with its time
 
     def has(scope):
         """Whether this plugin may use a permission (a host's internet:fetch is covered by a grant naming it)."""
@@ -51,7 +62,7 @@ def setup(ctx):
 
     def can():
         return {"location": has("location:read"), "places": has("places:read"), "fetch": all(has("internet:fetch@" + h) for h in HOSTS),
-                "gauges": gauges.can()}
+                "gauges": gauges.can(), "shelters": open_now.can()}
 
     def town(city, state):
         """A town's centre from this server's place names, or None."""
@@ -72,7 +83,51 @@ def setup(ctx):
         downloads under way, and what this plugin has been allowed to use."""
         return {"states": st.states(), "job": st.job, "sets": pl.sets(), "credits": pl.credits(), "files_job": job,
                 "dark": ctx.dark(), "can": can(), "kinds": {k: v[0] for k, v in KINDS.items()}, "settings": pl.settings(),
-                "has_overture": pl.has_source("overture")}
+                "has_overture": pl.has_source("overture"), "lands": lands.files(), "open_shelters": open_now.status()}
+
+    # ---- shelters open now
+    @ctx.router.post("/api/structures/open-shelters/refresh")
+    def open_shelters_refresh(who=admin):
+        """Ask FEMA for the shelters open now at once (otherwise every few hours while the layer is on a map)."""
+        if ctx.dark():
+            raise HTTPException(409, "MeshFu is dark, so FEMA isn't asked.")
+        if not open_now.can():
+            raise HTTPException(409, "Allow Places to reach gis.fema.gov first (Plugin manager, Places, Permissions…).")
+        open_now.refresh(force=True)
+        return {"open_shelters": open_now.status()}
+
+    # ---- public lands (PAD-US tiles from the place builder)
+    @ctx.router.put("/api/structures/lands")
+    async def lands_file(request: Request, name: str = "", who=admin):
+        """A public lands file (the .pmtiles the place builder makes with --padus), sent as the request body."""
+        fd, path = tempfile.mkstemp(prefix="lands-", suffix=".part", dir=ctx.data_dir)
+        try:
+            size = 0
+            with os.fdopen(fd, "wb") as fh:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > 1024 ** 3:
+                        raise HTTPException(413, "That file is too large.")
+                    fh.write(chunk)
+            try:
+                out = await asyncio.to_thread(lands.add, path, name)
+            except LandsError as e:
+                raise HTTPException(400, str(e))
+            layers()
+            ctx.audit("public lands file added: %s" % out.get("area", out.get("key")), who["name"])
+            return out
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    @ctx.router.delete("/api/structures/lands")
+    def lands_remove(key: str, who=admin):
+        """Remove a public lands file (its key from /api/structures)."""
+        if not lands.remove(key):
+            raise HTTPException(404, "There is no such public lands file here.")
+        layers()
+        ctx.audit("public lands file removed: " + key, who["name"])
+        return {"lands": lands.files()}
 
     @ctx.router.post("/api/structures/settings")
     def settings(body: dict = Body(...), who=admin):
@@ -146,8 +201,14 @@ def setup(ctx):
         def run():
             part = "dl-" + name
             try:
-                ctx.download(INDEX_URL.rsplit("/", 1)[0] + "/" + name, part, max_bytes=400 * 1024 ** 2,
+                ctx.download(INDEX_URL.rsplit("/", 1)[0] + "/" + name, part, max_bytes=(1024 if name.endswith(".pmtiles") else 400) * 1024 ** 2,
                              progress=lambda d, t=None: job.update(done=d, total=t or 0), timeout=120)
+                if name.endswith(".pmtiles"):           # a public lands file
+                    out = lands.add(os.path.join(ctx.data_dir, part), name)
+                    layers()
+                    job.update(step="done")
+                    ctx.audit("public lands file downloaded: %s" % out.get("area", name), who["name"])
+                    return
                 with open(os.path.join(ctx.data_dir, part), "rb") as fh:
                     out = pl.add_file(fh.read(), name)
                 layers()

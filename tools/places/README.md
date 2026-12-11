@@ -7,8 +7,8 @@ source's rows as they are, each with its own licence.
 
 ## Running it
 
-pyosmium (OpenStreetMap `.osm.pbf`), DuckDB (Overture's GeoParquet) and pyshp (the NCES private-school shapefile) are
-installed only in the builder's own environment, never in MeshFu:
+pyosmium (OpenStreetMap `.osm.pbf`), DuckDB (Overture's GeoParquet), pyshp (the NCES private-school shapefile) and
+openpyxl (the EIA-860 spreadsheets) are installed only in the builder's own environment, never in MeshFu:
 
     python3 -m venv venv
     venv/bin/pip install -r requirements.txt
@@ -16,8 +16,9 @@ installed only in the builder's own environment, never in MeshFu:
     venv/bin/python build_places.py --area CA-NB --fetch work/ --overture --gauges --out out/
 
 `--fetch work/` downloads into `work/` what is not there yet: the Geofabrik extract, and for a US state the HRSA list,
-the NCES school files and the state's GNIS names; for a province, Statistics Canada's three databases. Files at hand can
-be named instead (`--osm`, `--hrsa`, `--nces DIR`, `--gnis`, `--odhf`, `--odef`, `--odcaf`). `--state VT` is the same
+the NCES school files, the state's GNIS names, the IMLS library survey, the National Inventory of Dams (the national
+CSV, about 70 MB) and EIA-860; for a province, Statistics Canada's three databases. Files at hand can be named instead
+(`--osm`, `--hrsa`, `--nces DIR`, `--gnis`, `--imls`, `--nid`, `--eia860`, `--odhf`, `--odef`, `--odcaf`). `--state VT` is the same
 as `--area US-VT`. The result is `out/places-US-VT.json.gz`, and `out/index.json` lists every file built into that
 folder (the plugin reads that index from the MeshFu project's releases).
 
@@ -35,6 +36,24 @@ folder (the plugin reads that index from the MeshFu project's releases).
   instead. `DEMO_KEY` works for a few areas a day.
 - Archived HIFLD files (CSV or GeoJSON, downloaded by hand) are added with `--hifld-police`, `--hifld-hospitals` and
   `--hifld-urgent-care`, and labelled with `--hifld-date`.
+- `--fema` adds FEMA's shelter locations for the state (places that can be opened as shelters: schools, churches, halls),
+  asked from FEMA's public ESF#6 Shelter System service, with capacity, wheelchair access, pets, generator and
+  floodplain where FEMA lists them, and the organization's main number. The contact people's names, emails and phones
+  are never asked for. Whether a shelter is open now the Places plugin asks FEMA itself, when online and allowed.
+- Libraries (IMLS), dams (National Inventory of Dams: each dam's hazard potential, which is what a failure would cost
+  and not the dam's condition, with height, river, purpose and condition where given) and power plants (EIA-860: plants
+  with operating generators, their total nameplate capacity and main fuel) come with `--fetch`, or `--imls`, `--nid`
+  and `--eia860` with files at hand.
+- `--padus` also makes the state's public lands file, `out/padus-US-VT.pmtiles`: PAD-US 4.1 fee lands (forests, parks,
+  refuges, conservation land) with their name, manager, designation, public access and acres, asked from USGS's own
+  PAD-US feature service (the per-state downloads on ScienceBase now ask for a sign-in). It needs tippecanoe;
+  `--tippecanoe` gives the command, which can be a Docker one (the output folder must then be mounted at the same path):
+
+      venv/bin/python build_places.py --area US-VT --padus --out /abs/out \
+          --tippecanoe "docker run --rm -u 1000:1000 -v /abs/out:/abs/out IMAGE tippecanoe"
+
+  The tiles are made without clipping (zooms 5 to 12), so Places draws each area whole; Vermont's is about 4 MB.
+  `index.json` lists it beside the place file (`"kind": "lands"`).
 
 ## Sources and licences
 
@@ -50,6 +69,11 @@ folder (the plugin reads that index from the MeshFu project's releases).
 | USGS and NOAA gauges (US) | stream and lake gauges | Public domain (U.S. Government work) |
 | Water Survey of Canada | real-time hydrometric stations | Environment and Climate Change Canada Data Servers End-use Licence; "Data Source: Environment and Climate Change Canada" |
 | HIFLD (archived copies, optional) | local law enforcement, hospitals, urgent care | Public domain (U.S. Government work) |
+| IMLS Public Libraries Survey (US) | central and branch libraries with phone numbers | Public domain (U.S. Government work) |
+| FEMA shelter locations (US, `--fema`) | places that can be opened as shelters | No licence stated: FEMA's public map service (data from FEMA, Mass Care and the American Red Cross) |
+| National Inventory of Dams (US) | dams with their hazard potential | No licence stated: USACE's public download (U.S. Government work) |
+| EIA-860 (US) | power plants with capacity and main fuel | Public domain (EIA) |
+| PAD-US 4.1 (US, `--padus`) | public lands outlines (a separate .pmtiles file) | Public domain (USGS) |
 
 A file is a collection of independent databases: each source's rows stay as that source gave them, under its own
 licence, and nothing is merged here. The OpenStreetMap rows are under the ODbL 1.0 (credit "© OpenStreetMap
@@ -70,3 +94,13 @@ and in its map layers' attribution.
 whether it has an emergency department; `ref` holds ids, such as a gauge's (`usgs:USGS-01135500 nws:ARLV1`,
 `wsc:01AD003`). Older Places versions read the file too (they show the newer kinds as other places). The plugin also
 reads a CSV with the same column names.
+
+## Rebuilding every day
+
+The place files are built by hand today. A daily rebuild, so that FEMA's shelter locations and the other lists stay
+current, would need: a machine or a scheduled job (for example GitHub Actions on a schedule) with this builder's
+environment and tippecanoe; a loop over the states and provinces with `--fetch` into a work folder kept between runs
+(the national files are downloaded again only when removed); and a step that uploads the new files and `index.json` to
+the project's `places-data` release. The FEMA and National Inventory of Dams rows carry no stated licence, so their
+terms should be confirmed before the files are published. Which shelters are open now never needs a rebuild: Places
+asks FEMA for that itself, every few hours, when online and allowed.

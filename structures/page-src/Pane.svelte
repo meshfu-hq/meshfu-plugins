@@ -73,6 +73,8 @@
       sources: [{ name: 'USGS National Structures Dataset', as_of: s.published, licence: 'Public domain (U.S. Government work)' }], usgs: s })),
     ...(data?.sets || []).map((s: any) => ({ id: s.id, name: s.name, what: s.origin === 'file' ? 'Place file' : s.origin === 'cms' ? 'CMS hospital list' : 'Your list',
       points: s.points, phones: s.phones, date: s.built || '', sources: s.sources, set: s })),
+    ...(data?.lands || []).map((f: any) => ({ id: 'lands:' + f.key, name: f.area, what: 'Public lands', points: f.areas ?? null, phones: null, date: f.built || '',
+      sources: [{ name: f.name, as_of: f.as_of, licence: f.licence }], lands: f })),
   ])
   const hereSort = sorter<any>('places-here', {
     name: { label: 'Name', get: (r) => r.name },
@@ -86,6 +88,7 @@
     if (!confirm(`Remove ${r.name} from this server?`)) return
     try {
       if (r.usgs) await api('/api/structures/' + encodeURIComponent(r.name), 'DELETE')
+      else if (r.lands) await api('/api/structures/lands?key=' + encodeURIComponent(r.lands.key), 'DELETE')
       else await api('/api/structures/sets?id=' + encodeURIComponent(r.id), 'DELETE')
       load()
     } catch (e: any) { say(err(e)) }
@@ -100,7 +103,8 @@
     asking = false
   }
   // the files offered, for the searchable list: grouped by country (the first two letters of a code such as US-VT)
-  const fileItems = $derived((files || []).map((f: any) => ({ key: f.file, name: f.area, country: String(f.code || 'US').slice(0, 2), note: mb(f.bytes || 0) })))
+  // a state's public lands file (PAD-US) is listed beside its place file
+  const fileItems = $derived((files || []).map((f: any) => ({ key: f.file, name: f.kind === 'lands' ? `${f.area}: public lands` : f.area, country: String(f.code || 'US').slice(0, 2), note: mb(f.bytes || 0) })))
   async function getFile() {
     try { await api('/api/structures/files/get', 'POST', { file: pickFile }); load() } catch (e: any) { say(err(e)) }
   }
@@ -117,6 +121,22 @@
     addingFile = true
     try { const out = await send('/api/structures/places?name=' + encodeURIComponent(f.name), f); say(`${count(out.points)} places added.`); if (placeInput) placeInput.value = ''; load() } catch (e: any) { say(err(e)) }
     addingFile = false
+  }
+  let landsInput = $state<HTMLInputElement>(), addingLands = $state(false)
+  async function addLandsFile() {
+    const f = landsInput?.files?.[0]
+    if (!f) return
+    addingLands = true
+    try { const out = await send('/api/structures/lands?name=' + encodeURIComponent(f.name), f); say(`Public lands added: ${out.area}.`); if (landsInput) landsInput.value = ''; load() } catch (e: any) { say(err(e)) }
+    addingLands = false
+  }
+  // ---- shelters open now (FEMA, fetched when online)
+  const ago = (s: number) => (s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`)
+  let checking = $state(false)
+  async function checkShelters() {
+    checking = true
+    try { await api('/api/structures/open-shelters/refresh', 'POST'); setTimeout(load, 4000) } catch (e: any) { say(err(e)) }
+    setTimeout(() => { checking = false }, 4000)
   }
   let listInput = $state<HTMLInputElement>(), listName = $state(''), addingList = $state(false), report = $state<any>(null)
   async function addList() {
@@ -177,7 +197,7 @@
 
 <div class="page">
   <h2>Places</h2>
-  <p class="small soft">Police, fire, hospitals, clinics, pharmacies, shelters, schools, groceries, fuel, drinking water and more, with phone numbers where a source has them. Turn the layers on from "Layers" on the map. Once the places are on this server, they work offline.</p>
+  <p class="small soft">Police, fire, hospitals, clinics, pharmacies, shelters, schools, groceries, fuel, drinking water, libraries, dams, power plants, public lands and more, with phone numbers where a source has them. Turn the layers on from "Layers" on the map. Once the places are on this server, they work offline.</p>
 
   <div class="card">
     <h3>Emergency numbers</h3>
@@ -259,6 +279,23 @@
     {/if}
     {#if data?.can?.gauges}<p class="small soft">Stream gauges show their latest water level and flow when MeshFu is online.</p>
     {:else}<p class="small soft"><span>Stream gauges show their latest readings only when Places may reach the gauge services.</span> <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>{/if}
+
+    <h4>Shelters open now</h4>
+    {#if !data?.can?.shelters}
+      <p class="small soft"><span>The shelters open now come from FEMA, only when Places may reach gis.fema.gov.</span> <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
+    {:else}
+      {#if data.open_shelters?.at}<p class="small">{`${count(data.open_shelters.count)} open in the United States, as FEMA listed them ${ago(data.open_shelters.age)}.`}</p>
+      {:else}<p class="small soft">Not fetched yet: FEMA is asked when the layer is on the map.</p>{/if}
+      {#if data.dark}<p class="small soft">MeshFu is dark, so the list is not refreshed.</p>
+      {:else}<p class="small soft">Refreshed every few hours while the layer is on a map.</p>{/if}
+      {#if data.open_shelters?.error}<p class="small bad">{`FEMA couldn't be reached (${data.open_shelters.error}).`}</p>{/if}
+      {#if admin && !data.dark}<button class="mini" onclick={checkShelters} disabled={checking}>{checking ? 'Asking…' : 'Check now'}</button>{/if}
+    {/if}
+    <p class="small soft">The places that can be opened as shelters are in the place files; this layer shows only the ones FEMA lists as open.</p>
+
+    <h4>Colours on the map</h4>
+    <p class="small soft">Dams: red for high hazard potential, orange for significant, yellow for low, grey when not determined. Hazard potential is what a failure would cost, not the dam's condition.</p>
+    <p class="small soft">Public lands: green when open to the public, orange when restricted, red when closed, grey when unknown. Check the signs and rules on the ground.</p>
   </div>
 
   {#if admin}
@@ -281,6 +318,9 @@
       <h4>Add a place file</h4>
       <p class="small soft">A place file made with the MeshFu places builder (.json.gz), or downloaded elsewhere.</p>
       <div class="row wrap"><input type="file" accept=".gz,.json,.csv" bind:this={placeInput} /><button onclick={addPlaceFile} disabled={addingFile}>{addingFile ? 'Adding…' : 'Add'}</button></div>
+      <h4>Add a public lands file</h4>
+      <p class="small soft">The outlines of forests, parks, refuges and conservation land from USGS's Protected Areas Database (PAD-US), one file for each state (.pmtiles), made with the MeshFu places builder.</p>
+      <div class="row wrap"><input type="file" accept=".pmtiles" bind:this={landsInput} /><button onclick={addLandsFile} disabled={addingLands}>{addingLands ? 'Adding…' : 'Add'}</button></div>
     </div>
 
     <div class="card">

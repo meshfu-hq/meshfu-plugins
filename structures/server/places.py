@@ -9,7 +9,7 @@ addresses are. Each value of the merged place keeps the source it came from, and
 """
 import csv, datetime, difflib, gzip, io, json, math, re, sqlite3, threading, time, unicodedata
 
-from .kinds import (KINDS, LAYERS, NUMBER_KINDS, PRIORITY, USGS, US_STATES, WHERE_PRIORITY, family, kinds_to_read, layer_kinds,
+from .kinds import (KIND_COLORS, KINDS, LAYERS, NUMBER_KINDS, PRIORITY, USGS, US_STATES, WHERE_PRIORITY, family, kinds_to_read, layer_kinds,
                     source_family, usgs_codes)
 
 USGS_SOURCE = {"name": "USGS National Structures Dataset", "licence": "Public domain (U.S. Government work)",
@@ -356,7 +356,7 @@ def read_place_file(blob):
         out.append({"kind": _kind(r.get("kind")), "name": _clean(r.get("name")), "lat": lat, "lon": lon,
                     "phone": "; ".join(phones_of(_clean(r.get("phone"), 120))), "address": _clean(r.get("address"), 300),
                     "website": _site(r.get("website")), "src": src, "as_of": _clean(r.get("as_of"), 20) or about["sources"].get(src, {}).get("as_of", ""),
-                    "er": _flag(r.get("er")), "note": _clean(r.get("note"), 120), "ref": _clean(r.get("ref"), 80)})
+                    "er": _flag(r.get("er")), "note": _clean(r.get("note"), 400), "ref": _clean(r.get("ref"), 80)})
     if not out:
         raise PlacesError("That file has no places in it.")
     return about, out
@@ -662,7 +662,7 @@ class Places:
                 continue
             if layer == "numbers" and not p["phones"]:
                 continue
-            color = LAYERS["numbers"][1] if layer == "numbers" else LAYERS[KINDS[p["kind"]][1]][1]
+            color = LAYERS["numbers"][1] if layer == "numbers" else KIND_COLORS.get(p["kind"]) or LAYERS[KINDS[p["kind"]][1]][1]
             feats.append(feature(p, color))
             if len(feats) >= MAX_FEATURES:
                 break

@@ -2,3 +2,4 @@
 osmium>=4.0      # reading OpenStreetMap .osm.pbf extracts
 duckdb>=1.2      # --overture: reading Overture's public GeoParquet by area
 pyshp>=2.3       # the NCES private-school file (a shapefile)
+openpyxl>=3.1   # --eia860: the EIA-860 spreadsheets

@@ -29,13 +29,26 @@ Sources, each kept in the file with its own date and licence (rows are never mer
   - Optional: the archived HIFLD (Homeland Infrastructure Foundation-Level Data) law enforcement, hospital and urgent
     care files, as CSV or GeoJSON downloaded by hand (HIFLD Open closed in 2025; its 2022 data is in archives such as
     the Data Rescue Project's). U.S. Government work, public domain. Labelled with the date given (--hifld-date).
+  - IMLS Public Libraries Survey (US, --imls, fetched with --fetch): central and branch libraries with their phone
+    numbers (not bookmobiles). Public domain (U.S. Government work).
+  - FEMA shelter locations (US, --fema): places that can be opened as shelters, with their capacity, wheelchair access,
+    pets and generator where FEMA lists them; never the contact people's names, emails or phones. From FEMA's public
+    ESF#6 Shelter System service; no licence is stated. Whether one is open now the Places plugin asks FEMA itself.
+  - National Inventory of Dams (US, --nid, fetched with --fetch): dams with their hazard potential (what a failure
+    would cost, not the dam's condition), height, river and purpose. USACE; no licence is stated (U.S. Government work).
+  - EIA-860 (US, --eia860, fetched with --fetch): power plants with operating generators, their total capacity and
+    main fuel. Public domain.
+  - PAD-US 4.1 public lands (US, --padus): fee lands (forests, parks, refuges, conservation land) with their manager,
+    designation and public access, as a PMTiles file beside the place file (needs tippecanoe). From USGS's PAD-US
+    feature service. Public domain.
 
-Needs pyosmium (and duckdb for --overture, pyshp for the private-school shapefile), installed only where this runs:
+Needs pyosmium (and duckdb for --overture, pyshp for the private-school shapefile, openpyxl for EIA-860), installed
+only where this runs:
     python3 -m venv venv && venv/bin/pip install -r requirements.txt
     venv/bin/python build_places.py --area US-VT --fetch work/ --overture --gauges --out out/
     venv/bin/python build_places.py --area CA-NB --fetch work/ --overture --gauges --out out/
 """
-import argparse, csv, datetime, gzip, io, json, math, os, re, sys, time, urllib.parse, urllib.request, zipfile
+import argparse, csv, datetime, gzip, io, json, math, os, re, shlex, subprocess, sys, time, urllib.parse, urllib.request, zipfile
 
 HRSA_URL = "https://data.hrsa.gov/DataDownload/DD_Files/Health_Center_Service_Delivery_and_LookAlike_Sites.csv"
 GEOFABRIK = {"US": "https://download.geofabrik.de/north-america/us/%s-latest.osm.pbf",
@@ -97,6 +110,14 @@ SOURCES = {
                         "credit": "Homeland Infrastructure Foundation-Level Data, Hospitals (archived copy)", "url": ""},
     "hifld-urgent-care": {"name": "HIFLD urgent care (archived)", "licence": "Public domain (U.S. Government work)",
                           "credit": "Homeland Infrastructure Foundation-Level Data, Urgent Care Facilities (archived copy)", "url": ""},
+    "imls": {"name": "IMLS Public Libraries Survey", "licence": "Public domain (U.S. Government work)",
+             "credit": "Institute of Museum and Library Services, Public Libraries Survey", "url": "https://www.imls.gov/research-evaluation/surveys/public-libraries-survey-pls"},
+    "fema-shelters": {"name": "FEMA shelter locations", "licence": "Published by FEMA as a public map service; no licence stated (data from FEMA, Mass Care and the American Red Cross)",
+                      "credit": "FEMA ESF#6 Shelter System (FEMA, Mass Care, American Red Cross)", "url": "https://gis.fema.gov/arcgis/rest/services/NSS/FEMA_NSS/FeatureServer"},
+    "usace-nid": {"name": "National Inventory of Dams", "licence": "Published by USACE for public download; no licence stated (U.S. Government work)",
+                  "credit": "U.S. Army Corps of Engineers, National Inventory of Dams", "url": "https://nid.sec.usace.army.mil/"},
+    "eia-860": {"name": "EIA-860 power plants", "licence": "Public domain (EIA: U.S. government publications are not subject to copyright)",
+                "credit": "U.S. Energy Information Administration, Form EIA-860", "url": "https://www.eia.gov/electricity/data/eia860/"},
 }
 # Statistics Canada's files (their LODE pages and Canada's open data catalogue link these)
 STATCAN = {"odhf": "https://www150.statcan.gc.ca/n1/en/pub/13-26-0001/2020001/ODHF_v1.1.zip",
@@ -110,6 +131,10 @@ USGS_WATER = "https://api.waterdata.usgs.gov/ogcapi/v1/collections"
 NWPS = "https://api.water.noaa.gov/nwps/v1"
 WSC = "https://api.weather.gc.ca/collections"
 AFDC_API = "https://developer.nlr.gov/api/alt-fuel-stations/v1.csv"
+IMLS_URL = "https://www.imls.gov/sites/default/files/2026-06/pls_fy2024_csv.zip"
+NID_URL = "https://nid.sec.usace.army.mil/api/nation/csv"
+EIA860_URL = "https://www.eia.gov/electricity/data/eia860/xls/eia8602025.zip"
+FEMA_SHELTERS = "https://gis.fema.gov/arcgis/rest/services/NSS/FEMA_NSS/FeatureServer/5/query"
 
 
 def area_of(code):
@@ -136,7 +161,8 @@ def title(name):
     keep = set(STATES) | {"US", "PD", "FD", "EMS", "VFD", "II", "III", "IV"}
     small = {"OF", "AND", "THE", "AT", "IN", "ON", "FOR"}
     words = name.split()
-    return " ".join(w if w in keep else w.lower() if (w in small and i) else w.capitalize() for i, w in enumerate(words))
+    cap = lambda w: "-".join(x.capitalize() for x in w.split("-"))      # VERMONT-NEW HAMPSHIRE: Vermont-New Hampshire
+    return " ".join(w if w in keep else w.lower() if (w in small and i) else cap(w) for i, w in enumerate(words))
 
 
 def has_phone(p):
@@ -704,6 +730,323 @@ def _metres(lat1, lon1, lat2, lon2):
     return 12742017.6 * math.asin(min(1.0, math.sqrt(h)))
 
 
+# ---- libraries: the IMLS Public Libraries Survey's outlets (central libraries and branches; bookmobiles and
+# books-by-mail have no fixed place)
+def _phone10(v):
+    d = re.sub(r"\D", "", str(v or ""))
+    return "%s-%s-%s" % (d[:3], d[3:6], d[6:]) if len(d) == 10 else ""
+
+
+def read_imls(path, sub):
+    """(rows, as_of) from the survey's zip (or its outlet CSV)."""
+    if path.lower().endswith(".zip"):
+        z = zipfile.ZipFile(path)
+        name = next(n for n in z.namelist() if re.search(r"outlet.*\.csv$", n, re.I))
+        text = io.TextIOWrapper(z.open(name), encoding="latin-1")
+        year = re.search(r"fy_?(\d{2,4})", path, re.I) or re.search(r"fy_?(\d{2,4})", name, re.I)
+    else:
+        text, year = open(path, encoding="latin-1"), re.search(r"fy_?(\d{2,4})", path, re.I)
+    rows = []
+    for r in csv.DictReader(text):
+        if clean(r.get("STABR")).upper() != sub or clean(r.get("C_OUT_TY")).upper() not in ("CE", "BR"):
+            continue
+        lat, lon = num(r.get("LATITUDE")), num(r.get("LONGITUD"))
+        if lat is None or lon is None:
+            continue
+        nm = title(r.get("LIBNAME"))
+        if "librar" not in nm.lower():
+            nm += " Library"
+        rows.append({"kind": "library", "name": nm, "lat": round(lat, 6), "lon": round(lon, 6), "phone": _phone10(r.get("PHONE")),
+                     "address": addr(title(r.get("ADDRESS")), title(r.get("CITY")), sub, clean(r.get("ZIP"), 5)), "website": "",
+                     "source": "imls", "er": None, "note": "Branch library" if clean(r.get("C_OUT_TY")).upper() == "BR" else "",
+                     "ref": "imls:%s-%s" % (clean(r.get("FSCSKEY"), 10), clean(r.get("FSCS_SEQ"), 4))})
+    y = year.group(1) if year else ""
+    return rows, ("FY 20" + y[-2:]) if y else ""
+
+
+# ---- FEMA shelter locations: places that can be opened as shelters (schools, churches, community halls...), from
+# FEMA's ESF#6 Shelter System. Whether one is open is a different, live question (the Places plugin asks FEMA). The
+# contact people's names, emails and phones are left out; only the organization's main number is kept.
+FEMA_FIELDS = ("shelter_id,shelter_name,address_1,city,state,zip,evacuation_capacity,post_impact_capacity,wheelchair_accessible,"
+               "ada_compliant,pet_accommodations_desc,generator_onsite,in_100_yr_floodplain,org_organization_name,org_main_phone,latitude,longitude")
+
+
+def _yes(v):
+    return clean(v).upper() in ("YES", "Y", "TRUE", "1")
+
+
+def fema_note(a):
+    """A shelter location's facts as whole sentences."""
+    out = ["A place that can be opened as a shelter: it is not open unless it is on the map of shelters open now."]
+    cap = a.get("evacuation_capacity") or a.get("post_impact_capacity")
+    if isinstance(cap, (int, float)) and cap > 0:
+        out.append("Room for about %d people." % int(cap))
+    if _yes(a.get("wheelchair_accessible")) or _yes(a.get("ada_compliant")):
+        out.append("Wheelchair accessible.")
+    if clean(a.get("pet_accommodations_desc")):
+        out.append("Pets: %s." % clean(a.get("pet_accommodations_desc"), 60).rstrip("."))
+    if _yes(a.get("generator_onsite")):
+        out.append("Generator on site.")
+    if _yes(a.get("in_100_yr_floodplain")):
+        out.append("In the 100-year floodplain.")
+    if clean(a.get("org_organization_name")):
+        out.append("Run by %s." % title(clean(a.get("org_organization_name"), 80)).rstrip("."))
+    return " ".join(out)
+
+
+def fema_row(a, sub):
+    lat, lon = num(a.get("latitude")), num(a.get("longitude"))
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+        return None
+    phone = _phone10(a.get("org_main_phone"))
+    return {"kind": "shelter", "name": title(a.get("shelter_name")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": phone,
+            "address": addr(title(a.get("address_1")), title(a.get("city")), sub, clean(a.get("zip"), 5)), "website": "",
+            "source": "fema-shelters", "er": None, "note": fema_note(a)[:400], "ref": "fema:%s" % clean(a.get("shelter_id"), 12)}
+
+
+def read_fema_shelters(sub, get=None):
+    """The state's shelter locations from FEMA's public service, a page at a time."""
+    get = get or get_json
+    rows, offset = [], 0
+    while True:
+        q = urllib.parse.urlencode({"where": "state='%s'" % sub, "outFields": FEMA_FIELDS, "returnGeometry": "false", "orderByFields": "shelter_id",
+                                    "resultOffset": offset, "resultRecordCount": 2000, "f": "json"})
+        d = get(FEMA_SHELTERS + "?" + q)
+        if d.get("error"):
+            raise RuntimeError("FEMA's shelter service: %s" % (d["error"].get("message") or d["error"]))
+        feats = d.get("features") or []
+        for f in feats:
+            r = fema_row(f.get("attributes") or {}, sub)
+            if r:
+                rows.append(r)
+        if not feats or not d.get("exceededTransferLimit"):
+            break
+        offset += len(feats)
+    return rows
+
+
+# ---- dams: the National Inventory of Dams. A dam's hazard potential says what its failure would cost, not how likely
+# it is to fail; each class is its own kind, so the map draws it in its own colour.
+NID_HAZARD = {"high": "dam_high", "significant": "dam_significant", "low": "dam_low"}
+NID_SAYS = {"dam_high": "High hazard potential: if it failed, people would probably die. This says nothing about its condition.",
+            "dam_significant": "Significant hazard potential: if it failed, no deaths are expected, but damage could be serious. This says nothing about its condition.",
+            "dam_low": "Low hazard potential: if it failed, little damage and no deaths are expected.",
+            "dam_undetermined": "Hazard potential not determined."}
+
+
+def read_nid(path, name, sub):
+    """(rows, as_of) for a state from the national CSV (its first line: "Data Last Updated:,2026-12-11")."""
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        first = fh.readline()
+        as_of = clean(first.split(",", 1)[1]) if first.lower().startswith("data last updated") else ""
+        if not as_of:
+            fh.seek(0)
+        rows = []
+        for r in csv.DictReader(fh):
+            if clean(r.get("State")) not in (name, sub):
+                continue
+            lat, lon = num(r.get("Latitude")), num(r.get("Longitude"))
+            if lat is None or lon is None:
+                continue
+            kind = NID_HAZARD.get(clean(r.get("Hazard Potential Classification")).lower(), "dam_undetermined")
+            note = [NID_SAYS[kind]]
+            cond = clean(r.get("Condition Assessment"))
+            if cond and cond.lower() not in ("not available", "not rated"):
+                when = clean(r.get("Condition Assessment Date"))[-4:]
+                note.append("Condition: %s%s." % (cond, " (%s)" % when if when.isdigit() else ""))
+            h, yr = num(r.get("NID Height (Ft)")), clean(r.get("Year Completed"))
+            if h:
+                note.append("%d ft high%s." % (h, ", built %s" % yr if yr.isdigit() else ""))
+            if clean(r.get("River or Stream Name")):
+                note.append("On %s." % clean(r.get("River or Stream Name"), 60))
+            if clean(r.get("Primary Purpose")):
+                note.append("Main purpose: %s." % clean(r.get("Primary Purpose"), 40).lower())
+            town = title(r.get("City"))
+            rows.append({"kind": kind, "name": title(r.get("Dam Name")) or "Dam", "lat": round(lat, 6), "lon": round(lon, 6), "phone": "",
+                         "address": ("Near " + town + ", " + sub) if town else "", "website": "", "source": "usace-nid", "er": None,
+                         "note": " ".join(note)[:400], "ref": "nid:" + clean(r.get("NID ID"), 12)})
+    return rows, as_of
+
+
+# ---- power plants: EIA-860 plants with their operating generators' capacity and main fuel
+EIA_FUEL = {"NG": "Natural gas", "SUN": "Solar", "WND": "Wind", "WAT": "Hydro", "NUC": "Nuclear", "MWH": "Battery storage",
+            "BIT": "Coal", "SUB": "Coal", "LIG": "Coal", "RC": "Coal", "ANT": "Coal", "WC": "Coal", "SGC": "Coal",
+            "DFO": "Oil", "RFO": "Oil", "KER": "Oil", "JF": "Oil", "WO": "Oil", "PC": "Petroleum coke",
+            "WDS": "Wood", "WDL": "Wood", "BLQ": "Biomass", "OBS": "Biomass", "OBL": "Biomass", "AB": "Biomass", "MSW": "Municipal waste",
+            "LFG": "Landfill gas", "OBG": "Biogas", "GEO": "Geothermal", "PUR": "Purchased steam", "WH": "Waste heat",
+            "OG": "Other gas", "BFG": "Blast furnace gas", "PG": "Propane", "H2": "Hydrogen", "OTH": "Other", "TDF": "Tire-derived fuel"}
+
+
+def _sheet(z, prefix, sheet):
+    import openpyxl                                  # the builder's own venv only
+    name = next(n for n in z.namelist() if n.startswith(prefix))
+    wb = openpyxl.load_workbook(io.BytesIO(z.read(name)), read_only=True, data_only=True)
+    ws = wb[sheet] if sheet in wb.sheetnames else wb.worksheets[0]
+    it = ws.iter_rows(values_only=True)
+    next(it)                                          # the sheet's own title
+    head = [str(h or "").strip() for h in next(it)]
+    for row in it:
+        yield dict(zip(head, row))
+
+
+def _zip5(v):
+    """A ZIP code a spreadsheet kept as a number (5701 for 05701) written as one again."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(int(v)).zfill(5)
+    s = clean(v, 10)
+    return s.zfill(5) if s.isdigit() and len(s) < 5 else s
+
+
+def read_eia860(path, sub):
+    """(rows, as_of) for a state: each plant with operating generators, its total nameplate capacity and main fuel."""
+    z = zipfile.ZipFile(path)
+    gens = {}
+    for g in _sheet(z, "3_1_Generator", "Operable"):
+        if clean(g.get("State")).upper() != sub:
+            continue
+        code = clean(g.get("Plant Code"), 12)
+        mw = num(g.get("Nameplate Capacity (MW)")) or 0.0
+        fuel = EIA_FUEL.get(clean(g.get("Energy Source 1")).upper(), "Other")
+        p = gens.setdefault(code, {"mw": 0.0, "by": {}})
+        p["mw"] += mw
+        p["by"][fuel] = p["by"].get(fuel, 0.0) + mw
+    rows = []
+    for p in _sheet(z, "2___Plant", "Plant"):
+        code = clean(p.get("Plant Code"), 12)
+        if clean(p.get("State")).upper() != sub or code not in gens:
+            continue
+        lat, lon = num(p.get("Latitude")), num(p.get("Longitude"))
+        if lat is None or lon is None:
+            continue
+        g = gens[code]
+        main = max(g["by"].items(), key=lambda kv: kv[1])[0] if g["by"] else "Other"
+        others = [f for f, _mw in sorted(g["by"].items(), key=lambda kv: -kv[1]) if f != main]
+        mw = g["mw"]
+        size = ("%.1f MW" % mw) if mw < 10 else ("%d MW" % round(mw))
+        note = "%s, %s%s." % (main, size, (" (also %s)" % ", ".join(o.lower() for o in others[:2])) if others else "")
+        rows.append({"kind": "power_plant", "name": clean(p.get("Plant Name")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": "",
+                     "address": addr(clean(p.get("Street Address")), clean(p.get("City")), sub, _zip5(p.get("Zip"))), "website": "",
+                     "source": "eia-860", "er": None, "note": note, "ref": "eia:" + code})
+    year = re.search(r"(20\d\d)", os.path.basename(path))
+    return rows, year.group(1) if year else ""
+
+
+# ---- public lands: PAD-US fee lands (owned land: forests, parks, refuges, conservation land...) as a PMTiles file the
+# Places plugin draws, coloured by public access. From USGS's own PAD-US feature service (the state downloads on
+# ScienceBase now ask for a sign-in). Tiles are made with tippecanoe, without clipping, so each area can be drawn whole.
+PADUS_SERVICE = "https://services.arcgis.com/v01gqwM5QqNysAAi/arcgis/rest/services/Fee_Managers_PADUS/FeatureServer/0"
+PADUS_SOURCE = {"name": "USGS PAD-US 4.1", "licence": "Public domain (U.S. Government work)",
+                "credit": "U.S. Geological Survey, Gap Analysis Project, Protected Areas Database of the United States (PAD-US) 4.1",
+                "url": "https://www.usgs.gov/programs/gap-analysis-project/science/protected-areas"}
+PADUS_ACCESS = {"OA": "o", "RA": "r", "XA": "x", "UK": "u"}
+PADUS_MTYPE = {"FED": "Federal", "STAT": "State", "LOC": "Local", "NGO": "Non-profit", "PVT": "Private", "TRIB": "Tribal",
+               "JNT": "Joint", "DIST": "Regional district", "TERR": "Territorial", "UNK": ""}
+PADUS_MANAGER = {"USFS": "U.S. Forest Service", "FWS": "U.S. Fish and Wildlife Service", "NPS": "National Park Service",
+                 "BLM": "Bureau of Land Management", "DOD": "Department of Defense", "USACE": "U.S. Army Corps of Engineers",
+                 "BOR": "Bureau of Reclamation", "NRCS": "Natural Resources Conservation Service", "TVA": "Tennessee Valley Authority",
+                 "NOAA": "NOAA", "DOE": "Department of Energy", "BIA": "Bureau of Indian Affairs", "ARS": "Agricultural Research Service",
+                 "SDNR": "State natural resources agency", "SFW": "State fish and wildlife agency", "SPR": "State parks agency",
+                 "SDC": "State conservation agency", "SLB": "State land board", "SDOL": "State lands agency", "SDA": "State agriculture agency",
+                 "CITY": "City or town", "CNTY": "County", "REG": "Regional agency", "RWD": "Regional water district",
+                 "NGO": "Non-profit", "PVT": "Private owner", "TRIB": "Tribal", "UNK": "", "UNKL": "", "OTHF": "Other federal",
+                 "OTHS": "Other state"}
+PADUS_DESIGNATION = {"NF": "National Forest", "NWR": "National Wildlife Refuge", "NP": "National Park", "NM": "National Monument",
+                     "NRA": "National Recreation Area", "WA": "Wilderness Area", "WSA": "Wilderness Study Area", "MIL": "Military land",
+                     "SP": "State Park", "SF": "State Forest", "SW": "State Wilderness", "SCA": "State Conservation Area",
+                     "SREC": "State Recreation Area", "SHCA": "State Historic or Cultural Area", "SRMA": "State Resource Management Area",
+                     "LP": "Local Park", "LCA": "Local Conservation Area", "LREC": "Local Recreation Area", "LHCA": "Local Historic or Cultural Area",
+                     "LRMA": "Local Resource Management Area", "PCON": "Private conservation land", "PREC": "Private recreation or education",
+                     "PHCA": "Private historic or cultural land", "PFP": "Private forest stewardship", "PAGR": "Private agricultural land",
+                     "NG": "National Grassland", "RNA": "Research Natural Area", "ACC": "Access area", "REC": "Recreation Management Area",
+                     "HCA": "Historic or Cultural Area", "TRIBL": "Tribal land", "FOTH": "Federal other", "SOTH": "State other",
+                     "LOTH": "Local other", "POTH": "Private other", "UNK": ""}
+
+
+def padus_props(a):
+    """A PAD-US record's attributes for the tiles: n name, m manager, t manager type, d designation, a access, ac acres."""
+    mtype, mcode = clean(a.get("Mang_Type")).upper(), clean(a.get("Mang_Name")).upper()
+    local = clean(a.get("Loc_Mang"), 80)
+    manager = PADUS_MANAGER.get(mcode, mcode) if mtype == "FED" or not local else local
+    des = clean(a.get("Loc_Ds"), 60)
+    if not (des and " " in des):
+        des = PADUS_DESIGNATION.get(clean(a.get("Des_Tp")).upper(), des or clean(a.get("Des_Tp"), 20))
+    acres = num(a.get("GIS_Acres"))
+    return {"n": clean(a.get("Unit_Nm"), 100) or clean(a.get("Loc_Nm"), 100), "m": manager, "t": PADUS_MTYPE.get(mtype, mtype.title()),
+            "d": des, "a": PADUS_ACCESS.get(clean(a.get("Pub_Access")).upper(), "u"), "ac": int(round(acres)) if acres else 0}
+
+
+def read_padus(sub, path, get=None):
+    """The state's PAD-US fee lands, written to path as GeoJSON lines (one feature a line). Returns (count, as_of)."""
+    get = get or get_json
+    fields = "OBJECTID,Unit_Nm,Loc_Nm,Mang_Type,Mang_Name,Loc_Mang,Des_Tp,Loc_Ds,Pub_Access,GIS_Acres,Src_Date"
+    n, offset, latest = 0, 0, ""
+    with open(path, "w", encoding="utf-8") as out:
+        while True:
+            q = urllib.parse.urlencode({"where": "State_Nm='%s'" % sub, "outFields": fields, "outSR": 4326, "geometryPrecision": 6,
+                                        "maxAllowableOffset": 0.00002, "orderByFields": "OBJECTID", "resultOffset": offset,
+                                        "resultRecordCount": 500, "f": "geojson"})
+            d = get(PADUS_SERVICE + "/query?" + q)
+            if d.get("error"):
+                raise RuntimeError("USGS's PAD-US service: %s" % (d["error"].get("message") or d["error"]))
+            feats = d.get("features") or []
+            for f in feats:
+                a, g = f.get("properties") or {}, f.get("geometry")
+                if not g or g.get("type") not in ("Polygon", "MultiPolygon"):
+                    continue
+                latest = max(latest, clean(a.get("Src_Date"), 10).replace("/", "-"))
+                out.write(json.dumps({"type": "Feature", "id": int(a.get("OBJECTID") or n + 1), "properties": padus_props(a), "geometry": g},
+                                     separators=(",", ":")) + "\n")
+                n += 1
+            more = d.get("exceededTransferLimit") or (d.get("properties") or {}).get("exceededTransferLimit")
+            if not feats or not more:
+                break
+            offset += len(feats)
+    return n, latest
+
+
+def make_padus_tiles(sub, name, out_dir, tippecanoe):
+    """padus-US-XX.pmtiles in out_dir, and its line in index.json. tippecanoe: the command, split on spaces (it can
+    be a Docker command; out_dir must then be mounted at the same path)."""
+    code = "US-" + sub
+    src = os.path.join(out_dir, "padus-%s.geojsonl" % code)
+    fname = "padus-%s.pmtiles" % code
+    dest = os.path.join(out_dir, fname)
+    try:
+        count, latest = read_padus(sub, src)
+        if not count:
+            raise SystemExit("PAD-US has no lands for %s" % sub)
+        built = datetime.date.today().isoformat()
+        about = {"format": "meshfu-lands", "version": 1, "area": name, "code": code, "built": built, "as_of": "", "areas": count, "source": PADUS_SOURCE,
+                 "newest_record": latest}
+        cmd = shlex.split(tippecanoe) + ["-q", "-o", dest + ".part.pmtiles", "--force", "-l", "padus", "-Z", "5", "-z", "12", "--no-clipping",
+                                         "--no-tile-size-limit", "--detect-shared-borders", "--simplification=2", "--no-tiny-polygon-reduction",
+                                         "-n", "PAD-US 4.1 public lands: " + name, "-A", PADUS_SOURCE["name"] + " (public domain)",
+                                         "-N", json.dumps(about, separators=(",", ":")), "-P", src]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+        os.replace(dest + ".part.pmtiles", dest)
+    finally:
+        for f in (src, dest + ".part.pmtiles"):
+            if os.path.exists(f):
+                os.remove(f)
+    entry = {"area": name, "code": code, "kind": "lands", "file": fname, "bytes": os.path.getsize(dest), "built": built, "areas": count,
+             "sources": [{"name": PADUS_SOURCE["name"], "as_of": "", "licence": PADUS_SOURCE["licence"]}]}
+    write_index(out_dir, entry)
+    return entry
+
+
+def write_index(out_dir, entry):
+    index_path = os.path.join(out_dir, "index.json")
+    index = {"format": "meshfu-places-index", "version": 1, "files": []}
+    if os.path.exists(index_path):
+        with open(index_path, encoding="utf-8") as fh:
+            index = json.load(fh)
+    kind = entry.get("kind", "places")
+    index["files"] = sorted([f for f in index.get("files", []) if not (f.get("code") == entry["code"] and f.get("kind", "places") == kind)] + [entry],
+                            key=lambda f: (f["area"], f.get("kind", "places") != "places"))     # an area's place file first
+    with open(index_path, "w", encoding="utf-8") as fh:
+        json.dump(index, fh, indent=1, ensure_ascii=False)
+
+
 # ---- getting the inputs
 def fetch(url, path):
     if os.path.exists(path):
@@ -742,6 +1085,12 @@ def main(argv=None):
     ap.add_argument("--hifld-hospitals", help="archived HIFLD Hospitals (CSV or GeoJSON)")
     ap.add_argument("--hifld-urgent-care", help="archived HIFLD Urgent Care Facilities (CSV or GeoJSON)")
     ap.add_argument("--hifld-date", default="2022", help="the date of the HIFLD data, as the archive gives it")
+    ap.add_argument("--imls", help="IMLS Public Libraries Survey zip (pls_fy2024_csv.zip) or its outlet CSV (US)")
+    ap.add_argument("--nid", help="the National Inventory of Dams' national CSV (US)")
+    ap.add_argument("--eia860", help="EIA-860 zip (eia8602025.zip): power plants with their capacity and fuel (US)")
+    ap.add_argument("--fema", action="store_true", help="add FEMA's shelter locations (asks FEMA's public shelter service) (US)")
+    ap.add_argument("--padus", action="store_true", help="also make the state's public lands file (padus-US-XX.pmtiles) from USGS's PAD-US service (US; needs tippecanoe)")
+    ap.add_argument("--tippecanoe", default="tippecanoe", help="the tippecanoe command (it can be a Docker command; --out must then be mounted at the same path)")
     ap.add_argument("--out", required=True, help="the folder for the place file and index.json")
     a = ap.parse_args(argv)
     try:
@@ -759,6 +1108,9 @@ def main(argv=None):
             for which, url in NCES.items():
                 fetch(url, os.path.join(a.fetch, url.rsplit("/", 1)[1]))
             a.gnis = a.gnis or fetch(GNIS_URL % sub, os.path.join(a.fetch, "DomesticNames_%s_Text.zip" % sub))
+            a.imls = a.imls or fetch(IMLS_URL, os.path.join(a.fetch, IMLS_URL.rsplit("/", 1)[1]))
+            a.nid = a.nid or fetch(NID_URL, os.path.join(a.fetch, "nid-nation.csv"))
+            a.eia860 = a.eia860 or fetch(EIA860_URL, os.path.join(a.fetch, EIA860_URL.rsplit("/", 1)[1]))
         else:
             a.odhf = a.odhf or fetch(STATCAN["odhf"], os.path.join(a.fetch, STATCAN["odhf"].rsplit("/", 1)[1]))
             a.odef = a.odef or fetch(STATCAN["odef"], os.path.join(a.fetch, STATCAN["odef"].rsplit("/", 1)[1]))
@@ -822,11 +1174,27 @@ def main(argv=None):
                 add("nws", [r for r in got if r["source"] == "nws"], today)
         else:
             add("wsc", read_gauges_ca(sub), today)
+    if a.imls and country == "US":
+        got, as_of = read_imls(a.imls, sub)
+        add("imls", got, as_of)
+    if a.fema and country == "US":
+        add("fema-shelters", read_fema_shelters(sub), datetime.date.today().isoformat())
+    if a.nid and country == "US":
+        got, as_of = read_nid(a.nid, name, sub)
+        add("usace-nid", got, as_of)
+    if a.eia860 and country == "US":
+        got, as_of = read_eia860(a.eia860, sub)
+        add("eia-860", got, as_of)
     for key, kind, path in (("hifld-police", "police", a.hifld_police), ("hifld-hospitals", "hospital", a.hifld_hospitals),
                             ("hifld-urgent-care", "urgent_care", a.hifld_urgent_care)):
         if path and country == "US":
             add(key, read_hifld(path, kind, key, sub), a.hifld_date)
             sources[key]["url"] = ""
+    if a.padus and country == "US":
+        os.makedirs(a.out, exist_ok=True)
+        print(json.dumps({"lands": make_padus_tiles(sub, name, a.out, a.tippecanoe)}, indent=1))
+    if not rows and a.padus:
+        return
     if not rows:
         ap.error("no places: give --osm, --fetch or another source")
 
@@ -852,14 +1220,7 @@ def main(argv=None):
         c["phones"] += bool(r["phone"])
     entry = {"area": name, "code": code, "file": fname, "bytes": os.path.getsize(path), "built": built,
              "places": len(rows), "phones": sum(1 for r in rows if r["phone"]), "sources": [dict(name=s["name"], as_of=s["as_of"], licence=s["licence"]) for s in sources.values()]}
-    index_path = os.path.join(a.out, "index.json")
-    index = {"format": "meshfu-places-index", "version": 1, "files": []}
-    if os.path.exists(index_path):
-        with open(index_path, encoding="utf-8") as fh:
-            index = json.load(fh)
-    index["files"] = sorted([f for f in index.get("files", []) if f.get("code") != code] + [entry], key=lambda f: f["area"])
-    with open(index_path, "w", encoding="utf-8") as fh:
-        json.dump(index, fh, indent=1, ensure_ascii=False)
+    write_index(a.out, entry)
     print(json.dumps({"file": path, "bytes": entry["bytes"], "places": entry["places"], "phones": entry["phones"],
                       "by_source": {k: sum(1 for r in rows if r["source"] == k) for k in sources}, "by_kind": counts}, indent=1))
 

@@ -186,7 +186,7 @@ def test_place_file_layers_and_emergency_numbers(client, tmp_path):
     assert r["places"][0]["phones"][0] == {"phone": "617-555-0110", "name": "OpenStreetMap", "as_of": "2026-12-01"}
     assert client.get("/api/structures/numbers", headers=H).status_code == 409      # no position allowed, none given
     st = client.get("/api/structures", headers=H).json()
-    assert st["sets"][0]["id"] == "file:US-MA" and st["sets"][0]["phones"] == 6 and st["can"] == {"location": False, "places": False, "fetch": False, "gauges": False}
+    assert st["sets"][0]["id"] == "file:US-MA" and st["sets"][0]["phones"] == 6 and st["can"] == {"location": False, "places": False, "fetch": False, "gauges": False, "shelters": False}
     assert client.get("/api/structures/towns?q=Boston", headers=H).status_code == 409
     assert client.get("/api/structures/files", headers=H).status_code == 409
 

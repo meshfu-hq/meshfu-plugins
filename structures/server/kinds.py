@@ -39,6 +39,11 @@ KINDS = {
     "spring": ("Spring", "features"),
     "landmark": ("Landmark", "features"),
     "gauge": ("Stream gauge", "gauges"),
+    "dam_high": ("Dam: high hazard potential", "dams"),
+    "dam_significant": ("Dam: significant hazard potential", "dams"),
+    "dam_low": ("Dam: low hazard potential", "dams"),
+    "dam_undetermined": ("Dam", "dams"),
+    "power_plant": ("Power plant", "power"),
     "water": ("Drinking water", "water"),
     "town_hall": ("Town office", "government"),
     "post_office": ("Post office", "government"),
@@ -73,13 +78,19 @@ LAYERS = {
     "community": ("Libraries and community places", "#8e44ad"),
     "features": ("Named features: summits, passes, falls, springs", "#795548"),
     "gauges": ("Stream gauges (readings when online)", "#0277bd"),
+    "dams": ("Dams (coloured by hazard potential)", "#c62828"),
+    "power": ("Power plants", "#212121"),
 }
+# kinds drawn in a colour of their own on their layer: dams by hazard potential (what a failure would cost, not the
+# dam's condition)
+KIND_COLORS = {"dam_high": "#c62828", "dam_significant": "#ef6c00", "dam_low": "#f2c200", "dam_undetermined": "#8a8f98"}
 NUMBER_KINDS = ("police", "fire", "ambulance", "hospital", "urgent_care", "clinic")
 
 # kinds that may be the same place under different names in different sources (a health center that one source calls a
 # clinic and another a doctor's office); everything else is matched only with its own kind
 FAMILY = {"ambulance": "fire", "urgent_care": "health", "hospital": "health", "clinic": "health", "doctor": "health",
-          "college": "school", "convenience": "grocery", "assembly_point": "shelter", "alt_fuel": "fuel"}
+          "college": "school", "convenience": "grocery", "assembly_point": "shelter", "alt_fuel": "fuel",
+          "dam_high": "dam", "dam_significant": "dam", "dam_low": "dam", "dam_undetermined": "dam"}
 
 
 def family(kind):
@@ -122,11 +133,12 @@ def usgs_codes(kinds):
 # government lists, then OpenStreetMap, then the 2022 HIFLD archive, then USGS (which has no phone numbers). For the
 # position, OpenStreetMap usually marks the building itself; HRSA and CMS positions are from addresses.
 # Overture's places come after OpenStreetMap's (they are many, and less often checked by people); the newer government
-# lists (NREL's stations, NCES schools, Statistics Canada, GNIS names, the gauges' own services) before it.
-PRIORITY = {"import": 0, "hrsa": 1, "cms": 2, "nrel": 2, "nces": 2, "statcan": 2, "gnis": 2, "nws": 2, "wsc": 2, "osm": 3,
-            "overture": 3.5, "hifld": 4, "usgs": 5}
+# lists (NREL's stations, NCES schools, Statistics Canada, GNIS names, the gauges' own services, IMLS libraries, FEMA's
+# shelter locations, the National Inventory of Dams, EIA's power plants) before it.
+PRIORITY = {"import": 0, "hrsa": 1, "cms": 2, "nrel": 2, "nces": 2, "statcan": 2, "gnis": 2, "nws": 2, "wsc": 2, "imls": 2,
+            "fema": 2, "usace": 2, "eia": 2, "osm": 3, "overture": 3.5, "hifld": 4, "usgs": 5}
 WHERE_PRIORITY = {"import": 0, "osm": 1, "nrel": 1.5, "gnis": 1.5, "usgs": 2, "nces": 2.5, "hifld": 3, "statcan": 3.5, "overture": 3.6,
-                  "hrsa": 4, "cms": 5, "nws": 2, "wsc": 2}
+                  "hrsa": 4, "cms": 5, "nws": 2, "wsc": 2, "usace": 2, "eia": 2, "imls": 2.5, "fema": 3.2}
 
 
 def source_family(src):
