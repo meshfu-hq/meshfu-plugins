@@ -4,6 +4,7 @@
   import { onMount } from 'svelte'
   import { sorter } from '../../lib/sorting.svelte'
   import SortPick from '../../lib/SortPick.svelte'
+  import Sources from './Sources.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
@@ -43,11 +44,11 @@
 
 <div class="page">
   <h2>Weather</h2>
-  <p class="small soft">This plugin fetches data from the internet through this server. The only data sent: the map tile coordinates of the radar area being viewed, and the area codes below. No position, node or name is sent. Without internet access, it shows nothing.</p>
+  <p class="small soft">This plugin fetches data from the internet through this server. The only data sent: the map squares of the weather maps being viewed, the key of a weather map that needs one, the place asked about for a forecast (rounded to about 1 km), and the area codes below. No node or name is sent. Without internet access, it shows what it fetched before, and nothing else.</p>
 
   <div class="card">
     <h3>Map overlays</h3>
-    <p>Weather overlays are turned on from "Layers" on the map: precipitation radar, precipitation in the last hour, temperature, wind, and watches and warnings. "Weather here" on the map gives the forecast at the center of the map.</p>
+    <p>Weather overlays are turned on from "Layers" on the map: precipitation radar, precipitation in the last hour, temperature, wind, and watches and warnings, and the weather maps added below. "Weather here" on the map gives the forecast at the center of the map.</p>
     {#if w}
       <label for="wf">Forecast service</label>
       <select id="wf" value={w.conf.forecast} disabled={!admin} onchange={(e) => save({ forecast: e.currentTarget.value })}>
@@ -60,6 +61,8 @@
       <p class="small soft">{w.radars[w.conf.radar].credit}. The image is at most a few minutes old and is not shown beyond zoom level {w.radars[w.conf.radar].maxzoom}.</p>
     {/if}
   </div>
+
+  <Sources {meshfu} {admin} />
 
   <div class="card">
     <div class="row"><h3 class="grow">Active warnings</h3>{#if w?.alerts?.length > 1}<SortPick s={warnSort} />{/if}</div>

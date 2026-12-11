@@ -1,9 +1,11 @@
 <script lang="ts">
   // The Weather plugin's box in the map's side panel: the weather at the center of the map, the warnings in force,
-  // and the next 24 hours at a spot chosen with a right-click (hook.hourly is called by the map menu item).
+  // the next 24 hours at a spot chosen with a right-click (hook.hourly is called by the map menu item), and a loop of
+  // the past hours of an added weather map (Loop.svelte).
   import { sorter } from '../../lib/sorting.svelte'
   import SortTh from '../../lib/SortTh.svelte'
   import SortPick from '../../lib/SortPick.svelte'
+  import Loop from './Loop.svelte'
   let { meshfu, view, hook }: { meshfu: any; view: any; hook: any } = $props()
   const F = meshfu.format
   let spot = $state<any>(null), hours = $state<any>(null), warnings = $state(0)
@@ -44,6 +46,7 @@
   <button class="mini" onclick={here} title="Weather now and ahead at the center of the map">🌡 Weather here</button>
   {#if warnings}<button class="mini bad" onclick={() => meshfu.open({ pane: true })}>{warnings > 1 ? `⚠ ${warnings} warnings` : '⚠ 1 warning'}</button>{/if}
 </div>
+<Loop {meshfu} {view} />
 {#if spot?.loading}<div class="soft">Loading…</div>
 {:else if spot?.current}
   <div class="wx">

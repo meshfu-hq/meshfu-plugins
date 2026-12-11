@@ -1,9 +1,10 @@
-"""The Weather plugin: radar, map layers, forecasts and warnings, fetched through MeshFu. Uses only ctx."""
-import asyncio, hashlib, os, time
+"""The Weather plugin: radar, map layers, forecasts and warnings, and the weather maps an administrator adds,
+fetched through MeshFu. Uses only ctx."""
+import asyncio, os, time, urllib.parse
 
-from fastapi import Body, HTTPException
+from fastapi import Body, HTTPException, Response
 
-from . import weather as W
+from . import custom as C, weather as W
 
 _NOAA = "https://mapservices.weather.noaa.gov/%s?bbox={bbox}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=image"
 # map layers drawn from public map services (WMS-style: one picture for each tile's square)
@@ -62,8 +63,112 @@ def setup(ctx):
     ctx.overlay("wind", "Wind (arrows, worldwide)", "live", shapes=lambda view: asyncio.run(w.wind(list(view))) if view else {"type": "FeatureCollection", "features": []},
                 refresh_s=900, attribution="Wind: Open-Meteo")
 
+    # ---- weather maps an administrator adds (custom.py): listed in Layers like the ones above
+    src = C.Sources(ctx, w.db, lambda url, timeout, max_bytes: W._get(url, timeout, max_bytes), os.path.join(ctx.data_dir, "sources"))
+    ctx.sources = src                                 # for tests
+
+    def offer(s):
+        sid = s["id"]
+        ctx.overlay(sid, s["name"], "tiles", tile=lambda z, x, y: src.tile(sid, z, x, y), minzoom=s["minzoom"], maxzoom=s["maxzoom"],
+                    refresh_s=s["refresh_s"], opacity=s["opacity"], attribution=s["credit"])
+
+    def withdraw(sid):
+        """A removed source leaves Layers where MeshFu can take a layer back; elsewhere its squares are not found."""
+        gone = getattr(ctx, "overlay_remove", None)
+        if gone:
+            gone(sid)
+    for s in src.all():
+        offer(s)
+
     def radars():
         return {k: {"name": v["name"], "maxzoom": v["maxzoom"], "credit": v["credit"]} for k, v in W.RADARS.items()}
+
+    def is_admin(who):
+        return (who or {}).get("role") == "admin"
+
+    def problem(e):
+        if isinstance(e, KeyError):
+            return HTTPException(404, "No such source.")
+        return HTTPException(400 if isinstance(e, W.WeatherError) else 502, str(e)[:300])
+
+    @ctx.router.get("/api/weather/sources")
+    def sources(who=viewer):
+        """The weather maps added, the presets to start from, and whether loops of map tiles can be put together."""
+        try:
+            import PIL  # noqa: F401
+            pillow = True
+        except ImportError:
+            pillow = False
+        return {"sources": [src.public(s, is_admin(who)) for s in src.all()], "pillow": pillow,
+                "presets": [dict(p, allowed=src.allowed(urllib.parse.urlsplit(p["url"]).hostname)) for p in C.PRESETS] if is_admin(who) else []}
+
+    @ctx.router.post("/api/weather/sources")
+    def source_add(body: dict = Body(...), who=admin):
+        try:
+            s = src.add(body)
+        except W.WeatherError as e:
+            raise problem(e)
+        offer(s)
+        ctx.audit("weather map added: %s (%s)" % (s["name"], s["host"]), who.get("name"))
+        return src.public(s, True)
+
+    @ctx.router.put("/api/weather/sources/{sid}")
+    def source_change(sid: str, body: dict = Body(...), who=admin):
+        try:
+            s = src.change(sid, body)
+        except (KeyError, W.WeatherError) as e:
+            raise problem(e)
+        offer(s)
+        ctx.audit("weather map changed: %s (%s)" % (s["name"], s["host"]), who.get("name"))
+        return src.public(s, True)
+
+    @ctx.router.delete("/api/weather/sources/{sid}")
+    def source_remove(sid: str, who=admin):
+        try:
+            name = src.one(sid)["name"]
+            src.remove(sid)
+        except KeyError as e:
+            raise problem(e)
+        withdraw(sid)
+        ctx.audit("weather map removed: %s" % name, who.get("name"))
+        return {"removed": sid, "listed_until_restart": not hasattr(ctx, "overlay_remove")}
+
+    @ctx.router.post("/api/weather/sources/test")
+    async def source_test(body: dict = Body(...), who=admin):
+        """Try a source, saved or not: one map square at its smallest zoom, and its past frames."""
+        if ctx.dark():
+            raise HTTPException(409, "MeshFu is dark: nothing is fetched from outside.")
+        try:
+            return await asyncio.to_thread(src.test, body)
+        except Exception as e:
+            raise problem(e)
+
+    @ctx.router.get("/api/weather/sources/{sid}/legend")
+    async def source_legend(sid: str, who=viewer):
+        try:
+            data, kind = await asyncio.to_thread(src.legend, sid)
+        except Exception as e:
+            raise problem(e)
+        return Response(content=data, media_type=kind, headers={"Cache-Control": "private, max-age=3600"})
+
+    @ctx.router.get("/api/weather/sources/{sid}/frames")
+    async def source_frames(sid: str, who=viewer):
+        """The past frames of a source's loop, oldest first."""
+        try:
+            s = src.one(sid)
+            got = await asyncio.to_thread(src.frames, s)
+        except Exception as e:
+            raise problem(e)
+        return {"frames": [{"id": src.fid(v), "t": t} for t, v in got], "kind": s["kind"], "most": C.MAX_TILES[s["kind"]]}
+
+    @ctx.router.get("/api/weather/sources/{sid}/loop")
+    async def source_loop(sid: str, frame: str, z: int, x0: int, y0: int, x1: int, y1: int, who=viewer):
+        """One frame of a loop over a block of map squares, as one picture. Frames do not change."""
+        try:
+            data = await asyncio.to_thread(src.picture, sid, frame, z, x0, y0, x1, y1)
+        except Exception as e:
+            raise problem(e)
+        return Response(content=data, media_type="image/png", headers={"Cache-Control": "private, max-age=7200"})
 
     @ctx.router.get("/api/weather")
     async def view(who=viewer):

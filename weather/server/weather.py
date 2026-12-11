@@ -30,8 +30,8 @@ class WeatherError(Exception):
 CTX = None                                  # the plugin's ctx, set in setup()
 
 
-def _get(url, timeout=20):
-    status, _h, body = CTX.fetch(url, headers={"Accept": "*/*"}, timeout=timeout, max_bytes=8 * 1024 * 1024)
+def _get(url, timeout=20, max_bytes=8 * 1024 * 1024):
+    status, _h, body = CTX.fetch(url, headers={"Accept": "*/*"}, timeout=timeout, max_bytes=max_bytes)
     if status >= 400:
         raise WeatherError("%s answered %s" % (urllib.parse.urlsplit(url).hostname, status))
     return body

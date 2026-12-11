@@ -2,14 +2,14 @@
   "manifest": 2,
   "id": "weather",
   "name": "Weather",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "api": 2,
   "meshfu": ">=0.99",
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
   "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/weather",
-  "about": "Rain radar, precipitation, temperature, clouds, fronts, wildfires and wind on the map; the forecast anywhere you point; the warnings in force. Fetched from public services through this server",
+  "about": "Rain radar, precipitation, temperature, clouds, fronts, wildfires and wind on the map; weather maps an administrator adds, with a loop of the past hours; the forecast anywhere you point; the warnings in force. Fetched from public services through this server",
   "icon": "🌦️",
   "kind": [
     "server",
@@ -22,7 +22,16 @@
     "map:draw",
     "internet:fetch@mesonet.agron.iastate.edu,api.rainviewer.com,tilecache.rainviewer.com,api.open-meteo.com,api.weather.gov,services3.arcgis.com,mapservices.weather.noaa.gov,nowcoast.noaa.gov"
   ],
-  "optional": [],
+  "optional": [
+    {
+      "scope": "internet:fetch@geo.weather.gc.ca,tile.openweathermap.org",
+      "why": "the ready-made weather maps from Environment Canada and OpenWeatherMap"
+    },
+    {
+      "scope": "internet:fetch",
+      "why": "the weather maps an administrator adds from other addresses"
+    }
+  ],
   "adopts": [
     "pref:weather"
   ],
