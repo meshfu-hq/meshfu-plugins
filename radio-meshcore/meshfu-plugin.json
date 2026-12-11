@@ -2,7 +2,7 @@
   "manifest": 2,
   "id": "radio-meshcore",
   "name": "MeshCore radios",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "api": 2,
   "meshfu": ">=0.99",
   "machine": "any",
