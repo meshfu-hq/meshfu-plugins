@@ -9,6 +9,12 @@ import asyncio, base64, hashlib, os, threading, time
 from meshfu.drivers.base import Driver, RadioError, fingerprint
 
 MAX_CHANNELS = 40                                               # newer firmware has up to 40 slots; reading stops at the first refusal
+# the companion's error codes (meshcore library, events.ErrorMessages), in plain words; "not found" (2) depends on what
+# was asked, so the caller says it
+REFUSALS = {1: "The radio's firmware does not support this.", 3: "The radio's list is full.", 4: "The radio was not ready. Try again.",
+            5: "The radio could not read or write its storage.", 6: "The radio did not accept these values."}
+NO_CHANNEL = "This radio has no channel {0}. Add one under Radios, Channels, for example the Public channel."
+NO_CONTACT = "This contact is no longer in the radio's contact list, which holds a limited number. It returns when the radio next hears from them."
 PUBLIC_KEY = bytes.fromhex("8b3387e9c5cdea6ac9e5edbaa115cd72")  # the well-known key of the "Public" channel
 TYPES = {1: "companion", 2: "repeater", 3: "room server", 4: "sensor"}
 
@@ -125,10 +131,18 @@ class MeshCoreDriver(Driver):
         except (asyncio.TimeoutError, TimeoutError):
             raise RadioError("The radio did not respond in time.")
 
-    def ok(self, ev, what):
+    def ok(self, ev, what, not_found=None):
+        """The answer's payload, or a RadioError in plain words. not_found: what to say when the radio answers that the
+        thing named (a channel, a contact) does not exist on it."""
         from meshcore import EventType
         if ev is None or getattr(ev, "type", None) == EventType.ERROR:
-            raise RadioError("The radio returned an error while %s (%s)." % (what, getattr(ev, "payload", None) or "no response"))
+            p = getattr(ev, "payload", None)
+            code = p.get("error_code") if isinstance(p, dict) else None
+            if code == 2 and not_found:
+                raise RadioError(not_found)
+            if code in REFUSALS:
+                raise RadioError(REFUSALS[code])
+            raise RadioError("The radio returned an error while %s (%s)." % (what, p or "no response"))
         return ev.payload
 
     async def _open(self):
@@ -209,10 +223,20 @@ class MeshCoreDriver(Driver):
         if peer:
             if len(peer) < 64:
                 raise RadioError("This sender is not in the radio's contacts yet, so you cannot reply.")
-            p = self.ok(self.run(mc.commands.send_msg(peer, text)), "sending the message")
+            p = self.ok(self.run(mc.commands.send_msg(peer, text)), "sending the message", not_found=NO_CONTACT)
             code = p.get("expected_ack") if isinstance(p, dict) else None
             return dict(me, packet_id=code.hex() if isinstance(code, (bytes, bytearray)) else None)
-        self.ok(self.run(mc.commands.send_chan_msg(int(channel or 0), text)), "sending the message")
+        ch = int(channel or 0)
+        # a slot the radio has reported empty is not tried (the radio would refuse it); the list is read again after a
+        # refusal, in case it was changed in another app
+        known = getattr(self, "_channels", None)
+        if known is not None and not any(c["index"] == ch and c["used"] for c in known):
+            raise RadioError(NO_CHANNEL.replace("{0}", str(ch)))
+        try:
+            self.ok(self.run(mc.commands.send_chan_msg(ch, text)), "sending the message", not_found=NO_CHANNEL.replace("{0}", str(ch)))
+        except RadioError:
+            self._channels = None
+            raise
         return dict(me, packet_id=None, ack="sent")           # a channel message is never acknowledged
 
     async def _read_channels(self, mc):

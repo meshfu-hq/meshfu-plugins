@@ -112,3 +112,41 @@ def test_writing_settings():
     for bad in ({"ble_pin": "12"}, {"adv_loc_policy": 7}, {"radio_sf": 13}, {"firmware": "x"}, {"nope": 1}):
         with pytest.raises(RadioError):
             d.set_settings(bad)
+
+
+def test_refusals_in_plain_words():
+    # a slot the radio does not have, a contact it no longer keeps, and its other refusals (seen: "not found" on a send)
+    from meshfu.drivers.base import RadioError
+    from mfdrv_meshcore.meshcore_driver import NO_CHANNEL, NO_CONTACT
+    d = _driver()
+    refuse = {}
+
+    async def answer(name, *a):
+        d.mc.commands.calls.append((name, a))
+        return _Ev({"error_code": refuse[name], "code_string": "x"}, True) if name in refuse else _Ev({"expected_ack": b"\x01\x02"})
+    d.mc.commands.__class__ = type("Refusing", (_Commands,), {"__getattr__": lambda self, n: (lambda *a: answer(n, *a))})
+    d._channels = None
+
+    refuse["send_chan_msg"] = 2
+    with pytest.raises(RadioError) as e:
+        d.send_text("hello", channel=3)
+    assert str(e.value) == NO_CHANNEL.replace("{0}", "3") and d._channels is None
+
+    refuse["send_msg"] = 2
+    with pytest.raises(RadioError) as e:
+        d.send_text("hello", peer="ab" * 32)
+    assert str(e.value) == NO_CONTACT
+
+    refuse["send_chan_msg"] = 3
+    with pytest.raises(RadioError) as e:
+        d.send_text("hello", channel=0)
+    assert str(e.value) == "The radio's list is full."
+
+    # a channel the radio reported empty is not tried at all
+    d._channels = [{"index": 0, "used": True}, {"index": 1, "used": False}]
+    refuse.clear()
+    before = len(d.mc.commands.calls)
+    with pytest.raises(RadioError) as e:
+        d.send_text("hello", channel=1)
+    assert str(e.value) == NO_CHANNEL.replace("{0}", "1") and len(d.mc.commands.calls) == before
+    assert d.send_text("hello", channel=0)["ack"] == "sent"
