@@ -55,6 +55,7 @@
   .phone { display: none; }
   @media (max-width: 640px) {
     .phone { display: inline; } thead { display: none; } tr { display: block; border-top: 1px solid var(--line); padding: 0.3em 0; }
-    td { display: flex; gap: 0.5em; border: 0; padding: 0.1em 0; } td::before { content: attr(data-l); min-width: 8.5em; color: var(--soft); }
+    td { display: flex; flex-wrap: wrap; gap: 0 0.5em; border: 0; padding: 0.1em 0; } td::before { content: attr(data-l); min-width: 8.5em; color: var(--soft); }
+    td > div { flex-basis: 100%; padding-left: 9em; }
   }
 </style>
