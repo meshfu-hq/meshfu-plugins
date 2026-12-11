@@ -12,6 +12,9 @@ from .handhelds import Handhelds, HandheldError
 def setup(ctx):
     viewer, operator, admin = ctx.need("viewer"), ctx.need("operator"), ctx.need("admin")
     hh_ = Handhelds(ctx.data_dir, lambda url, max_bytes: ctx.fetch(url, timeout=120, max_bytes=max_bytes)[2])
+    # for other plugins (Teams and incidents makes its ICS-205 radio plan from a list): the lists, and one list's channels
+    ctx.offer("lists", lambda: [{"id": x["id"], "name": x["name"]} for x in hh_.lists()])
+    ctx.offer("list", lambda list_id: hh_.get(list_id))
 
     def hh(fn, *a, **k):
         try:
