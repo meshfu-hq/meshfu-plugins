@@ -231,7 +231,8 @@ class Structures:
                 kind = CODES.get(fcode, ("Structure", grp))[0]
                 where = ", ".join(x for x in (address, " ".join(y for y in (city, zipc) if y)) if x)
                 feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]},
-                              "properties": {"title": name or kind, "lines": [x for x in (kind if name else "", where) if x], "color": color}})
+                              "properties": {"title": name or kind, "lines": [x for x in (kind if name else "", where) if x], "color": color,
+                                             "address": where}})                  # for the map's "Copy address" (the data has no phones)
         return {"type": "FeatureCollection", "features": feats}
 
     def outlines(self, view):
