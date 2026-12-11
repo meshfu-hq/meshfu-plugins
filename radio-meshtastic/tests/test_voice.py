@@ -109,3 +109,30 @@ def test_the_driver_refuses_where_the_firmware_would_not_play():
         with pytest.raises(RadioError, match=why):
             d.ptt_begin()
         assert not iface.sent
+
+
+def test_one_person_talks_at_a_time():
+    iface = Iface()
+    d, _ = driver(iface)
+    a = d.ptt_begin(channel=0)["session"]
+    with pytest.raises(RadioError, match="Someone else is talking"):
+        d.ptt_begin(channel=2)                                         # not cut into while A is talking
+    d._ptt["last"] -= 6                                                # A's page went quiet: the radio is free again
+    b = d.ptt_begin(channel=2)["session"]
+    with pytest.raises(RadioError, match="turn to talk has ended"):
+        d.ptt_audio(base64.b64encode(tone(0.5)).decode(), session=a)   # A's late pieces do not go into B's
+    assert d.ptt_end(session=a) == {"sent": 0} and d._ptt["session"] == b
+    d.ptt_audio(base64.b64encode(tone(0.5)).decode(), session=b)
+    assert d.ptt_end(session=b)["sent"] == 1 and iface.sent[0][1]["channelIndex"] == 2
+
+
+def test_a_damaged_voice_packet_is_logged():
+    d, events = driver(Iface())
+    import mfdrv_meshtastic.voice as VV
+    real = VV.read_payload
+    VV.read_payload = lambda payload: (_ for _ in ()).throw(ValueError("bad frame"))
+    try:
+        d._on_receive({"from": 0xBEEF, "to": 0xFFFFFFFF, "decoded": {"portnum": "AUDIO_APP", "payload": VV.MAGIC + b"\x04" + b"\0" * 7}})
+    finally:
+        VV.read_payload = real
+    assert any(k == "log" and "voice packet not played" in e["text"] for k, e in events)

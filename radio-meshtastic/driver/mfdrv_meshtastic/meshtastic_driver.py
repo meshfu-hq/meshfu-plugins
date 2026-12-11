@@ -4,7 +4,7 @@ library.
 
 One radio, one process: when the link is lost or cannot be opened, the driver reports why and ends. The host
 starts a fresh process after a pause, so nothing the library leaves behind can pile up."""
-import base64, os, re, threading, time
+import base64, os, re, secrets, threading, time
 
 from meshfu.drivers.base import Driver, RadioError, fingerprint
 from . import meshtastic_settings as S
@@ -238,7 +238,10 @@ class MeshtasticDriver(Driver):
             self.emit("log", {"level": "warning", "text": "packet not read: %s" % e})
         d = packet.get("decoded") or {}
         if d.get("portnum") == "AUDIO_APP" and packet.get("from") not in (None, self.my_num):
-            self._heard_voice(packet, d)
+            try:
+                self._heard_voice(packet, d)
+            except Exception as e:               # a damaged voice packet is logged, never lost in the radio library
+                self.emit("log", {"level": "warning", "text": "voice packet not played: %s" % (str(e)[:120] or e.__class__.__name__)})
 
     # ---- push-to-talk voice, as stock Meshtastic's Audio module does it (voice.py)
     def _heard_voice(self, packet, d):
@@ -266,29 +269,40 @@ class MeshtasticDriver(Driver):
         return {"ok": why is None, "why": why or "", "kbps": V.channel_kbps(lora), "max_s": V.MAX_SECONDS}
 
     def ptt_begin(self, channel=0):
-        """The button pressed: voice to everyone on a channel follows with ptt_audio, until ptt_end."""
+        """The button pressed: voice to everyone on a channel follows with ptt_audio, until ptt_end. One person talks
+        at a time on a radio: the session returned names this press, and a press already sounding is not cut into."""
         why = V.may_send(self._lora())
         if why:
             raise RadioError(why)
         ch = int(channel or 0)
         if not 0 <= ch <= 7:
             raise RadioError("No such channel.")
+        busy = getattr(self, "_ptt", None)
+        if busy and time.time() - busy["last"] < 5:           # a press whose page went quiet for 5 s is over
+            raise RadioError("Someone else is talking on this radio. Try again when they let go.")
         try:
-            self._ptt = {"channel": ch, "sender": V.Sender(), "sent": 0}
+            self._ptt = {"channel": ch, "sender": V.Sender(), "sent": 0, "session": secrets.token_hex(8), "last": time.time()}
         except V.VoiceError as e:
             raise RadioError(str(e))
-        return {"ok": True, "max_s": V.MAX_SECONDS}
+        return {"ok": True, "max_s": V.MAX_SECONDS, "session": self._ptt["session"]}
 
-    def ptt_audio(self, pcm):
-        """More sound while the button is held (base64 of 16-bit PCM at 8 kHz): each full packet goes out at once."""
+    def _ptt_of(self, session):
         p = getattr(self, "_ptt", None)
         if not p:
             raise RadioError("Press the button first.")
+        if session and session != p["session"]:
+            raise RadioError("Your turn to talk has ended.")
+        return p
+
+    def ptt_audio(self, pcm, session=""):
+        """More sound while the button is held (base64 of 16-bit PCM at 8 kHz): each full packet goes out at once."""
+        p = self._ptt_of(session)
+        p["last"] = time.time()
         try:
             data = base64.b64decode(pcm or "")
             out = p["sender"].add(data[: len(data) // 2 * 2])
         except V.VoiceError as e:
-            self.ptt_end()
+            self.ptt_end(session)
             raise RadioError(str(e))
         except ValueError:
             raise RadioError("That is not sound.")
@@ -296,12 +310,12 @@ class MeshtasticDriver(Driver):
             self._send_voice(p, payload)
         return {"sent": p["sent"], "seconds": round(p["sender"].seconds, 1)}
 
-    def ptt_end(self):
+    def ptt_end(self, session=""):
         """The button let go: what is left goes out as a last, shorter packet."""
         p = getattr(self, "_ptt", None)
+        if not p or (session and session != p["session"]):
+            return {"sent": 0}                        # nothing of this press is left to send
         self._ptt = None
-        if not p:
-            return {"sent": 0}
         for payload in p["sender"].end():
             self._send_voice(p, payload)
         return {"sent": p["sent"], "seconds": round(p["sender"].seconds, 1)}

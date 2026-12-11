@@ -11,13 +11,18 @@ const save = () => localStorage.setItem(KEY, JSON.stringify(shown.ids))
 const canDraw = () => (mf?.granted?.() || []).some((g: string) => g === 'map:draw' || g.startsWith('map:draw@') || g.startsWith('map:draw?'))
 const ROUTE = ['==', ['geometry-type'], 'LineString'], STOP = ['==', ['geometry-type'], 'Point']
 
+let run = 0                                                    // the latest call wins: an older one finishing late is dropped
 export async function drawShown(meshfu?: any) {
   if (meshfu) mf = meshfu
   if (!mf) return
+  const mine = ++run
   shown.can = canDraw()
   if (!shown.can) { mf.map.remove('routes'); return }               // not allowed (or no longer): nothing stays drawn
-  const routes = (await Promise.all(shown.ids.map((id) => mf.api('/api/routes/' + id).catch(() => null)))).filter((r: any) => r && r.line?.length > 1)
-  if (routes.length !== shown.ids.length) { shown.ids = routes.map((r: any) => r.id); save() }      // deleted ones drop out
+  const ids = [...shown.ids], gone = new Set<number>()
+  const got = await Promise.all(ids.map((id) => mf.api('/api/routes/' + id).catch((e: any) => { if (e?.status === 404) gone.add(id); return null })))
+  if (mine !== run) return
+  if (gone.size) { shown.ids = shown.ids.filter((id) => !gone.has(id)); save() }                    // only routes really deleted drop out
+  const routes = got.filter((r: any) => r && r.line?.length > 1 && shown.ids.includes(r.id))
   if (!routes.length) { mf.map.remove('routes'); return }
   const features = routes.flatMap((r: any) => [
     { type: 'Feature', properties: { name: String(r.name || '') }, geometry: { type: 'LineString', coordinates: r.line.map((p: number[]) => [p[0], p[1]]) } },

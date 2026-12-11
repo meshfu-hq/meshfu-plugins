@@ -14,6 +14,7 @@ def setup(ctx):
     viewer, admin = ctx.need("viewer"), ctx.need("admin")
     tr = Translate(ctx.data_dir)
     job = {"state": "", "step": "", "done": 0, "total": 0, "error": "", "got": []}
+    starting = threading.Lock()                     # one download at a time, even when the button is pressed twice
 
     def add_model(path):                             # a model from a translation data pack (MeshFu's data packs)
         a, b = tr.add_file(path)
@@ -45,9 +46,10 @@ def setup(ctx):
             raise HTTPException(409, "MeshFu is dark, so nothing is downloaded.")
         if not can_fetch():
             raise HTTPException(409, "Allow Translation to reach the internet first (Plugin manager, Translation, Permissions…).")
-        if job["state"] == "working":
-            raise HTTPException(409, "Languages are still being fetched.")
-        job.update(state="working", step="Starting", done=0, total=0, error="", got=[])
+        with starting:
+            if job["state"] == "working":
+                raise HTTPException(409, "Languages are still being fetched.")
+            job.update(state="working", step="Starting", done=0, total=0, error="", got=[])
 
         def get(url, path, step):
             # MeshFu saves a download into the plugin's own folder under a plain name; it is moved where it is wanted
