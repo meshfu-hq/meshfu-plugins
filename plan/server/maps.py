@@ -6,8 +6,16 @@ Three optional helpers, each named by a setting and each on the local network; n
   the tile server already behind the map is read to cut a chosen area into an MBTiles file.
 Finished PDFs can be sent to a paper printer through CUPS on this server. An MBTiles file can be wrapped as a TAK
 data package (which map formats each TAK client takes is still to be confirmed on real clients)."""
-import asyncio, io, json, math, os, re, shutil, sqlite3, time, urllib.parse, urllib.request, uuid, zipfile
+import asyncio, io, json, math, os, re, shutil, sqlite3, threading, time, urllib.parse, urllib.request, uuid, zipfile
 from xml.sax.saxutils import escape
+
+try:
+    from . import sheets as SH
+except ImportError:                                  # loaded on its own (as some tests do): its neighbour, by path
+    import importlib.util as _u
+    _spec = _u.spec_from_file_location("mfp_plan_sheets", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sheets.py"))
+    SH = _u.module_from_spec(_spec)
+    _spec.loader.exec_module(SH)
 
 # travel modes: the routing engine's profiles, and "direct", which is worked out here without any road data
 PROFILES = (("car-fast", "Driving (fastest)"), ("car-eco", "Driving (economical)"), ("moped", "Moped or small motorcycle"), ("fastbike", "Cycling (roads)"),
@@ -109,6 +117,7 @@ SCALES = (24000, 50000, 100000)
 BASES = (("topo", "Topographic map"), ("fstopo", "Forest Service topo"), ("street", "Street map"), ("photo", "Aerial imagery"))
 OVERLAYS = (("relief", "Relief shading"), ("contours", "Contours"), ("trails", "Official trails"), ("emergency", "Emergency sites"))
 MAX_TILES = 20000
+PAPERS = (("letter", "Letter"), ("a4", "A4"))
 NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,150}\.(pdf|mbtiles|zip|gpx|kml)$")
 
 
@@ -181,9 +190,11 @@ class Maps:
     def __init__(self, cfg, store, fetch=_fetch):
         self.cfg, self.store, self._fetch = cfg, store, fetch
         self.jobs = {}                           # tile exports under way: id -> {state, done, total, file, error}
+        self.sheet_jobs = {}                     # sheets made here: "b..." -> {state, step, done, total, file, result, error}
+        self.layer_choices = lambda: {"bases": [], "overlays": []}       # MeshFu's map layers (set by the plugin)
 
     def about(self):
-        return {"router": bool(self.cfg.router), "printer": bool(self.cfg.printer), "tiles": bool(self.cfg.tiles), "paper": "devices:print" in " ".join(CTX.granted()),
+        return {"router": bool(self.cfg.router), "printer": bool(self.cfg.printer), "builtin": True, "papers": [list(p) for p in PAPERS], "tiles": bool(self.cfg.tiles), "paper": "devices:print" in " ".join(CTX.granted()),
                 "profiles": [list(p) for p in PROFILES], "profile_groups": [[g, list(ids)] for g, ids in PROFILE_GROUPS], "scales": list(SCALES), "bases": [list(b) for b in BASES], "overlays": [list(o) for o in OVERLAYS], "max_tiles": MAX_TILES}
 
     async def _get(self, url, data=None, timeout=30):
@@ -314,9 +325,68 @@ class Maps:
         return await self._printer("/api/route-print", spec)
 
     async def print_job(self, job_id):
+        if job_id in self.sheet_jobs:                 # made here
+            return self.sheet_jobs[job_id]
         if not re.fullmatch(r"[0-9]{1,30}", job_id):
             raise MapsError("Job not found.")
         return await self._printer("/api/job/" + job_id)
+
+    # ---- sheets made here (sheets.py): no print service, any platform
+    def _sheet_spec(self, body):
+        scale = int(body.get("scale") or 24000)
+        if scale not in SCALES:
+            raise MapsError("The scale must be 1:24,000, 1:50,000 or 1:100,000.")
+        choices = self.layer_choices()
+        bases = {b["id"]: b for b in choices["bases"]}
+        if not bases:
+            raise MapsError("There is no base map to print on. Add one under Map layers first.")
+        base = bases.get(str(body.get("base") or "")) or next(iter(bases.values()))
+        overs = {o["id"]: o for o in choices["overlays"]}
+        chosen = [overs[o] for o in (body.get("overlays") or []) if o in overs]
+        credit = "; ".join(x for x in [base.get("attribution") or base["name"]] + [o.get("attribution") or o["name"] for o in chosen] if x)
+        return {"scale": scale, "paper": body.get("paper") if body.get("paper") in dict(PAPERS) else "letter",
+                "orient": "landscape" if body.get("orient") == "landscape" else "portrait", "units": "km" if body.get("units") == "km" else "mi",
+                "base": base["id"], "overlays": [(o["id"], 0.6) for o in chosen], "attribution": credit[:200], "title": str(body.get("title") or "")[:60]}
+
+    def start_sheets(self, body, route=None):
+        """Draw the sheets in the background: the area around body's lat, lon, or every sheet a route crosses. The
+        PDF goes with the other printed maps, so Open PDF and printing on paper work as for the print service."""
+        spec = self._sheet_spec(body)
+        if route:
+            line = [[p[0], p[1]] for p in route.get("line") or []]
+            centres = SH.route_sheets(line, spec["paper"], spec["orient"], spec["scale"])
+            stops, title = route.get("stops") or [], spec["title"] or route.get("name") or "Route"
+        else:
+            centres, line, stops, title = [(float(body["lat"]), float(body["lon"]))], None, None, spec["title"] or "Map"
+        safe = re.sub(r"[^A-Za-z0-9 _()-]", "", title).strip()[:60] or "map"
+        jid = "b" + uuid.uuid4().hex[:12]
+        job = {"state": "working", "step": "Drawing", "done": 0, "total": len(centres), "file": "%s %s.pdf" % (time.strftime("%Y-%m-%d %H%M%S"), safe), "result": {}, "error": "", "log": []}
+        self.sheet_jobs[jid] = job
+        loop = asyncio.get_running_loop()
+
+        def tile(layer, z, x, y):                    # through MeshFu's store of tiles (maps:use)
+            try:
+                data, _kind = asyncio.run_coroutine_threadsafe(CTX.layer_tile(layer, z, x, y), loop).result(60)
+                return data
+            except Exception:
+                return None
+
+        def run():
+            try:
+                pages = []
+                for i, c in enumerate(centres):
+                    job.update(step="Drawing sheet %d of %d" % (i + 1, len(centres)) if len(centres) > 1 else "Drawing", done=i)
+                    pages.append(SH.render(c, spec["scale"], tile, spec["base"], spec["overlays"], spec["paper"], spec["orient"], title, spec["units"],
+                                           spec["attribution"], line, stops, i + 1, len(centres)))
+                os.makedirs(self.cfg.export_dir, mode=0o700, exist_ok=True)
+                SH.pdf(pages, os.path.join(self.cfg.export_dir, job["file"]))
+                job.update(state="done", done=len(centres), result={"pages": len(pages)})
+            except SH.SheetError as e:
+                job.update(state="failed", error=str(e), log=[str(e)])
+            except Exception as e:                   # a damaged tile, a full disk: said, not hidden
+                job.update(state="failed", error=str(e)[:200] or e.__class__.__name__, log=[str(e)[:200]])
+        threading.Thread(target=run, daemon=True).start()
+        return {"job": jid, "engine": "builtin", "sheets": len(centres)}
 
     async def print_file(self, name):
         """The finished PDF, fetched from the print worker and kept here."""

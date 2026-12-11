@@ -23,6 +23,10 @@
   let routes = $state<any[]>([]), exportsList = $state<any[]>([]), printers = $state<string[]>([])
   let scale = $state(24000), base = $state('topo'), overlays = $state<Record<string, boolean>>({}), units = $state(prefs.units === 'metric' ? 'km' : 'mi')
   let job = $state<any>(null), paper = $state(''), shownRoute = $state<any>(null)
+  // sheets made by MeshFu itself (no print service needed), or by the print service where one is set up (the default there)
+  let engine = $state('service'), sheetPaper = $state(localStorage.getItem('meshfu-plan-paper') || 'letter'), orient = $state('portrait')
+  let sheetBase = $state(''), sheetOver = $state<Record<string, boolean>>({})
+  $effect(() => { localStorage.setItem('meshfu-plan-paper', sheetPaper) })
   let zmin = $state(10), zmax = $state(15), segName = $state(''), seg = $state<any>(null)
 
   // more ways to plan: another route, areas to avoid, and live guidance along the planned path
@@ -186,7 +190,10 @@
     drawStops(); drawLine(r.line)
     const b = new maplibregl.LngLatBounds(); r.line.forEach((p: number[]) => b.extend(p as [number, number])); map.fitBounds(b, { padding: 60 })
   }
-  const spec = () => ({ scale, base, overlays: Object.keys(overlays).filter((k) => overlays[k]), units })
+  const eng = $derived(m.printer ? engine : 'builtin')
+  const spec = () => eng === 'builtin'
+    ? { engine: 'builtin', scale, paper: sheetPaper, orient, base: sheetBase || baseMap?.id, overlays: Object.keys(sheetOver).filter((k) => sheetOver[k]), units }
+    : { engine: 'service', scale, base, overlays: Object.keys(overlays).filter((k) => overlays[k]), units }
   async function watch(started: any) {
     job = { ...started, state: 'waiting' }
     while (job && job.state !== 'done' && job.state !== 'failed') {
@@ -199,7 +206,8 @@
   async function printRoute() { const j = await attempt(() => api(`/api/routes/${shownRoute.id}/print`, 'POST', spec())); if (j) watch(j) }
   async function printHere() {
     const c = map!.getCenter()
-    const j = await attempt(() => api('/api/print', 'POST', { ...spec(), lat: c.lat, lon: c.lng, orient: el.clientWidth > el.clientHeight ? 'landscape' : 'portrait', title: 'Map' }))
+    const shape = eng === 'builtin' ? orient : el.clientWidth > el.clientHeight ? 'landscape' : 'portrait'
+    const j = await attempt(() => api('/api/print', 'POST', { ...spec(), lat: c.lat, lon: c.lng, orient: shape, title: 'Map' }))
     if (j) watch(j)
   }
   async function toPaper() { const out = await attempt(() => api(`/api/print/files/${encodeURIComponent(job.file)}/paper`, 'POST', { printer: paper })); if (out) say('Sent to ' + paper + '.') }
@@ -320,11 +328,20 @@
     {:else}
     <h3>Map printer</h3>
     <p class="small soft">Move the map to the area you want on paper, choose a scale, and print. To have a route drawn on the map, choose one under Saved routes below.{#if shownRoute} Chosen: <strong translate="no">{shownRoute.name}</strong> <button class="link" onclick={clear}>remove</button>{/if}</p>
-    {#if !m.printer}<p class="small soft">No print service is configured on this server.</p>
+    {#if m.printer}<label class="row small made">Made by <select bind:value={engine}><option value="service">The print service</option><option value="builtin">MeshFu itself</option></select></label>{/if}
+    {#if eng === 'builtin' && !(m.base_maps || []).length}<p class="small soft">There is no base map to print on. Add one under Map layers first.</p>
     {:else}
-      <div class="row"><select bind:value={scale} aria-label="Scale">{#each m.scales as sc}<option value={sc}>1:{sc.toLocaleString()}</option>{/each}</select>
-        <select bind:value={base} aria-label="Base map">{#each m.bases as [id, title]}<option value={id}>{title}</option>{/each}</select></div>
-      <div class="small checks">{#each m.overlays as [id, title]}<label class="row"><input type="checkbox" bind:checked={overlays[id]} style="width:auto" /> {title}</label>{/each}</div>
+      {#if eng === 'builtin'}
+        <div class="row"><select bind:value={scale} aria-label="Scale">{#each m.scales || [] as sc}<option value={sc}>1:{sc.toLocaleString()}</option>{/each}</select>
+          <select bind:value={sheetPaper} aria-label="Paper">{#each m.papers || [] as [id, title]}<option value={id}>{title}</option>{/each}</select>
+          <select bind:value={orient} aria-label="Orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
+        <div class="row"><select value={sheetBase || baseMap?.id} onchange={(e) => (sheetBase = e.currentTarget.value)} aria-label="Base map">{#each m.base_maps as b (b.id)}<option value={b.id}>{b.name}</option>{/each}</select></div>
+        {#if (m.overlay_maps || []).length}<div class="small checks">{#each m.overlay_maps as o (o.id)}<label class="row"><input type="checkbox" bind:checked={sheetOver[o.id]} style="width:auto" /> <span>{o.name}</span></label>{/each}</div>{/if}
+      {:else}
+        <div class="row"><select bind:value={scale} aria-label="Scale">{#each m.scales as sc}<option value={sc}>1:{sc.toLocaleString()}</option>{/each}</select>
+          <select bind:value={base} aria-label="Base map">{#each m.bases as [id, title]}<option value={id}>{title}</option>{/each}</select></div>
+        <div class="small checks">{#each m.overlays as [id, title]}<label class="row"><input type="checkbox" bind:checked={overlays[id]} style="width:auto" /> {title}</label>{/each}</div>
+      {/if}
       <div class="row"><button class="primary" onclick={printHere} disabled={!can}>Print the area in view</button><button onclick={printRoute} disabled={!shownRoute || !can} title="A map sheet for each part of the chosen route, with the route drawn on it">Print the chosen route</button></div>
       {#if job}
         <div class="card small jobbox">
@@ -380,7 +397,7 @@
   .hint { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; max-width: 26em; padding: 0.8em 1em; border-radius: 8px;
     background: var(--panel); color: var(--ink); border: 1px solid var(--line); box-shadow: 0 2px 10px #0003; text-align: center; }
   .hint.quiet { top: 14px; transform: translateX(-50%); pointer-events: none; padding: 0.4em 0.8em; }
-  .wrap { flex-wrap: wrap; }
+  .wrap { flex-wrap: wrap; } .made { margin: 0; color: var(--ink); } .made select { width: auto; }
   .onmap { display: inline-flex; gap: 0.25em; align-items: center; margin: 0; white-space: nowrap; color: var(--ink); } .onmap input { width: auto; margin: 0; }
   aside { width: 22em; overflow-y: auto; border-left: 1px solid var(--line); background: var(--panel); padding: 0.7em; display: flex; flex-direction: column; gap: 0.45em; }
   h3 { margin: 0.7em 0 0; border-top: 1px solid var(--line); padding-top: 0.6em; } h3:first-child { border: 0; margin-top: 0; padding-top: 0; }

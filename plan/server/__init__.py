@@ -121,7 +121,7 @@ def setup(ctx):
         radios that take waypoints, and this server's position (if allowed)."""
         radios = [{"id": r["id"], "label": r.get("label") or r["id"]} for r in ctx.radios() if "send_waypoint" in (r.get("extras") or []) and r.get("state") == "connected"]
         return dict(maps.about(), tiles_url="/api/layers/server/{z}/{x}/{y}" if conf.tiles else "", tiles_attribution=conf.tiles_attribution, waypoint_radios=radios, here=home(),
-                    base_maps=base_maps())
+                    base_maps=base_maps(), overlay_maps=overlay_maps())
 
     def base_maps():
         """The base maps the page's map can show: this server's tile server if it has one, then the picture base maps
@@ -135,6 +135,18 @@ def setup(ctx):
             if l.get("enabled") and l.get("role") == "base" and l.get("type") in P.RASTER and not l.get("weather") and not l.get("vector_layers"):
                 out.append({"id": str(l["id"]), "name": str(l.get("name") or l["id"])[:80], "url": "/api/layers/%s/{z}/{x}/{y}" % l["id"], "attribution": str(l.get("attribution") or "")[:200]})
         return out
+
+    def overlay_maps():
+        """The picture overlays of MeshFu's map (hillshade, for example), for sheets made here."""
+        try:
+            layers = ctx.layers()
+        except Exception:
+            layers = []
+        return [{"id": str(l["id"]), "name": str(l.get("name") or l["id"])[:80], "attribution": str(l.get("attribution") or "")[:200]}
+                for l in layers if l.get("enabled") and l.get("role") == "overlay" and l.get("type") in P.RASTER and not l.get("weather") and not l.get("vector_layers")]
+
+    # sheets made here print on the same base maps as the page's map: this server's tile server, then Map layers
+    maps.layer_choices = lambda: {"bases": base_maps(), "overlays": overlay_maps()}
 
     @ctx.router.post("/api/route")
     async def plan(body: dict = Body(...), who=viewer):
@@ -204,15 +216,29 @@ def setup(ctx):
         return {"ok": True}
 
     # ---- paper maps
+    def builtin(body):
+        """Sheets made here unless the print service is asked for (it is the default where one is set up)."""
+        engine = body.get("engine") or ("service" if conf.printer else "builtin")
+        return engine == "builtin" or not conf.printer
+
     @ctx.router.post("/api/print")
     async def print_place(body: dict = Body(...), who=operator):
         try:
+            if builtin(body):
+                return maps.start_sheets(body)
             return await ajob(maps.print_place(body))
+        except M.MapsError as e:
+            raise HTTPException(400, str(e))
         except (KeyError, TypeError, ValueError):
             raise HTTPException(400, "Provide a location (lat, lon) and a scale.")
 
     @ctx.router.post("/api/routes/{route_id}/print")
     async def print_route(route_id: int, body: dict = Body(default={}), who=operator):
+        if builtin(body):
+            try:
+                return maps.start_sheets(body, route_or_404(route_id))
+            except (M.MapsError, M.SH.SheetError) as e:
+                raise HTTPException(400, str(e))
         return await ajob(maps.print_route(route_or_404(route_id), body))
 
     @ctx.router.get("/api/print/jobs/{job_id}")
