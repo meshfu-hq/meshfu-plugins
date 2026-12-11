@@ -150,3 +150,40 @@ def test_refusals_in_plain_words():
         d.send_text("hello", channel=1)
     assert str(e.value) == NO_CHANNEL.replace("{0}", "1") and len(d.mc.commands.calls) == before
     assert d.send_text("hello", channel=0)["ack"] == "sent"
+
+
+def test_a_radio_with_no_channels_gets_the_public_channel():
+    # as MeshCore's own firmware starts; a radio with any channel is left alone
+    import asyncio
+    from mfdrv_meshcore.meshcore_driver import PUBLIC_KEY
+
+    def run(slots):
+        d = _driver()
+        logs, calls = [], []
+        d.emit = lambda kind, data=None: logs.append((kind, data))
+
+        class Cmds:
+            async def get_channel(self, i):
+                if i >= len(slots):
+                    return _Ev({"error_code": 2}, True)
+                name, key = slots[i]
+                return _Ev({"channel_idx": i, "channel_name": name, "channel_secret": key})
+
+            async def set_channel(self, i, name, key):
+                calls.append((i, name, key))
+                slots[i] = (name, key)
+                return _Ev({})
+        asyncio.run_coroutine_threadsafe(d._default_channel(Cmds() and type("MC", (), {"commands": Cmds()})()), d.loop).result(10)
+        return d, calls, logs
+
+    d, calls, logs = run([("", bytes(16))] * 8)
+    assert calls == [(0, "Public", PUBLIC_KEY)]
+    assert d._channels[0]["used"] and d._channels[0]["name"] == "Public" and not d._channels[0]["private"]
+    assert any("Public channel was added" in (x or {}).get("text", "") for k, x in logs if k == "log")
+
+    d, calls, _ = run([("", bytes(16)), ("Team", b"\x01" * 16)] + [("", bytes(16))] * 6)
+    assert calls == [] and [c["used"] for c in d._channels][:2] == [False, True]
+
+    # the page offers it by name, with its key
+    from mfdrv_meshcore.meshcore_driver import MeshCoreDriver
+    assert MeshCoreDriver.known_channels[0][:2] == ("Public", "izOH6cXN6mrJ5e26oRXNcg==")

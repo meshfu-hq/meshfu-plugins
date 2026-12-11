@@ -101,6 +101,8 @@ class MeshCoreDriver(Driver):
     node_tools = (("path", "Discover route"), ("telemetry", "Request telemetry"), ("reset_path", "Reset stored route"))
     actions = (("advert", "Send advert"), ("advert_flood", "Send advert (flood)"), ("sync_clock", "Set the radio's clock from the server"), ("reboot", "Restart the radio"))
     backup_parts = (("identity", "Name and identity key"), ("channels", "Channels and keys"), ("contacts", "Contacts"), ("radio", "Radio settings"))
+    known_channels = (("Public", base64.b64encode(PUBLIC_KEY).decode(),
+                       "The channel every MeshCore radio starts with. Its key is published, so anyone with MeshCore can read it."),)
     def start(self):
         self.kind = parse_conn(self.conn)
         self.mc, self._channels, self._stopping = None, None, False
@@ -175,11 +177,25 @@ class MeshCoreDriver(Driver):
             self.mc = mc
             await self._contacts()
             self.set_state("connected")
+            asyncio.ensure_future(self._default_channel(mc))
             while True:
                 await asyncio.sleep(120)
                 await self._contacts()
         except Exception as e:
             self._end(str(e)[:200] or e.__class__.__name__)
+
+    async def _default_channel(self, mc):
+        """A radio with no channels at all gets the Public channel in slot 0, as MeshCore's own firmware starts. A radio
+        that has any channel is left as it is."""
+        try:
+            chans = await self._read_channels(mc)
+            if chans and not any(c["used"] for c in chans):
+                self.ok(await mc.commands.set_channel(0, "Public", PUBLIC_KEY), "adding the Public channel")
+                chans = await self._read_channels(mc)
+                self.emit("log", {"level": "info", "text": "The radio had no channels, so the Public channel was added in slot 0."})
+            self._channels = chans
+        except Exception as e:
+            self.emit("log", {"level": "warning", "text": "channels not checked after connecting: %s" % (str(e)[:160] or e.__class__.__name__)})
 
     def _packet(self, pkt):
         try:
