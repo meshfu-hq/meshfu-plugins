@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from .gauges import HOSTS as GAUGE_HOSTS, Gauges
 from .kinds import KINDS, LAYERS, US_STATES
 from .lands import CREDIT as LANDS_CREDIT, Lands, LandsError
-from .shelters import OpenShelters
+from . import fema
 from .nsd import CREDIT, Structures, NSDError
 from .places import Places, PlacesError, TEMPLATE_COLUMNS, _plain
 
@@ -25,11 +25,13 @@ def setup(ctx):
     st = Structures(ctx)
     pl = Places(ctx, st.db_path, st.lock)
     gauges = Gauges(ctx, lambda host: has("internet:fetch@" + host))
-    open_now = OpenShelters(ctx, lambda host: has("internet:fetch@" + host))
     lands = Lands(ctx)
-    ctx.structures, ctx.places_store, ctx.open_shelters, ctx.lands = st, pl, open_now, lands      # for tests
+    ctx.structures, ctx.places_store, ctx.lands = st, pl, lands      # for tests
     job = {"file": "", "step": "", "done": 0, "total": 0, "error": ""}
     starting = threading.Lock()
+    # FEMA's shelter list fetched again, only when an administrator presses the button (never by itself, never dark)
+    fema_job = {"step": "", "done": 0, "total": 0, "error": "", "area": "", "got": {}}
+    ctx.fema_get = None                                   # tests put a stand-in for FEMA's service here
 
     def layers():
         """The map layers, with the sources of what is here as their attribution (offered again when that changes).
@@ -41,14 +43,10 @@ def setup(ctx):
             else:
                 ctx.overlay(lid, name, "live", shapes=lambda view, l=lid: pl.layer(l, view), color=color, attribution=credit)
         ctx.overlay("outlines", "Building outlines (zoom in close)", "live", shapes=lambda view: st.outlines(view), color="#8c8c8c", attribution=CREDIT, minzoom=14)
-        # shelters open now: FEMA's list, fetched by this plugin when online (its age in the attribution and the popups)
-        ctx.overlay("open_shelters", "Shelters open now (FEMA, when online)", "live", shapes=lambda view: open_now.layer(view, "#e4572e"),
-                    color="#e4572e", attribution=open_now.credit())
         # public lands from PAD-US, coloured by public access
         ctx.overlay("lands", "Public lands (PAD-US, coloured by public access)", "live", shapes=lambda view: lands.layer(view), color="#2e8b57",
                     attribution="; ".join(lands.credits()) or LANDS_CREDIT + ": nothing here yet")
     layers()
-    open_now.on_new = layers                            # a new list of open shelters: the layer offered again with its time
 
     def has(scope):
         """Whether this plugin may use a permission (a host's internet:fetch is covered by a grant naming it)."""
@@ -62,7 +60,7 @@ def setup(ctx):
 
     def can():
         return {"location": has("location:read"), "places": has("places:read"), "fetch": all(has("internet:fetch@" + h) for h in HOSTS),
-                "gauges": gauges.can(), "shelters": open_now.can()}
+                "gauges": gauges.can(), "fema": has("internet:fetch@" + fema.HOST)}
 
     def town(city, state):
         """A town's centre from this server's place names, or None."""
@@ -83,18 +81,58 @@ def setup(ctx):
         downloads under way, and what this plugin has been allowed to use."""
         return {"states": st.states(), "job": st.job, "sets": pl.sets(), "credits": pl.credits(), "files_job": job,
                 "dark": ctx.dark(), "can": can(), "kinds": {k: v[0] for k, v in KINDS.items()}, "settings": pl.settings(),
-                "has_overture": pl.has_source("overture"), "lands": lands.files(), "open_shelters": open_now.status()}
+                "has_overture": pl.has_source("overture"), "lands": lands.files(),
+                "fema": {"job": fema_job, "areas": fema_areas()}}
 
-    # ---- shelters open now
-    @ctx.router.post("/api/structures/open-shelters/refresh")
-    def open_shelters_refresh(who=admin):
-        """Ask FEMA for the shelters open now at once (otherwise every few hours while the layer is on a map)."""
+    # ---- FEMA's shelter list, fetched again on request
+    def fema_areas():
+        """The US place files here and the date of their shelter list (the file's until it is fetched again)."""
+        return [{"set": sid, "area": area, "as_of": as_of} for sid, (area, as_of) in sorted(pl.source_dates("fema-shelters").items())
+                if re.fullmatch(r"file:US-[A-Z]{2}", sid)]
+
+    def fema_json(url):
+        stub = getattr(ctx, "fema_get", None)
+        if stub:
+            return stub(url)
+        code, _h, body = ctx.fetch(url, timeout=60)
+        if code != 200:
+            raise RuntimeError("FEMA's shelter service answered HTTP %s" % code)
+        return json.loads(body)
+
+    @ctx.router.post("/api/structures/fema-shelters/refresh")
+    def fema_refresh(who=admin):
+        """Get the latest list of shelter locations from FEMA for each United States place file here, replacing only
+        those rows. Where shelters can be, never whether one is open. Runs only when asked."""
         if ctx.dark():
             raise HTTPException(409, "MeshFu is dark, so FEMA isn't asked.")
-        if not open_now.can():
+        if not has("internet:fetch@" + fema.HOST):
             raise HTTPException(409, "Allow Places to reach gis.fema.gov first (Plugin manager, Places, Permissions…).")
-        open_now.refresh(force=True)
-        return {"open_shelters": open_now.status()}
+        areas = fema_areas()
+        if not areas:
+            raise HTTPException(409, "There is no United States place file here, so there is no shelter list to update.")
+        with starting:
+            if fema_job["step"] == "fetching":
+                raise HTTPException(409, "The shelter list is still being fetched.")
+            fema_job.update(step="fetching", done=0, total=len(areas), error="", area="", got={})
+
+        def run():
+            import datetime
+            try:
+                today = datetime.date.today().isoformat()
+                for a in areas:
+                    sub = a["set"][-2:]
+                    fema_job["area"] = a["area"]
+                    rows = fema.read_shelters(sub, fema_json)
+                    out = pl.replace_source(a["set"], "fema-shelters", fema.as_place_file(rows, "US-" + sub, a["area"], today))
+                    fema_job["got"][a["area"]] = out["rows"]
+                    fema_job["done"] += 1
+                layers()
+                fema_job.update(step="done", area="")
+                ctx.audit("FEMA shelter list fetched again: %s" % ", ".join("%s %d" % (k, v) for k, v in fema_job["got"].items()), who["name"])
+            except Exception as e:
+                fema_job.update(step="failed", error=str(e)[:200] or e.__class__.__name__)
+        threading.Thread(target=run, daemon=True).start()
+        return {"fema": {"job": fema_job, "areas": areas}}
 
     # ---- public lands (PAD-US tiles from the place builder)
     @ctx.router.put("/api/structures/lands")
@@ -178,8 +216,10 @@ def setup(ctx):
             raise HTTPException(502, "The MeshFu project's place files couldn't be reached (HTTP %s)." % code)
         try:
             data = json.loads(body)
-            out = [f for f in data.get("files", []) if isinstance(f, dict) and re.fullmatch(PLAIN_NAME, str(f.get("file", "")))]
-        except (ValueError, AttributeError):
+            # place files under "files"; public lands files under "lands" (older lists had them in "files" with kind "lands")
+            lands = [dict(f, kind="lands") for f in data.get("lands", []) if isinstance(f, dict)]
+            out = [f for f in data.get("files", []) + lands if isinstance(f, dict) and re.fullmatch(PLAIN_NAME, str(f.get("file", "")))]
+        except (ValueError, AttributeError, TypeError):
             raise HTTPException(502, "The MeshFu project's list of place files couldn't be read.")
         return {"files": out}
 

@@ -248,10 +248,15 @@ def _one(group):
     return out
 
 
+SHELTER_CAVEAT = "Unknown status, may not be open."
+
+
 def feature(p, color):
     """A place as a map feature: its name, what it is and where each value came from; phone, address and website under
     the names the map's popups read."""
     lines = [p["label"]] if p["name"] else []
+    if p["kind"] == "shelter":                  # the files list where shelters can be, never whether one is open
+        lines.append(SHELTER_CAVEAT)
     if p["er"]:
         lines.append("Emergency department")
     if p["note"]:
@@ -545,6 +550,37 @@ class Places:
                 about["sources"][r["src"]] = {"name": r["src"], "as_of": r["as_of"], "licence": "", "credit": "", "url": ""}
         key = about["code"] or about["area"] or re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")[:40] or "file"
         return self._save("file:" + key, about["area"] or name or key, "file", about, rows)
+
+    def replace_source(self, set_id, src, blob):
+        """One source's rows in a stored place file replaced by those of a small place file (FEMA's shelter locations
+        fetched again): the other sources' rows stay; the set's counts and that source's date follow."""
+        about, rows = read_place_file(blob)
+        rows = [r for r in rows if r["src"] == src]
+        with self.lock, self._db() as db:
+            got = db.execute("SELECT sources FROM sets WHERE id = ?", (set_id,)).fetchone()
+            if not got:
+                raise PlacesError("That place file is not here.")
+            sources = json.loads(got[0] or "{}")
+            db.execute("DELETE FROM places WHERE set_id = ? AND src = ?", (set_id, src))
+            db.executemany("INSERT INTO places (set_id, src, kind, label, name, lat, lon, phone, address, website, as_of, er, note, approx, ref) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+                (set_id, r["src"], r["kind"], r.get("label", ""), r["name"], r["lat"], r["lon"], r["phone"], r["address"], r["website"],
+                 r["as_of"], None if r["er"] is None else int(r["er"]), r["note"], int(bool(r.get("approx"))), r.get("ref", "")) for r in rows])
+            sources[src] = dict(sources.get(src) or {}, **(about["sources"].get(src) or {}))
+            points, phones = db.execute("SELECT COUNT(*), SUM(phone != '') FROM places WHERE set_id = ?", (set_id,)).fetchone()
+            db.execute("UPDATE sets SET sources = ?, points = ?, phones = ? WHERE id = ?", (json.dumps(sources), points, phones or 0, set_id))
+        return {"set": set_id, "rows": len(rows), "as_of": sources[src].get("as_of", "")}
+
+    def source_dates(self, src):
+        """{set id: (area, that source's date)} for the stored place files holding src (or able to: every US file)."""
+        out = {}
+        for s in self.sets():
+            if s["origin"] != "file":
+                continue
+            with self._db() as db:
+                got = json.loads(db.execute("SELECT sources FROM sets WHERE id = ?", (s["id"],)).fetchone()[0] or "{}")
+            out[s["id"]] = (s["name"], (got.get(src) or {}).get("as_of", ""))
+        return out
 
     def remove(self, set_id):
         with self.lock, self._db() as db:

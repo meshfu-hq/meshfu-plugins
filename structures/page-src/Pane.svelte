@@ -17,11 +17,16 @@
 
   let data = $state<any>(null)
   let timer: any = null
-  const running = () => (data?.job && ['downloading', 'unpacking', 'reading'].includes(data.job.step)) || data?.files_job?.step === 'downloading'
+  const running = () => (data?.job && ['downloading', 'unpacking', 'reading'].includes(data.job.step)) || data?.files_job?.step === 'downloading' || data?.fema?.job?.step === 'fetching'
   async function load() {
     try { data = await api('/api/structures') } catch (e: any) { say(err(e)) }
     clearTimeout(timer)
     if (running()) timer = setTimeout(load, 2000)
+  }
+
+  // FEMA's shelter locations fetched again, only when an administrator asks (where shelters can be, never whether open)
+  async function femaRefresh() {
+    try { await api('/api/structures/fema-shelters/refresh', 'POST'); load() } catch (e: any) { say(err(e)) }
   }
 
   async function setOverture(on: boolean) {
@@ -129,14 +134,6 @@
     addingLands = true
     try { const out = await send('/api/structures/lands?name=' + encodeURIComponent(f.name), f); say(`Public lands added: ${out.area}.`); if (landsInput) landsInput.value = ''; load() } catch (e: any) { say(err(e)) }
     addingLands = false
-  }
-  // ---- shelters open now (FEMA, fetched when online)
-  const ago = (s: number) => (s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`)
-  let checking = $state(false)
-  async function checkShelters() {
-    checking = true
-    try { await api('/api/structures/open-shelters/refresh', 'POST'); setTimeout(load, 4000) } catch (e: any) { say(err(e)) }
-    setTimeout(() => { checking = false }, 4000)
   }
   let listInput = $state<HTMLInputElement>(), listName = $state(''), addingList = $state(false), report = $state<any>(null)
   async function addList() {
@@ -280,18 +277,15 @@
     {#if data?.can?.gauges}<p class="small soft">Stream gauges show their latest water level and flow when MeshFu is online.</p>
     {:else}<p class="small soft"><span>Stream gauges show their latest readings only when Places may reach the gauge services.</span> <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>{/if}
 
-    <h4>Shelters open now</h4>
-    {#if !data?.can?.shelters}
-      <p class="small soft"><span>The shelters open now come from FEMA, only when Places may reach gis.fema.gov.</span> <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
-    {:else}
-      {#if data.open_shelters?.at}<p class="small">{`${count(data.open_shelters.count)} open in the United States, as FEMA listed them ${ago(data.open_shelters.age)}.`}</p>
-      {:else}<p class="small soft">Not fetched yet: FEMA is asked when the layer is on the map.</p>{/if}
-      {#if data.dark}<p class="small soft">MeshFu is dark, so the list is not refreshed.</p>
-      {:else}<p class="small soft">Refreshed every few hours while the layer is on a map.</p>{/if}
-      {#if data.open_shelters?.error}<p class="small bad">{`FEMA couldn't be reached (${data.open_shelters.error}).`}</p>{/if}
-      {#if admin && !data.dark}<button class="mini" onclick={checkShelters} disabled={checking}>{checking ? 'Asking…' : 'Check now'}</button>{/if}
+    <h4>Shelters</h4>
+    <p class="small soft">Shelters are the places FEMA lists as ones that can be opened as shelters. Unknown status, may not be open.</p>
+    {#each data?.fema?.areas || [] as a (a.set)}<div class="small">{a.as_of ? `${a.area}: shelter list from ${a.as_of}` : `${a.area}: no shelter list yet`}</div>{/each}
+    {#if admin && data?.fema?.areas?.length}
+      {#if !data.can?.fema}<p class="small soft"><span>Getting the latest list from FEMA needs Places to reach gis.fema.gov.</span> <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
+      {:else if data.dark}<p class="small soft">MeshFu is dark, so FEMA isn't asked.</p>
+      {:else}<p><button class="mini" onclick={femaRefresh} disabled={data.fema.job.step === 'fetching'}>{data.fema.job.step === 'fetching' ? 'Getting the list from FEMA…' : 'Get the latest shelter list from FEMA'}</button></p>{/if}
+      {#if data.fema.job.step === 'failed'}<p class="small bad">{`FEMA couldn't be reached (${data.fema.job.error}).`}</p>{/if}
     {/if}
-    <p class="small soft">The places that can be opened as shelters are in the place files; this layer shows only the ones FEMA lists as open.</p>
 
     <h4>Colours on the map</h4>
     <p class="small soft">Dams: red for high hazard potential, orange for significant, yellow for low, grey when not determined. Hazard potential is what a failure would cost, not the dam's condition.</p>

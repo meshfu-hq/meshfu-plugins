@@ -1,7 +1,8 @@
 """Places 1.3: libraries (IMLS), FEMA's shelter locations, dams (National Inventory of Dams) and power plants (EIA-860)
 read by the builder from small made-up samples (no network); dams coloured by hazard potential and libraries kept out
-of the emergency numbers; the shelters open now fetched from a stand-in FEMA service only when allowed and online,
-kept with their time; and the public lands (PAD-US) tiles brought in, served and taken away. Every place, number and
+of the emergency numbers; shelters always shown with "Unknown status, may not be open."; FEMA's shelter list fetched
+again only when an administrator asks (from a stand-in service: status and contact fields never kept); and the public
+lands (PAD-US) tiles brought in, served and taken away. Every place, number and
 name here is made up (555 numbers), around Boston."""
 import csv, gzip, io, json, math, os, struct, time, types, zipfile
 
@@ -56,7 +57,7 @@ def test_fema_shelter_locations_without_contact_people():
     assert [r["name"] for r in got] == ["Example High School", "Example Community Hall"]
     a, b = got
     assert a["kind"] == "shelter" and a["source"] == "fema-shelters" and a["phone"] == "617-555-0140" and a["ref"] == "fema:101"
-    assert a["note"] == ("A place that can be opened as a shelter: it is not open unless it is on the map of shelters open now. Room for about 350 people. "
+    assert a["note"] == ("A place that can be opened as a shelter. Room for about 350 people. "
                          "Wheelchair accessible. Pets: Service animals only. Generator on site. Run by Example Red Cross Chapter.")
     assert "Room for about 40 people." in b["note"] and "In the 100-year floodplain." in b["note"] and b["phone"] == ""
 
@@ -138,8 +139,16 @@ def test_index_keeps_place_and_lands_files_apart(tmp_path):
     B.write_index(str(tmp_path), {"area": "Massachusetts", "code": "US-MA", "file": "places-US-MA.json.gz", "bytes": 10})
     B.write_index(str(tmp_path), {"area": "Massachusetts", "code": "US-MA", "kind": "lands", "file": "padus-US-MA.pmtiles", "bytes": 20})
     B.write_index(str(tmp_path), {"area": "Massachusetts", "code": "US-MA", "kind": "lands", "file": "padus-US-MA.pmtiles", "bytes": 30})
-    files = json.loads((tmp_path / "index.json").read_text())["files"]
-    assert [(f["file"], f["bytes"]) for f in files] == [("places-US-MA.json.gz", 10), ("padus-US-MA.pmtiles", 30)]
+    # public lands files go under "lands": Places 1.1.1 (MeshFu 0.99.1.3) offers every "files" entry as a place file
+    index = json.loads((tmp_path / "index.json").read_text())
+    assert [(f["file"], f["bytes"]) for f in index["files"]] == [("places-US-MA.json.gz", 10)]
+    assert [(f["file"], f["bytes"]) for f in index["lands"]] == [("padus-US-MA.pmtiles", 30)]
+    # an older list with a lands entry among the files is sorted out the same way
+    (tmp_path / "index.json").write_text(json.dumps({"format": "meshfu-places-index", "version": 1, "files": [
+        {"area": "Vermont", "code": "US-VT", "kind": "lands", "file": "padus-US-VT.pmtiles", "bytes": 5}]}))
+    B.write_index(str(tmp_path), {"area": "Vermont", "code": "US-VT", "file": "places-US-VT.json.gz", "bytes": 6})
+    index = json.loads((tmp_path / "index.json").read_text())
+    assert [f["file"] for f in index["files"]] == ["places-US-VT.json.gz"] and [f["file"] for f in index["lands"]] == ["padus-US-VT.pmtiles"]
 
 
 def test_new_kinds_are_known_to_the_plugin():
@@ -163,10 +172,10 @@ def new_file():
             ["library", "Example Public Library", 42.3580, -71.0600, "617-555-0100", "1 Example St., Boston MA 02108", "", "imls", "FY 2024", None, "", "imls:MA0001-002"],
             ["shelter", "Example High School", 42.3400, -71.1000, "617-555-0140", "", "", "fema-shelters", "2026-12-11", None, "A place that can be opened as a shelter.", "fema:101"]]
     data = {"format": "meshfu-places", "version": 1, "area": "Massachusetts", "code": "US-MA", "built": "2026-12-11", "fields": FIELDS,
-            "sources": {"usace-nid": {"name": "National Inventory of Dams", "as_of": "2026-12-11", "licence": "Published by USACE for public download; no licence stated"},
+            "sources": {"usace-nid": {"name": "National Inventory of Dams", "as_of": "2026-12-11", "licence": "Public domain (U.S. Government work)"},
                         "eia-860": {"name": "EIA-860 power plants", "as_of": "2025", "licence": "Public domain"},
                         "imls": {"name": "IMLS Public Libraries Survey", "as_of": "FY 2024", "licence": "Public domain (U.S. Government work)"},
-                        "fema-shelters": {"name": "FEMA shelter locations", "as_of": "2026-12-11", "licence": "no licence stated"}},
+                        "fema-shelters": {"name": "FEMA shelter locations", "as_of": "2026-12-11", "licence": "Public domain (U.S. Government work)"}},
             "places": rows}
     return gzip.compress(json.dumps(data).encode()), note.strip()
 
@@ -185,94 +194,78 @@ def test_dams_power_plants_and_libraries_on_the_map(client):
     near = client.get("/api/structures/numbers?lat=42.36&lon=-71.06", headers=H).json()["places"]
     assert near == []                                                       # a library's or shelter's number is not an emergency number
     layers = {l["id"]: l for l in client.get("/api/layers", headers=H).json()["layers"]}
-    for lid in ("dams", "power", "open_shelters", "lands"):
+    for lid in ("dams", "power", "lands"):
         assert "structures." + lid in layers
+    assert "structures.open_shelters" not in layers                        # no live "open now" layer: nothing asks FEMA by itself
+    shelter = shapes(client, "shelters")[0]["properties"]
+    assert shelter["lines"][:2] == ["Shelter", "Unknown status, may not be open."]
 
 
-# ---- shelters open now
-def open_module():
+# ---- FEMA's shelter list fetched again, only when an administrator asks
+STATUS = {"shelter_status": "OPEN", "evac_status": "OPEN", "total_population": 22, "org_poc_name": "Somebody", "org_poc_phone": "617-555-0199",
+          "org_poc_email": "x@example.org"}
+
+
+def fema_page(*names):
+    return {"features": [{"attributes": dict(STATUS, shelter_id=200 + i, shelter_name=n.upper(), address_1="%d Example Rd" % (i + 1), city="Boston",
+                                             state="MA", zip="02118", evacuation_capacity=100 + i, wheelchair_accessible="YES",
+                                             latitude=42.33 + i / 1000, longitude=-71.07)} for i, n in enumerate(names)]}
+
+
+def test_fema_rows_never_keep_status_or_contact_people():
+    _P, _K = pkg()
     import importlib
-    pkg()
-    return importlib.import_module("mfp_structures_pkg.shelters")
+    F = importlib.import_module("mfp_structures_pkg.fema")
+    for f in ("shelter_status", "evac_status", "total_population", "org_poc_name", "org_poc_phone", "org_poc_email"):
+        assert f not in F.FIELDS.split(",") and f not in F.query_url("MA", 0)
+    rows = F.read_shelters("MA", lambda url: fema_page("New Example Gym"))
+    flat = json.dumps(rows)
+    assert len(rows) == 1 and "OPEN" not in flat and "Somebody" not in flat and "617-555-0199" not in flat and "x@example.org" not in flat
+    assert rows[0]["note"] == "A place that can be opened as a shelter. Room for about 100 people. Wheelchair accessible."
+    with pytest.raises(ValueError):
+        F.read_shelters("Massachusetts", lambda url: {})
 
 
-def wait_quiet(o):
-    for _ in range(200):
-        if not o.busy:
-            return
-        time.sleep(0.02)
-
-
-OPEN = {"NSS/OpenShelters": {"features": [
-    {"attributes": {"shelter_id": 501, "shelter_name": "Example Middle School", "address": "9 Example Rd", "city": "Boston", "state": "MA", "zip": "02118",
-                    "shelter_status": "OPEN", "total_population": 22, "evacuation_capacity": 200, "wheelchair_accessible": "YES", "org_name": "Example Partner"},
-     "geometry": {"x": -71.07, "y": 42.34}},
-    {"attributes": {"shelter_id": 502, "shelter_name": "Example Closed Hall", "shelter_status": "CLOSED"}, "geometry": {"x": -71.06, "y": 42.35}},
-    {"attributes": {"shelter_id": 503, "shelter_name": "Far Away Gym", "shelter_status": "OPEN"}, "geometry": {"x": -94.5, "y": 36.2}}]}}
-VIEW = (-71.2, 42.3, -71.0, 42.4)
-
-
-def test_open_shelters_only_when_allowed_and_online(tmp_path):
-    mod = open_module()
-    # not allowed: nothing asked, nothing shown
-    ctx = FakeCtx(OPEN)
-    o = mod.OpenShelters(ctx, lambda host: False, path=str(tmp_path / "open.json"))
-    assert o.layer(VIEW, "#e4572e")["features"] == [] and ctx.asked == [] and o.status()["can"] is False
-    # dark: nothing asked either
-    ctx = FakeCtx(OPEN, dark=True)
-    o = mod.OpenShelters(ctx, lambda host: True, path=str(tmp_path / "open.json"))
-    o.layer(VIEW, "#e4572e")
-    wait_quiet(o)
-    assert ctx.asked == [] and o.status()["count"] == 0
-    # allowed and online: fetched once, the open ones kept with their time, and shown with it
-    ctx = FakeCtx(OPEN)
-    o = mod.OpenShelters(ctx, lambda host: True, path=str(tmp_path / "open.json"))
-    offered = []
-    o.on_new = lambda: offered.append(o.credit())
-    o.layer(VIEW, "#e4572e")
-    wait_quiet(o)
-    assert len(offered) == 1 and "fetched 20" in offered[0]                 # the layer is offered again, its attribution with the time
-    assert len(ctx.asked) == 1 and "gis.fema.gov" in ctx.asked[0] and "poc" not in ctx.asked[0] and "email" not in ctx.asked[0]
-    feats = o.layer(VIEW, "#e4572e")["features"]
-    wait_quiet(o)
-    assert [f["properties"]["title"] for f in feats] == ["Example Middle School"] and len(ctx.asked) == 1     # kept: not asked again
-    p = feats[0]["properties"]
-    assert p["lines"][:4] == ["Open now, as FEMA listed it just now.", "22 people here, room for 200.", "Wheelchair accessible.", "Run by Example Partner."]
-    assert p["lines"][-1] == "Source: FEMA open shelters (FEMA, Mass Care, American Red Cross)" and p["address"] == "9 Example Rd, Boston MA 02118"
-    assert o.status()["count"] == 2 and "fetched 20" in o.credit()
-    # kept on disk: shown offline, with its age; dark says it isn't refreshed
-    kept = json.loads((tmp_path / "open.json").read_text())
-    kept["at"] -= 3 * 3600
-    (tmp_path / "open.json").write_text(json.dumps(kept))
-    ctx = FakeCtx(OPEN, dark=True)
-    o = mod.OpenShelters(ctx, lambda host: True, path=str(tmp_path / "open.json"))
-    p = o.layer(VIEW, "#e4572e")["features"][0]["properties"]
-    wait_quiet(o)
-    assert ctx.asked == [] and p["lines"][0] == "Open now, as FEMA listed it 3 h ago." and "MeshFu is dark, so this list is not being refreshed." in p["lines"]
-    # online again and older than the refresh time: asked again
-    ctx = FakeCtx(OPEN)
-    o = mod.OpenShelters(ctx, lambda host: True, path=str(tmp_path / "open.json"))
-    o.at -= mod.EVERY
-    o.layer(VIEW, "#e4572e")
-    wait_quiet(o)
-    assert len(ctx.asked) == 1 and o.status()["age"] < 60
-
-
-def test_open_shelters_service_down(tmp_path):
-    mod = open_module()
-    ctx = FakeCtx({})
-    o = mod.OpenShelters(ctx, lambda host: True, path=str(tmp_path / "open.json"))
-    o.layer(VIEW, "#e4572e")
-    wait_quiet(o)
-    assert o.status()["error"] == "HTTP 404" and o.status()["count"] == 0
-    assert o.refresh() is False                                             # not asked again at once after a failure
-
-
-def test_open_shelters_refresh_route(client):
-    r = client.post("/api/structures/open-shelters/refresh", headers=H)
-    assert r.status_code == 409 and "gis.fema.gov" in r.json()["detail"]   # the permission is off until an administrator allows it
+def test_fema_shelter_list_fetched_again_only_when_asked(client):
+    blob, _note = new_file()
+    assert client.put("/api/structures/places", content=blob, headers=H).status_code == 200
+    ctx = client.app.state.phost.ctxs["structures"]
+    asked = []
+    ctx.fema_get = lambda url: asked.append(url) or fema_page("New Example Gym", "New Example Hall")
     st = client.get("/api/structures", headers=H).json()
-    assert st["can"]["shelters"] is False and st["open_shelters"]["count"] == 0
+    assert st["fema"]["areas"] == [{"set": "file:US-MA", "area": "Massachusetts", "as_of": "2026-12-11"}] and asked == []   # never by itself
+    # not allowed: refused, nothing asked
+    r = client.post("/api/structures/fema-shelters/refresh", headers=H)
+    assert r.status_code == 409 and "gis.fema.gov" in r.json()["detail"] and asked == [] and st["can"]["fema"] is False
+    assert client.put("/api/plugins/v2/structures/permissions", json={"optional": ["internet:fetch@gis.fema.gov"]}, headers=H).status_code == 200
+    # dark: refused, nothing asked
+    ctx.dark = lambda: True
+    r = client.post("/api/structures/fema-shelters/refresh", headers=H)
+    assert r.status_code == 409 and "dark" in r.json()["detail"] and asked == []
+    del ctx.dark
+    # asked: only the shelter rows are replaced, the others stay; the date follows; status and contact fields are not kept
+    assert client.post("/api/structures/fema-shelters/refresh", headers=H).status_code == 200
+    for _ in range(50):
+        st = client.get("/api/structures", headers=H).json()
+        if st["fema"]["job"]["step"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    assert st["fema"]["job"]["step"] == "done" and st["fema"]["job"]["got"] == {"Massachusetts": 2} and len(asked) == 1
+    import datetime
+    assert st["fema"]["areas"][0]["as_of"] == datetime.date.today().isoformat()
+    names = [f["properties"]["title"] for f in shapes(client, "shelters")]
+    assert sorted(names) == ["New Example Gym", "New Example Hall"]                       # the old shelter row is gone
+    assert [f["properties"]["title"] for f in shapes(client, "power")] == ["Example Falls Hydro"]   # other sources stay
+    props = shapes(client, "shelters")[0]["properties"]
+    flat = json.dumps(props)
+    assert props["lines"][1] == "Unknown status, may not be open." and "OPEN" not in flat and "Somebody" not in flat and "617-555-0199" not in flat
+    assert st["sets"][0]["points"] == 6
+
+
+def test_fema_shelter_list_needs_a_united_states_place_file(client):
+    assert client.put("/api/plugins/v2/structures/permissions", json={"optional": ["internet:fetch@gis.fema.gov"]}, headers=H).status_code == 200
+    r = client.post("/api/structures/fema-shelters/refresh", headers=H)
+    assert r.status_code == 409 and "United States place file" in r.json()["detail"]
 
 
 # ---- public lands: a small PMTiles file made here

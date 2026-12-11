@@ -70,8 +70,8 @@ folder (the plugin reads that index from the MeshFu project's releases).
 | Water Survey of Canada | real-time hydrometric stations | Environment and Climate Change Canada Data Servers End-use Licence; "Data Source: Environment and Climate Change Canada" |
 | HIFLD (archived copies, optional) | local law enforcement, hospitals, urgent care | Public domain (U.S. Government work) |
 | IMLS Public Libraries Survey (US) | central and branch libraries with phone numbers | Public domain (U.S. Government work) |
-| FEMA shelter locations (US, `--fema`) | places that can be opened as shelters | No licence stated: FEMA's public map service (data from FEMA, Mass Care and the American Red Cross) |
-| National Inventory of Dams (US) | dams with their hazard potential | No licence stated: USACE's public download (U.S. Government work) |
+| FEMA shelter locations (US, `--fema`) | places that can be opened as shelters (where they are, never whether one is open) | Public domain (U.S. Government work) |
+| National Inventory of Dams (US) | dams with their hazard potential | Public domain (U.S. Government work) |
 | EIA-860 (US) | power plants with capacity and main fuel | Public domain (EIA) |
 | PAD-US 4.1 (US, `--padus`) | public lands outlines (a separate .pmtiles file) | Public domain (USGS) |
 

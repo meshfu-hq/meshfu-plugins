@@ -33,9 +33,10 @@ Sources, each kept in the file with its own date and licence (rows are never mer
     numbers (not bookmobiles). Public domain (U.S. Government work).
   - FEMA shelter locations (US, --fema): places that can be opened as shelters, with their capacity, wheelchair access,
     pets and generator where FEMA lists them; never the contact people's names, emails or phones. From FEMA's public
-    ESF#6 Shelter System service; no licence is stated. Whether one is open now the Places plugin asks FEMA itself.
+    ESF#6 Shelter System service. Public domain (U.S. Government work). The file lists where shelters are, never
+    whether one is open; that the Places plugin asks FEMA itself, when allowed.
   - National Inventory of Dams (US, --nid, fetched with --fetch): dams with their hazard potential (what a failure
-    would cost, not the dam's condition), height, river and purpose. USACE; no licence is stated (U.S. Government work).
+    would cost, not the dam's condition), height, river and purpose. USACE. Public domain (U.S. Government work).
   - EIA-860 (US, --eia860, fetched with --fetch): power plants with operating generators, their total capacity and
     main fuel. Public domain.
   - PAD-US 4.1 public lands (US, --padus): fee lands (forests, parks, refuges, conservation land) with their manager,
@@ -112,9 +113,9 @@ SOURCES = {
                           "credit": "Homeland Infrastructure Foundation-Level Data, Urgent Care Facilities (archived copy)", "url": ""},
     "imls": {"name": "IMLS Public Libraries Survey", "licence": "Public domain (U.S. Government work)",
              "credit": "Institute of Museum and Library Services, Public Libraries Survey", "url": "https://www.imls.gov/research-evaluation/surveys/public-libraries-survey-pls"},
-    "fema-shelters": {"name": "FEMA shelter locations", "licence": "Published by FEMA as a public map service; no licence stated (data from FEMA, Mass Care and the American Red Cross)",
+    "fema-shelters": {"name": "FEMA shelter locations", "licence": "Public domain (U.S. Government work)",
                       "credit": "FEMA ESF#6 Shelter System (FEMA, Mass Care, American Red Cross)", "url": "https://gis.fema.gov/arcgis/rest/services/NSS/FEMA_NSS/FeatureServer"},
-    "usace-nid": {"name": "National Inventory of Dams", "licence": "Published by USACE for public download; no licence stated (U.S. Government work)",
+    "usace-nid": {"name": "National Inventory of Dams", "licence": "Public domain (U.S. Government work)",
                   "credit": "U.S. Army Corps of Engineers, National Inventory of Dams", "url": "https://nid.sec.usace.army.mil/"},
     "eia-860": {"name": "EIA-860 power plants", "licence": "Public domain (EIA: U.S. government publications are not subject to copyright)",
                 "credit": "U.S. Energy Information Administration, Form EIA-860", "url": "https://www.eia.gov/electricity/data/eia860/"},
@@ -134,7 +135,6 @@ AFDC_API = "https://developer.nlr.gov/api/alt-fuel-stations/v1.csv"
 IMLS_URL = "https://www.imls.gov/sites/default/files/2026-06/pls_fy2024_csv.zip"
 NID_URL = "https://nid.sec.usace.army.mil/api/nation/csv"
 EIA860_URL = "https://www.eia.gov/electricity/data/eia860/xls/eia8602025.zip"
-FEMA_SHELTERS = "https://gis.fema.gov/arcgis/rest/services/NSS/FEMA_NSS/FeatureServer/5/query"
 
 
 def area_of(code):
@@ -767,62 +767,20 @@ def read_imls(path, sub):
 # ---- FEMA shelter locations: places that can be opened as shelters (schools, churches, community halls...), from
 # FEMA's ESF#6 Shelter System. Whether one is open is a different, live question (the Places plugin asks FEMA). The
 # contact people's names, emails and phones are left out; only the organization's main number is kept.
-FEMA_FIELDS = ("shelter_id,shelter_name,address_1,city,state,zip,evacuation_capacity,post_impact_capacity,wheelchair_accessible,"
-               "ada_compliant,pet_accommodations_desc,generator_onsite,in_100_yr_floodplain,org_organization_name,org_main_phone,latitude,longitude")
-
-
-def _yes(v):
-    return clean(v).upper() in ("YES", "Y", "TRUE", "1")
-
-
-def fema_note(a):
-    """A shelter location's facts as whole sentences."""
-    out = ["A place that can be opened as a shelter: it is not open unless it is on the map of shelters open now."]
-    cap = a.get("evacuation_capacity") or a.get("post_impact_capacity")
-    if isinstance(cap, (int, float)) and cap > 0:
-        out.append("Room for about %d people." % int(cap))
-    if _yes(a.get("wheelchair_accessible")) or _yes(a.get("ada_compliant")):
-        out.append("Wheelchair accessible.")
-    if clean(a.get("pet_accommodations_desc")):
-        out.append("Pets: %s." % clean(a.get("pet_accommodations_desc"), 60).rstrip("."))
-    if _yes(a.get("generator_onsite")):
-        out.append("Generator on site.")
-    if _yes(a.get("in_100_yr_floodplain")):
-        out.append("In the 100-year floodplain.")
-    if clean(a.get("org_organization_name")):
-        out.append("Run by %s." % title(clean(a.get("org_organization_name"), 80)).rstrip("."))
-    return " ".join(out)
-
-
-def fema_row(a, sub):
-    lat, lon = num(a.get("latitude")), num(a.get("longitude"))
-    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
-        return None
-    phone = _phone10(a.get("org_main_phone"))
-    return {"kind": "shelter", "name": title(a.get("shelter_name")), "lat": round(lat, 6), "lon": round(lon, 6), "phone": phone,
-            "address": addr(title(a.get("address_1")), title(a.get("city")), sub, clean(a.get("zip"), 5)), "website": "",
-            "source": "fema-shelters", "er": None, "note": fema_note(a)[:400], "ref": "fema:%s" % clean(a.get("shelter_id"), 12)}
+# FEMA's shelter locations: the same module the Places plugin's "Get the latest shelter list from FEMA" button uses, so
+# both keep exactly the same fields (never the contact people, never any status)
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location("meshfu_places_fema", os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                                                                         "structures", "server", "fema.py"))
+FEMA = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(FEMA)
+FEMA_FIELDS, FEMA_SHELTERS = FEMA.FIELDS, FEMA.SHELTERS
+fema_note, fema_row = FEMA.note, FEMA.row
 
 
 def read_fema_shelters(sub, get=None):
     """The state's shelter locations from FEMA's public service, a page at a time."""
-    get = get or get_json
-    rows, offset = [], 0
-    while True:
-        q = urllib.parse.urlencode({"where": "state='%s'" % sub, "outFields": FEMA_FIELDS, "returnGeometry": "false", "orderByFields": "shelter_id",
-                                    "resultOffset": offset, "resultRecordCount": 2000, "f": "json"})
-        d = get(FEMA_SHELTERS + "?" + q)
-        if d.get("error"):
-            raise RuntimeError("FEMA's shelter service: %s" % (d["error"].get("message") or d["error"]))
-        feats = d.get("features") or []
-        for f in feats:
-            r = fema_row(f.get("attributes") or {}, sub)
-            if r:
-                rows.append(r)
-        if not feats or not d.get("exceededTransferLimit"):
-            break
-        offset += len(feats)
-    return rows
+    return FEMA.read_shelters(sub, get or get_json)
 
 
 # ---- dams: the National Inventory of Dams. A dam's hazard potential says what its failure would cost, not how likely
@@ -1040,9 +998,16 @@ def write_index(out_dir, entry):
     if os.path.exists(index_path):
         with open(index_path, encoding="utf-8") as fh:
             index = json.load(fh)
-    kind = entry.get("kind", "places")
-    index["files"] = sorted([f for f in index.get("files", []) if not (f.get("code") == entry["code"] and f.get("kind", "places") == kind)] + [entry],
-                            key=lambda f: (f["area"], f.get("kind", "places") != "places"))     # an area's place file first
+    # place files under "files", public lands files under "lands": Places 1.1.1 (MeshFu 0.99.1.3) lists every entry of
+    # "files" as a place file, so a lands file there would be offered as one and fail; it never reads "lands"
+    lands = [f for f in index.get("files", []) if f.get("kind") == "lands"] + list(index.get("lands", []))
+    places = [f for f in index.get("files", []) if f.get("kind", "places") != "lands"]
+    if entry.get("kind") == "lands":
+        lands = [f for f in lands if f.get("code") != entry["code"]] + [entry]
+    else:
+        places = [f for f in places if f.get("code") != entry["code"]] + [entry]
+    index["files"] = sorted(places, key=lambda f: f["area"])
+    index["lands"] = sorted(lands, key=lambda f: f["area"])
     with open(index_path, "w", encoding="utf-8") as fh:
         json.dump(index, fh, indent=1, ensure_ascii=False)
 
