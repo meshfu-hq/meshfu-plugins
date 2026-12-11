@@ -4,7 +4,7 @@ library.
 
 One radio, one process: when the link is lost or cannot be opened, the driver reports why and ends. The host
 starts a fresh process after a pause, so nothing the library leaves behind can pile up."""
-import base64, os, re, secrets, threading, time
+import base64, hashlib, os, re, secrets, threading, time
 
 from meshfu.drivers.base import Driver, RadioError, fingerprint
 from . import meshtastic_settings as S
@@ -13,6 +13,12 @@ from . import voice as V
 BROADCAST = 0xFFFFFFFF
 MAX_CHANNELS = 8
 DEFAULT_KEY = bytes.fromhex("d4f1bb3a20290759f0bcffabcf4e6901")   # the well-known key behind the one-byte "default" settings
+# The MeshFu channel: open to every MeshFu user, its key published. The same key as MeshCore's "#meshfu" hashtag channel
+# (the first 16 bytes of SHA-256 of "#meshfu"), so one rule gives both. Never the primary channel: on Meshtastic the
+# primary channel's name sets the radio's frequency slot, so slot 0 would move the radio off its mesh.
+MESHFU_NAME, MESHFU_KEY = "MeshFu", hashlib.sha256(b"#meshfu").digest()[:16]
+NOT_SLOT0 = ("The MeshFu channel cannot go in slot 0: on Meshtastic the primary channel's name sets the radio's frequency, "
+             "so this would move the radio off its mesh. Put it in slot 1 to 7.")
 PORT_KIND = {"AUDIO_APP": "voice", "TEXT_MESSAGE_APP": "text", "POSITION_APP": "position", "NODEINFO_APP": "nodeinfo", "TELEMETRY_APP": "telemetry",
              "ROUTING_APP": "routing", "TRACEROUTE_APP": "traceroute", "NEIGHBORINFO_APP": "neighbors", "WAYPOINT_APP": "waypoint",
              "STORE_FORWARD_APP": "store_forward", "RANGE_TEST_APP": "range_test", "ADMIN_APP": "admin", "MAP_REPORT_APP": "map_report",
@@ -27,8 +33,9 @@ def node_id(num):
 
 def is_private(psk):
     """A channel is private only with a real key of its own: not empty, not a one-byte stand-in for the well-known
-    default key, and not that default key (or one of its numbered variants) written out in full."""
-    return len(psk) > 1 and not (len(psk) == 16 and psk[:15] == DEFAULT_KEY[:15])
+    default key, not that default key (or one of its numbered variants) written out in full, and not the MeshFu
+    channel's key, which is published."""
+    return len(psk) > 1 and not (len(psk) == 16 and psk[:15] == DEFAULT_KEY[:15]) and bytes(psk) != MESHFU_KEY
 
 
 def parse_conn(conn):
@@ -165,6 +172,8 @@ class MeshtasticDriver(Driver):
     max_text = 200
     key_lengths, max_name, slots_shift = (0, 1, 16, 32), 11, True
     DEFAULT_PRECISION = 12                  # a new channel shares the position to within about 6 km until told otherwise
+    known_channels = ((MESHFU_NAME, base64.b64encode(MESHFU_KEY).decode(),
+                       "The MeshFu channel: open to everyone who uses MeshFu, and to anyone with its published key. Your position is not shared on it unless you choose to."),)
     node_tools = (("position", "Request position"), ("trace", "Trace route"), ("device", "Request device readings"),
                   ("sensors", "Request sensor readings"), ("power", "Request power readings"), ("air", "Request air quality"))
     actions = (("reboot", "Restart radio", "Restart this radio now?"),
@@ -398,8 +407,11 @@ class MeshtasticDriver(Driver):
             if index > 0 and any(node.channels[i].role == 0 for i in range(1, index)):
                 raise RadioError("Meshtastic channels must be contiguous. Fill the lower empty slot first.")
             ch = node.channels[index]
+            meshfu = key == MESHFU_KEY and name == MESHFU_NAME
+            if meshfu and index == 0:
+                raise RadioError(NOT_SLOT0)
             if precision is None and ch.role == 0:
-                precision = self.DEFAULT_PRECISION
+                precision = 0 if meshfu else self.DEFAULT_PRECISION      # the MeshFu channel shares no position unless asked
             ch.index = index
             ch.role = channel_pb2.Channel.Role.PRIMARY if index == 0 else channel_pb2.Channel.Role.SECONDARY
             ch.settings.name, ch.settings.psk = name, key

@@ -187,3 +187,13 @@ def test_a_radio_with_no_channels_gets_the_public_channel():
     # the page offers it by name, with its key
     from mfdrv_meshcore.meshcore_driver import MeshCoreDriver
     assert MeshCoreDriver.known_channels[0][:2] == ("Public", "izOH6cXN6mrJ5e26oRXNcg==")
+
+
+def test_the_meshfu_channel_is_the_hashtag_channel_meshfu():
+    # docs/MESHFU-CHANNEL.md: any MeshCore app joining "#meshfu" has this key
+    import base64, hashlib
+    from mfdrv_meshcore.meshcore_driver import MeshCoreDriver, hashtag_key, is_private
+    key = hashlib.sha256(b"#meshfu").digest()[:16]
+    assert hashtag_key("#meshfu") == key
+    assert ("#meshfu", base64.b64encode(key).decode()) in [k[:2] for k in MeshCoreDriver.known_channels]
+    assert not is_private("#meshfu", key)          # shown as open: anyone can read it
