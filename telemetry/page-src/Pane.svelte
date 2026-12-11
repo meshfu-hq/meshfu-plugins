@@ -6,6 +6,7 @@
   import uPlot from 'uplot'
   import { sorter } from '../../lib/sorting.svelte'
   import SortTh from '../../lib/SortTh.svelte'
+  import Power from './Power.svelte'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string) => meshfu.api(path)
   const F = meshfu.format
@@ -83,6 +84,7 @@
     </table></div>
     <p class="small soft">Check nodes to compare them in the chart. Values in red: battery at or below 20%, channel use at or above 25%, airtime at or above 8%, voltage below 3.4 V.</p>
   </div>
+  <Power {meshfu} />
   <div class="card small">
     <h3>Grafana and other tools</h3>
     <p>The newest readings are served in the Prometheus format at this address:</p>

@@ -307,6 +307,62 @@ class Coverage:
                 import logging
                 logging.getLogger("meshfu.plugin.coverage").warning("elevation square %s not fetched: %s", name, e)
 
+    # ---- one link between two places (the link planner)
+    def link(self, a, b, mhz=915, sensitivity=-131, fade_db=FADE_DB):
+        """The radio path from a to b ({lat, lon, height_m, power_dbm, gain_dbi}): the land between them, the earth's
+        bulge (radius 4/3 of the earth's, for normal refraction), the straight line between the antennas and the first
+        Fresnel zone around it (radius sqrt(wavelength * d1 * d2 / d)), the worst obstruction and its loss as one
+        knife-edge (ITU-R P.526), free-space loss, and what is left over for the receiver. A guide for placing
+        repeaters: trees, buildings and the antennas themselves are not known."""
+        import numpy as np
+        lat1, lon1, lat2, lon2 = float(a["lat"]), float(a["lon"]), float(b["lat"]), float(b["lon"])
+        p1, p2, dl = math.radians(lat1), math.radians(lat2), math.radians(lon2 - lon1)
+        D = 2 * 6371000 * math.asin(math.sqrt(math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2))
+        if D < 10:
+            raise CoverageError("The two ends are in the same place.")
+        if D > 300000:
+            raise CoverageError("The two ends are more than 300 km apart.")
+        n = int(min(800, max(64, D / 30)))
+        f = np.linspace(0.0, 1.0, n + 1, dtype=np.float64)
+        lat, lon = lat1 + (lat2 - lat1) * f, lon1 + (lon2 - lon1) * f
+        land, found = self.heights(lat.astype(np.float32), lon.astype(np.float32))
+        land = land.astype(np.float64)
+        d1 = f * D
+        d2 = D - d1
+        bulge = d1 * d2 / (2 * RE_K)
+        za, zb = land[0] + float(a.get("height_m") or 2), land[-1] + float(b.get("height_m") or 2)
+        los = za + (zb - za) * f
+        wave = 299.792458 / float(mhz)
+        fres = np.sqrt(np.maximum(wave * d1 * d2 / D, 0.0))
+        ground = land + bulge
+        clear = los - ground
+        inner = slice(1, n)                                     # the ends stand on their own ground
+        ratio = np.where(fres[inner] > 0, clear[inner] / np.maximum(fres[inner], 1e-6), 9.0)
+        w = int(np.argmin(ratio)) + 1
+        worst = float(ratio[w - 1])
+        h = -clear[w]                                           # how far the worst point rises above the line
+        v = h * math.sqrt(2 * D / (wave * d1[w] * d2[w])) if d1[w] > 0 and d2[w] > 0 else -5.0
+        diffraction = float(knife_edge_db(np.array(v)))
+        fspl = 20 * math.log10(D / 1000.0) + 20 * math.log10(float(mhz)) + 32.44
+        eirp = float(a.get("power_dbm") or 22) + float(a.get("gain_dbi") or 2)
+        margin = eirp + float(b.get("gain_dbi") or 2) - fspl - diffraction - fade_db - sensitivity
+        raise_m = float(np.max(0.6 * fres[inner] - clear[inner]))
+        if worst >= 0.6 and margin >= 10:
+            verdict = "good"
+        elif margin >= 0:
+            verdict = "maybe"
+        else:
+            verdict = "unlikely"
+        step = max(1, math.ceil(n / 200))                       # at most about 200 points go to the page
+        keep = list(range(0, n + 1, step)) + ([n] if n % step else [])
+        r1 = lambda x: [round(float(x[i]), 1) for i in keep]
+        return {"distance_m": round(D), "terrain": bool(found), "mhz": mhz, "verdict": verdict, "margin_db": round(margin, 1), "fspl_db": round(fspl, 1),
+                "diffraction_db": round(diffraction, 1), "fade_db": fade_db, "sensitivity_dbm": sensitivity, "eirp_dbm": round(eirp, 1),
+                "worst": {"at_m": round(float(d1[w])), "share": round(worst, 2), "lat": round(float(lat[w]), 5), "lon": round(float(lon[w]), 5),
+                          "blocked": bool(clear[w] < 0), "above_line_m": round(float(h), 1)},
+                "raise_m": round(max(0.0, raise_m), 1), "ends": {"a_ground_m": round(float(land[0])), "b_ground_m": round(float(land[-1]))},
+                "profile": {"d": r1(d1), "ground": r1(ground), "line": r1(los), "fresnel": r1(fres)}}
+
     # The sums are heavy, so they are done in one helper process of their own: the server stays quick for everything
     # else, only one estimate is worked on at a time, and a request that arrives meanwhile is told to come back.
     _pool, _busy = None, False
@@ -337,6 +393,9 @@ class Coverage:
 
     async def run_area(self, *a, **k):
         return await self._fetched("area", a, k)
+
+    async def run_link(self, *a, **k):
+        return await self._fetched("link", a, k)
 
     def stored(self):
         files = [f for f in os.listdir(self.dir)] if os.path.isdir(self.dir) else []

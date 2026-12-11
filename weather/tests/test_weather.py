@@ -82,3 +82,33 @@ def test_takes_over_the_old_settings(tmp_path):
         assert c.app.state.phost.ctxs["weather"].weather.conf() == {"radar": "rainviewer", "forecast": "nws", "areas": ["KS"]}
     finally:
         c.__exit__(None, None, None)
+
+
+def test_rain_soon_at_a_point(client, monkeypatch):
+    now = int(time.time()) // 900 * 900
+    stamps = [time.strftime("%Y-%m-%dT%H:%M", time.gmtime(now + i * 900)) for i in range(12)]
+
+    def get(url, timeout=20):
+        client.asked.append(url)
+        return J.dumps({"minutely_15": {"time": stamps, "precipitation": [0, 0, 0.05, 0.4, 1.2] + [0.3] * 7}}).encode()
+    monkeypatch.setattr(client.W, "_get", get)
+    out = client.get("/api/weather/soon?lat=44.2614&lon=-72.5763", headers=H).json()
+    assert "latitude=44.25&longitude=-72.6" in client.asked[0] and "minutely_15=precipitation" in client.asked[0]
+    assert not out["wet_now"] and out["starts"] == now + 3 * 900 and out["most_mm"] == 1.2
+    client.get("/api/weather/soon?lat=44.26&lon=-72.58", headers=H)
+    assert len(client.asked) == 1                                       # the same 5 km square within 10 minutes is not asked again
+    client.post("/api/dark", json={"on": True}, headers=H)
+    assert client.get("/api/weather/soon?lat=10&lon=10", headers=H).status_code == 409
+
+
+def test_sunshine_for_other_plugins(client, monkeypatch):
+    def get(url, timeout=20):
+        client.asked.append(url)
+        return J.dumps({"timezone": "America/New_York", "daily": {"time": ["2026-12-%02d" % d for d in range(8, 13)], "shortwave_radiation_sum": [5.1, 2.0, 6.3, 1.1, 4.4],
+                                                                 "sunrise": ["x"] * 5, "sunset": ["y"] * 5}}).encode()
+    monkeypatch.setattr(client.W, "_get", get)
+    out = client.W.CTX.weather.solar(44.26, -72.58)
+    assert [d["mj_m2"] for d in out["days"]] == [5.1, 2.0, 6.3, 1.1, 4.4] and "past_days=3&forecast_days=2" in client.asked[0] and "latitude=44.3" in client.asked[0]
+    client.post("/api/dark", json={"on": True}, headers=H)
+    with pytest.raises(client.W.WeatherError):
+        client.W.CTX.weather.solar(10, 10)
