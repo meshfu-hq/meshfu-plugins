@@ -10,7 +10,7 @@ from meshfu.config import Config
 H = {"Authorization": "Bearer tok"}
 
 
-GRANTS = ["positions:read@all?precision=exact", "messages:send?rate=lora:6/h,hf:3/h,ip:60/h,other:10/h", "alerts:raise", "network:connect@any", "location:read"]
+GRANTS = ["positions:read@all?precision=exact", "messages:send?rate=lora:6/h,hf:3/h,ip:60/h,other:10/h", "alerts:raise", "network:connect@any", "location:read", "metrics:read"]
 
 
 @pytest.fixture
@@ -20,8 +20,8 @@ def client(tmp_path):
     with TestClient(create_app(Config(data_dir=str(tmp_path), demo=True, token="tok"))) as c:
         rid = c.post("/api/radios", json={"protocol": "demo", "conn": "x", "options": {"period": 3600}}, headers=H).json()["id"]
         for _ in range(100):
-            if (c.app.state.host.get(rid).status or {}).get("state") == "connected":
-                break
+            if (c.app.state.host.get(rid).status or {}).get("state") == "connected" and len(c.get("/api/radios/%s/channels" % rid, headers=H).json() or []) > 1:
+                break                                     # connected, and its channels read (a rule's channel is checked against them)
             time.sleep(0.1)
         c.rid, c.sent = rid, []
         c.auto = c.app.state.phost.ctxs["automation"].automation
@@ -59,6 +59,7 @@ def test_message_rules(client):
     v = client.put("/api/automation", json={"rules": [
         rule("Ping", {"type": "message", "contains": "ping"}, {"type": "reply", "text": "pong {node}, heard at {time}"}),
         rule("Tell the team", {"type": "message", "where": "direct", "contains": "help"}, {"type": "send", "radio": client.rid, "channel": 1, "text": "{node} asks: {text}"})]}, headers=H).json()
+    assert "rules" in v, v
     assert [r["name"] for r in v["rules"]] == ["Ping", "Tell the team"]
     heard(client, "!a", "PING anyone", name="Ann")
     assert wait(lambda: tx(client)), client.auto.log
@@ -123,3 +124,37 @@ def test_off_means_off(client):
     heard(client, "!a", "ping")
     time.sleep(0.5)
     assert tx(client) == [] and client.get("/api/automation", headers=H).status_code == 404
+
+
+def test_readings_and_one_node(client):
+    """A reading going past a value fires once per crossing; a rule for one node ignores the others; other plugins' services."""
+    client.put("/api/automation", json={"rules": [
+        rule("Warm", {"type": "reading", "key": "temperature", "op": "above", "value": -10, "node": "!fz"}, {"type": "send", "radio": client.rid, "peer": "!boss", "text": "{node} at {value}"}),
+        rule("Low", {"type": "battery", "below": 20, "node": "!t"}, {"type": "send", "radio": client.rid, "peer": "!boss", "text": "{node} low"})]}, headers=H)
+    auto = client.auto
+
+    def reading(node, value):
+        client.portal.call(client.app.state.radios.record, client.rid, {"t": time.time(), "dir": "rx", "src": node, "dst": "^all", "kind": "telemetry",
+                                                                         "facts": [{"fact": "node", "node_id": node, "long_name": "Freezer"}, {"fact": "metric", "node_id": node, "values": {"temperature": value}}]})
+        time.sleep(0.01)
+        client.portal.call(auto.read_once)
+
+    reading("!fz", -18)
+    reading("!other", 5)                                  # another node: not watched
+    reading("!fz", -4)
+    reading("!fz", -3)                                    # still warm: said once
+    reading("!fz", -15)
+    auto._fired = {}                                      # (past the rule's rest)
+    reading("!fz", -2)                                    # warm again
+    assert wait(lambda: len([t for t in tx(client) if t[0] == "!boss"]) == 2)
+    assert [t[2] for t in tx(client) if t[0] == "!boss"] == ["Freezer at -4", "Freezer at -2"]
+    heard(client, "!x", name="Other", battery=10)
+    time.sleep(0.3)
+    assert len([t for t in tx(client) if t[0] == "!boss"]) == 2
+    # services for other plugins
+    area = auto.add_area("Yard", 47.0, 8.0, 100)
+    assert auto.areas()[0]["id"] == area["id"]
+    ids = auto.add_rules([rule("Gate", {"type": "leave", "area": area["id"], "node": "!t"}, {"type": "alert", "text": "{node} left"})], by="test")
+    assert [r["id"] for r in auto.conf()["rules"]][-1] == ids[0]
+    with pytest.raises(Exception):
+        auto.add_rules([rule("Bad", {"type": "send"}, {"type": "alert", "text": "x"})])

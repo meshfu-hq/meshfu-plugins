@@ -8,20 +8,23 @@
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
   async function attempt<T>(fn: () => Promise<T>): Promise<T | null> { try { return await fn() } catch (e: any) { say(e?.message || String(e)); return null } }
+  let v: any = $state(null), edit: any = $state(null), area = $state({ name: '', where: '', radius_m: 500 }), dest = $state({ name: '', url: '' })
   const radios = $derived<any[]>(v?.radios || [])
   const nodeName = (rid: string, id: string) => (v?.nodes?.[rid] || []).find((n: any) => n.id === id)?.name || id
-
-  let v: any = $state(null), edit: any = $state(null), area = $state({ name: '', where: '', radius_m: 500 }), dest = $state({ name: '', url: '' })
   const admin = meshfu.me().role === 'admin'
   const WHEN: [string, string][] = [['message', 'a message arrives'], ['new_node', 'a node is heard for the first time'], ['enter', 'a node enters an area'], ['leave', 'a node leaves an area'],
-    ['battery', 'a node\'s battery falls to a level'], ['alert', 'the server raises an operational alert']]
+    ['battery', 'a node\'s battery falls to a level'], ['reading', 'a node\'s reading goes above or below a value'], ['alert', 'the server raises an operational alert']]
+  // readings radios report (Meshtastic's environment and power sensors); any other name can be typed
+  const READINGS: [string, string][] = [['temperature', 'Temperature (°C)'], ['relative_humidity', 'Humidity (%)'], ['voltage', 'Voltage (V)'], ['current', 'Current (mA)'],
+    ['barometric_pressure', 'Air pressure (hPa)'], ['lux', 'Light (lux)'], ['iaq', 'Air quality (IAQ)']]
+  const ONE_NODE = ['enter', 'leave', 'battery', 'reading']
   const THEN: [string, string][] = [['reply', 'answer the sender directly'], ['send', 'send a message'], ['alert', 'show an alert on the page'], ['notify', 'send a notification outside']]
   const stamp = (t: number) => meshfu.format.date(t) + ' ' + meshfu.format.time(t)
   async function load() { v = (await attempt(() => api('/api/automation'))) || v }
   async function put(body: any, done = 'Saved.') { const out = await attempt(() => api('/api/automation', 'PUT', body)); if (out) { v = out; say(done) } return out }
   $effect(() => { if (admin) load() })
 
-  const blank = () => ({ id: '', name: '', on: true, rest_s: 300, when: { type: 'message', radio: '', who: 'all', where: 'any', channel: 0, contains: '', sender: '', area: v?.areas[0]?.id || '', below: 20 },
+  const blank = () => ({ id: '', name: '', on: true, rest_s: 300, when: { type: 'message', radio: '', who: 'all', where: 'any', channel: 0, contains: '', sender: '', area: v?.areas[0]?.id || '', below: 20, key: 'temperature', op: 'above', value: 0, node: '' },
     then: { type: 'reply', text: '', radio: radios[0]?.id || '', channel: 1, peer: '', to: v?.notify[0]?.id || '', target: 'channel' } })
   function open(r?: any) { edit = r ? { ...blank(), ...JSON.parse(JSON.stringify(r)), when: { ...blank().when, ...r.when }, then: { ...blank().then, ...r.then, target: r.then.peer ? 'node' : 'channel' } } : blank() }
   async function saveRule(e: Event) {
@@ -37,9 +40,10 @@
     const w = r.when, t = r.then, radio = w.radio ? ` on ${radios.find((x: any) => x.id === w.radio)?.label || w.radio}` : ''
     const when = w.type === 'message' ? `a ${w.where === 'direct' ? 'direct ' : w.where === 'channel' ? 'channel ' : ''}message arrives${radio}${w.contains ? ` containing "${w.contains}"` : ''}${w.sender ? ` from "${w.sender}"` : ''}`
       : w.type === 'new_node' ? `a node is first heard${radio}` : w.type === 'enter' ? `a node enters ${areaName(w.area)}` : w.type === 'leave' ? `a node leaves ${areaName(w.area)}`
-      : w.type === 'battery' ? `a battery falls to ${w.below}%` : 'the server raises an alert'
+      : w.type === 'battery' ? `a battery falls to ${w.below}%` : w.type === 'reading' ? `a ${w.key} reading goes ${w.op} ${w.value}` : 'the server raises an alert'
     const then = t.type === 'reply' ? 'answer the sender' : t.type === 'send' ? `send to ${t.peer ? nodeName(t.radio, t.peer) : 'a private channel'}` : t.type === 'alert' ? 'show an alert' : `notify ${v.notify.find((n: any) => n.id === t.to)?.name || '?'}`
-    return `When ${when}, ${then}: "${t.text}"`
+    const one = w.node ? ` (${nodeName(w.radio, w.node)} only)` : ''
+    return `When ${when}${one}, ${then}: "${t.text}"`
   }
   async function addArea(e: Event) {
     e.preventDefault()
@@ -98,8 +102,16 @@
             <label for="ra">Area</label><select id="ra" bind:value={edit.when.area}>{#each v.areas as a (a.id)}<option value={a.id}>{a.name}</option>{:else}<option value="">Make an area below first</option>{/each}</select>
           {:else if edit.when.type === 'battery'}
             <label for="rb">At or below (%)</label><input id="rb" type="number" min="1" max="99" bind:value={edit.when.below} />
+          {:else if edit.when.type === 'reading'}
+            <label for="rk">Reading</label><select id="rk" bind:value={edit.when.key}>{#each READINGS as [k, t]}<option value={k}>{t}</option>{/each}{#if !READINGS.some(([k]) => k === edit.when.key)}<option value={edit.when.key} translate="no">{edit.when.key}</option>{/if}</select>
+            <label for="rv">Goes</label><select id="rv" bind:value={edit.when.op}><option value="above">above</option><option value="below">below</option></select>
+            <label for="rn2">Value</label><input id="rn2" type="number" step="any" bind:value={edit.when.value} style="max-width:10em" />
+            {#if !v.granted.some((g: string) => g.startsWith('metrics:read'))}<p class="small">This rule needs the permission to read readings. An administrator can allow it in the Plugin manager.</p>{/if}
           {/if}
-          {#if edit.when.type !== 'message' && edit.when.type !== 'alert'}<label for="ro">Which nodes</label><select id="ro" bind:value={edit.when.who}><option value="all">Every node</option><option value="ours">Our own nodes and team members</option></select>{/if}
+          {#if ONE_NODE.includes(edit.when.type)}
+            <label for="r1">One node only (optional)</label><select id="r1" bind:value={edit.when.node} translate="no"><option value="">Any node</option>{#each radios as r (r.id)}{#each v.nodes?.[r.id] || [] as n (r.id + n.id)}<option value={n.id}>{n.name}</option>{/each}{/each}</select>
+          {/if}
+          {#if edit.when.type !== 'message' && edit.when.type !== 'alert' && !edit.when.node}<label for="ro">Which nodes</label><select id="ro" bind:value={edit.when.who}><option value="all">Every node</option><option value="ours">Our own nodes and team members</option></select>{/if}
           <label for="rd">Then</label>
           <select id="rd" bind:value={edit.then.type}>{#each THEN.filter(([id]) => (id !== 'reply' || edit.when.type === 'message') && (id !== 'alert' || edit.when.type !== 'alert')) as [id, t]}<option value={id}>{t}</option>{/each}</select>
           {#if edit.then.type === 'send'}
@@ -111,7 +123,7 @@
             <label for="rq">To</label><select id="rq" bind:value={edit.then.to}>{#each v.notify as n (n.id)}<option value={n.id}>{n.name}</option>{:else}<option value="">Add a notification address below first</option>{/each}</select>
           {/if}
           <label for="re">Text</label><input id="re" bind:value={edit.then.text} maxlength="180" required placeholder={'{node} ...'} />
-          <p class="small soft">Filled in when the rule fires: <code>{'{node}'}</code> <code>{'{id}'}</code> <code>{'{text}'}</code> <code>{'{area}'}</code> <code>{'{battery}'}</code> <code>{'{radio}'}</code> <code>{'{time}'}</code>.</p>
+          <p class="small soft">Filled in when the rule fires: <code>{'{node}'}</code> <code>{'{id}'}</code> <code>{'{text}'}</code> <code>{'{area}'}</code> <code>{'{battery}'}</code> <code>{'{value}'}</code> <code>{'{radio}'}</code> <code>{'{time}'}</code>.</p>
           <label for="rf">Rest after firing (seconds, 60 or more)</label><input id="rf" type="number" min="60" max="86400" bind:value={edit.rest_s} style="max-width:10em" />
           <div class="row"><button class="primary">Save rule</button><button type="button" onclick={() => (edit = null)}>Cancel</button></div>
         </form>

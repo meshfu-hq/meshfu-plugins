@@ -5,7 +5,9 @@
                      a node is heard for the first time
                      a node enters or leaves an area
                      a node's battery falls to a level
+                     a node's reading (a temperature, a voltage...) goes above or below a value
                      the server raises an operational alert
+              (enter, leave, battery and reading rules may watch one node only)
               then:  answer the sender directly, send a message to a channel or a node, raise an alert on the page,
                      or send a notification outside (below)
   areas       named circles on the map (geofences) for the enter and leave rules
@@ -22,7 +24,11 @@ What keeps this from becoming a nuisance on the air:
   - while MeshFu is dark nothing is sent and nothing is notified.
 
 In a text, {node} is the name of the node concerned, {id} its identifier, {text} the message, {area} the area,
-{battery} the level, {radio} the radio, {time} the time.
+{battery} the level, {value} the reading, {radio} the radio, {time} the time.
+
+Other plugins (that list automation in their manifest's uses) may read the areas, add one, add rules made ready for
+them (the Safety plugin's cabin and vehicle watch), and send a notification to one of the outside addresses:
+automation.areas, automation.add_area, automation.add_rules, automation.addresses, automation.notify.
 
 Uses only ctx (interface version 2): what it hears and does follows its grants; notifications reach outside through
 connections MeshFu opens and checks (ctx.routed, network:connect); addresses are sealed for this plugin alone.
@@ -31,10 +37,11 @@ import asyncio, json, math, re, secrets, time
 
 from fastapi import Body, HTTPException
 
-WHEN = ("message", "new_node", "enter", "leave", "battery", "alert")
+WHEN = ("message", "new_node", "enter", "leave", "battery", "reading", "alert")
+ONE_NODE = ("enter", "leave", "battery", "reading")       # rules that may watch one node only
 THEN = ("reply", "send", "alert", "notify")
 DEFAULTS = {"rules": [], "areas": [], "notify": []}
-MAX_RULES, MAX_AREAS, MAX_NOTIFY, MIN_REST_S = 40, 30, 8, 60
+MAX_RULES, MAX_AREAS, MAX_NOTIFY, MIN_REST_S, READ_EVERY_S = 40, 30, 8, 60, 60
 NOT_OURS = re.compile(r"^(MECP/|BB( |$)|CHESS |CHECKERS |invite(_accepted|_rejected)?\b|left_game$|playAgain|[XO]:[0-8]$)", re.I)
 
 
@@ -59,6 +66,7 @@ class Automation:
     def __init__(self, ctx, notifier=None):
         self.ctx, self._notifier = ctx, notifier
         self._loop, self._fired, self._inside, self._known, self._battery = None, {}, {}, None, {}
+        self._readings, self._read_since, self._reader = {}, 0.0, None
         self.log = []                               # the last things done: [{t, rule, what}]
         self.running = False
         db = self.db = ctx.db()
@@ -83,9 +91,15 @@ class Automation:
             except Exception:
                 pass
         self._known = known
+        self._read_since = time.time() - 900                # readings of the last quarter hour count as the first ones
+        if self._reader is None:
+            self._reader = self._loop.create_task(self._read_loop())
 
     def stop(self):
         self.running = False
+        if self._reader is not None:
+            self._reader.cancel()
+            self._reader = None
 
     def _radios(self):
         try:
@@ -160,6 +174,17 @@ class Automation:
                 raise AutomationError("Choose an area for the rule.")
         if w["type"] == "battery":
             w["below"] = _int(when.get("below"), 1, 99, 20)
+        if w["type"] == "reading":
+            key = str(when.get("key") or "").strip().lower()
+            if not re.fullmatch(r"[a-z][a-z0-9_]{1,39}", key):
+                raise AutomationError("Choose the reading the rule watches.")
+            try:
+                value = float(when.get("value"))
+            except (TypeError, ValueError):
+                raise AutomationError("Enter the value the reading is compared with.")
+            w.update(key=key, op="below" if when.get("op") == "below" else "above", value=value)
+        if w["type"] in ONE_NODE and str(when.get("node") or "").strip():
+            w["node"] = str(when["node"]).strip()[:80]
         t = {"type": then["type"], "text": " ".join(str(then.get("text") or "").split())[:180]}
         if t["type"] == "reply" and w["type"] != "message":
             raise AutomationError("Only a message can be answered.")
@@ -267,7 +292,7 @@ class Automation:
         if b is not None:
             before = self._battery.get(key)
             self._battery[key] = b
-            for r in self._rules("battery", radio_id):
+            for r in self._rules("battery", radio_id, nid):
                 if b <= r["when"]["below"] and (before is None or before > r["when"]["below"]):
                     self._fire(r, radio_id, dict(facts, battery="%d%%" % round(b)))
         if n.get("lat") is not None and n.get("lon") is not None:
@@ -276,12 +301,85 @@ class Automation:
                 self._inside[(key, a["id"])] = inside
                 if was is None or was == inside:
                     continue                            # the first position only says where it is; a change is the event
-                for r in self._rules("enter" if inside else "leave", radio_id):
+                for r in self._rules("enter" if inside else "leave", radio_id, nid):
                     if r["when"]["area"] == a["id"]:
                         self._fire(r, radio_id, dict(facts, area=a["name"]))
 
-    def _rules(self, kind, radio_id):
-        return [r for r in self.conf()["rules"] if r["on"] and r["when"]["type"] == kind and (not r["when"].get("radio") or r["when"]["radio"] == radio_id)]
+    def _rules(self, kind, radio_id, node_id=None):
+        return [r for r in self.conf()["rules"] if r["on"] and r["when"]["type"] == kind and (not r["when"].get("radio") or r["when"]["radio"] == radio_id)
+                and (node_id is None or not r["when"].get("node") or r["when"]["node"] == node_id)]
+
+    # ---- readings (temperature, voltage...): asked for once a minute, as they come with no event of their own
+    async def _read_loop(self):
+        while self.running:
+            try:
+                self.read_once()
+            except Exception:
+                pass
+            await asyncio.sleep(READ_EVERY_S)
+
+    def read_once(self, now=None):
+        """Look at the readings that came in since the last look, for the reading rules; a rule fires when a node's
+        reading crosses its value (the first reading heard counts as a crossing when it is already past it)."""
+        rules = [r for r in self.conf()["rules"] if r["on"] and r["when"]["type"] == "reading"]
+        if not rules or "metrics:read" not in " ".join(self.ctx.granted()):
+            return
+        since, self._read_since = self._read_since, (now or time.time())
+        rows = sorted(self.ctx.metrics_latest(since=since), key=lambda x: x["t"])
+        names = {}
+        for row in rows:
+            for r in rules:
+                w = r["when"]
+                if row["key"] != w["key"] or (w.get("radio") and w["radio"] != row["radio_id"]) or (w.get("node") and w["node"] != row["node_id"]):
+                    continue
+                past = (lambda v: v < w["value"]) if w["op"] == "below" else (lambda v: v > w["value"])
+                k = (r["id"], row["radio_id"], row["node_id"])
+                before = self._readings.get(k)
+                self._readings[k] = row["value"]
+                if past(row["value"]) and (before is None or not past(before)):
+                    if row["radio_id"] not in names:
+                        try:
+                            names[row["radio_id"]] = {n["node_id"]: n for n in self.ctx.nodes(row["radio_id"])}
+                        except Exception:
+                            names[row["radio_id"]] = {}
+                    n = names[row["radio_id"]].get(row["node_id"]) or {}
+                    facts = {"node": n.get("nickname") or n.get("long_name") or n.get("short_name") or row["node_id"], "id": row["node_id"], "text": "",
+                             "ours": bool(n.get("owned") or n.get("team")), "value": ("%g" % round(row["value"], 2))}
+                    self._fire(r, row["radio_id"], facts)
+
+    # ---- services for other plugins (those that list automation in their manifest's uses)
+    def areas(self):
+        return self.conf()["areas"]
+
+    def add_area(self, name, lat, lon, radius_m):
+        """Add one area; returns it (with its identifier)."""
+        c = self.conf()
+        if len(c["areas"]) >= MAX_AREAS:
+            raise AutomationError("There are already %d areas, the most there may be." % MAX_AREAS)
+        before = {a["id"] for a in c["areas"]}
+        out = self.save({"areas": c["areas"] + [{"name": name, "lat": lat, "lon": lon, "radius_m": radius_m}]})
+        return next(a for a in out["areas"] if a["id"] not in before)
+
+    def add_rules(self, rules, by=""):
+        """Add rules made ready by another plugin (each checked as one made on the page); returns their identifiers."""
+        c = self.conf()
+        made = [self._rule(dict(r, id=""), c["areas"], c["notify"]) for r in (rules or [])[:10]]
+        if len(c["rules"]) + len(made) > MAX_RULES:
+            raise AutomationError("There are already %d rules, the most there may be." % len(c["rules"]))
+        c["rules"] += made
+        self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
+        self.ctx.audit("automation rules added: " + ", ".join(r["name"] for r in made), by or None)
+        return [r["id"] for r in made]
+
+    def addresses(self):
+        return [{"id": n["id"], "name": n["name"]} for n in self.conf()["notify"]]
+
+    async def notify(self, to, title, text):
+        """Send one notification outside, to an address by its identifier. True when the service took it."""
+        dest = next((n for n in self.conf()["notify"] if n["id"] == to), None)
+        if not dest or self.ctx.dark():
+            return False
+        return bool(await asyncio.get_running_loop().run_in_executor(None, self._notify, self.ctx.unseal(dest["url"]), str(title)[:80], str(text)[:500]))
 
     def _match(self, kind, radio_id, facts, message=None, alert=False):
         for r in self._rules(kind, radio_id):
@@ -369,6 +467,11 @@ def setup(ctx):
     ctx.automation = a                                # for tests
     ctx.on_start(a.start)
     ctx.on_stop(a.stop)
+    ctx.offer("areas", lambda: a.areas())
+    ctx.offer("add_area", lambda name, lat, lon, radius_m: a.add_area(name, lat, lon, radius_m))
+    ctx.offer("add_rules", lambda rules, by="": a.add_rules(rules, by))
+    ctx.offer("addresses", lambda: a.addresses())
+    ctx.offer("notify", lambda to, title, text: a.notify(to, title, text))
 
     @ctx.router.get("/api/automation")
     def view(who=admin):
