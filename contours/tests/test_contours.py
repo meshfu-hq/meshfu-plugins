@@ -122,3 +122,49 @@ def test_the_lines_in_a_box_for_other_plugins(client, tmp_path):
         svc[("contours", "lines")](south=45, west=-72, north=44, east=-71, zoom=13)       # north below south
     with pytest.raises(Exception, match="too many tiles"):
         svc[("contours", "lines")](south=40, west=-80, north=46, east=-70, zoom=14)       # far too many tiles
+
+
+def test_datasets_from_the_catalog_and_the_frozen_list(tmp_path):
+    # Contournado's catalog (countries.json) and each country's list; the frozen states.json only when there is no catalog
+    import json
+    from conftest import plugin_module
+    S = plugin_module("contours", "store")
+    R = "https://github.com/Contournado/contournado/releases/download/"
+    row = lambda code, name, rel: {"code": code, "name": name, "made": "2026-12-11", "files": [
+        {"name": code + "-contours.pmtiles", "bytes": 10, "sha256": "ab", "url": R + rel + "/" + code + "-contours.pmtiles"},
+        {"name": code + "-elevation.pmtiles", "bytes": 20, "sha256": "cd", "url": R + rel + "/" + code + "-elevation.pmtiles"}]}
+    pages = {S.CATALOG: [{"code": "us", "name": "United States of America", "url": R + "us-v1/us.json"},
+                         {"code": "ca", "name": "Canada", "url": R + "ca-v1/ca.json"},
+                         {"code": "xx", "name": "Elsewhere", "url": "https://example.org/xx.json"}],             # not Contournado's: left out
+             R + "us-v1/us.json": {"country": "us", "areas": [row("us-vt", "Vermont", "us-v1"), row("us-mt-east", "Eastern Montana", "us-v1")]},
+             R + "ca-v1/ca.json": {"country": "ca", "areas": [row("ca-nl-labrador-1", "Labrador (1)", "ca-v1"), row("ca-nb", "New Brunswick", "ca-v1"),
+                                                              row("us-me", "Maine", "ca-v1")]}}          # another country's area in a list: left out
+
+    class Ctx:
+        data_dir = str(tmp_path)
+        asked = []
+
+        def fetch(self, url, timeout=30, **k):
+            self.asked.append(url)
+            return (200, {}, json.dumps(pages[url]).encode()) if url in pages else (404, {}, b"")
+    ctx = Ctx()
+    co = S.Contours(ctx)
+    got = co.offered()
+    assert [(r["code"], r["country"]) for r in got] == [("ca-nl-labrador-1", "ca"), ("ca-nb", "ca"), ("us-mt-east", "us"), ("us-vt", "us")]
+    assert got[0]["url"] == R + "ca-v1/ca-nl-labrador-1-contours.pmtiles" and got[0]["file"] == "ca-nl-labrador-1-contours.pmtiles"
+    assert S.LEGACY not in ctx.asked and "https://example.org/xx.json" not in ctx.asked
+
+    # no catalog yet: the frozen first list, its files from the latest release
+    del pages[S.CATALOG]
+    pages[S.LEGACY] = {"release": "us-v1", "states": [row("us-vt", "Vermont", "us-v1")]}
+    for r in pages[S.LEGACY]["states"]:
+        for f in r["files"]:
+            del f["url"]
+    got = co.offered()
+    assert [r["code"] for r in got] == ["us-vt"] and got[0]["url"] == "https://github.com/Contournado/contournado/releases/latest/download/us-vt-contours.pmtiles"
+
+    # a catalog that answers with an error is said, not passed over
+    pages[S.CATALOG] = None
+    ctx.fetch = lambda url, timeout=30, **k: (503, {}, b"") if url == S.CATALOG else (404, {}, b"")
+    with pytest.raises(S.ContourError):
+        co.offered()

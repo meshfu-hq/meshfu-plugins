@@ -15,9 +15,14 @@ except ImportError:                                   # loaded on its own (the t
     mvt = _iu.module_from_spec(_spec)
     _spec.loader.exec_module(mvt)
 
-CATALOG = "https://github.com/Contournado/contournado/releases/latest/download/states.json"
+# Contournado publishes a release per country (us-v1, ca-v1, ...), each with its own list (<code>.json), and the
+# release "catalog" with countries.json: every country and where its list is. The first list, states.json in the
+# latest release, is frozen and read only when the catalog is missing (as it was before Contournado had one).
+CATALOG = "https://github.com/Contournado/contournado/releases/download/catalog/countries.json"
+LEGACY = "https://github.com/Contournado/contournado/releases/latest/download/states.json"
+FILES = "https://github.com/Contournado/contournado/releases/"        # every file comes from Contournado's releases
 CREDIT = "Contours: Contournado (CC BY 4.0) from Mapterhorn elevation, USGS 3DEP"
-CODE = re.compile(r"^[a-z]{2}-[a-z0-9]{1,3}(-[a-z]{1,12})?$")     # us-vt, or a piece of a large state: us-ca-north
+CODE = re.compile(r"^[a-z]{2}-[a-z0-9]{1,3}(-[a-z0-9]{1,16}){0,2}$")   # us-vt, or a piece: us-ca-north, ca-nl-labrador-1
 STEPS_FT = (100, 200, 500, 1000)
 STEPS_M = (20, 50, 100, 200)
 
@@ -299,18 +304,48 @@ class Contours:
 
     # ---- Contournado's list and downloads
     def offered(self):
+        """Every dataset Contournado offers: {code, name, country, bytes, file, url, sha256, made}, in alphabetical order.
+        From the catalog and each country's list; from the frozen first list only when there is no catalog."""
         status, _, body = self.ctx.fetch(CATALOG, timeout=30)
+        if status == 404:
+            return self._legacy()
+        if status != 200:
+            raise ContourError("Contournado's catalog could not be read (HTTP %d)." % status)
+        data = json.loads(body)
+        countries = data.get("countries") if isinstance(data, dict) else data
+        out = []
+        for c in countries or []:
+            cc, where = str(c.get("code", "")).lower(), str(c.get("url", ""))
+            if not re.fullmatch(r"[a-z]{2}", cc) or not where.startswith(FILES):
+                continue
+            status, _, body = self.ctx.fetch(where, timeout=30)
+            if status != 200:
+                raise ContourError("Contournado's list for %s could not be read (HTTP %d)." % (c.get("name") or cc.upper(), status))
+            got = json.loads(body)
+            out += self._rows(got.get("areas") or got.get("states") or [], cc)
+        return sorted(out, key=lambda r: (r["country"], r["name"].lower()))
+
+    def _legacy(self):
+        status, _, body = self.ctx.fetch(LEGACY, timeout=30)
         if status != 200:
             raise ContourError("Contournado's list of datasets isn't published yet (HTTP %d)." % status)
         data = json.loads(body)
-        rows = data.get("states") if isinstance(data, dict) else data
+        base = LEGACY.rsplit("/", 1)[0] + "/"
+        return sorted(self._rows(data.get("states") if isinstance(data, dict) else data, None, base), key=lambda r: (r["country"], r["name"].lower()))
+
+    def _rows(self, rows, cc, base=None):
         out = []
         for r in rows or []:
+            code = str(r.get("code", ""))
             f = next((f for f in r.get("files", []) if str(f.get("name", "")).endswith("-contours.pmtiles")), None)
-            if f and CODE.match(str(r.get("code", ""))):
-                out.append({"code": r["code"], "name": r.get("name") or r["code"].upper(), "bytes": f.get("bytes", 0), "file": f["name"],
-                            "sha256": f.get("sha256", ""), "made": r.get("made", "")})
-        return sorted(out, key=lambda r: r["name"])
+            if not f or not CODE.match(code) or (cc and not code.startswith(cc + "-")):
+                continue
+            where = f.get("url") or (base + f["name"] if base else "")
+            if not where.startswith(FILES):
+                continue
+            out.append({"code": code, "name": r.get("name") or code.upper(), "country": code[:2], "bytes": f.get("bytes", 0),
+                        "file": f["name"], "url": where, "sha256": f.get("sha256", ""), "made": r.get("made", "")})
+        return out
 
     def get(self, code):
         row = next((r for r in self.offered() if r["code"] == code), None)
@@ -318,7 +353,7 @@ class Contours:
             self.job.update(step="failed", error="Contournado has no such dataset.")
             raise ContourError("no such dataset")
         self.job.update(total=row["bytes"])
-        url = CATALOG.rsplit("/", 1)[0] + "/" + row["file"]
+        url = row["url"]
         fd, tmp = tempfile.mkstemp(prefix="get-", dir=self.ctx.data_dir)
         os.close(fd)
         try:
