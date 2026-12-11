@@ -15,6 +15,7 @@ REFUSALS = {1: "The radio's firmware does not support this.", 3: "The radio's li
             5: "The radio could not read or write its storage.", 6: "The radio did not accept these values."}
 NO_CHANNEL = "This radio has no channel {0}. Add one under Radios, Channels, for example the Public channel."
 NO_CONTACT = "This contact is no longer in the radio's contact list, which holds a limited number. It returns when the radio next hears from them."
+NO_CONTACT_MANUAL = ("This contact is not in the radio's contact list, and the radio is set to add contacts by hand (\"Add contacts manually only\" in its settings). Add the contact, or switch that setting off so it is added when the radio next hears from them.")
 PUBLIC_KEY = bytes.fromhex("8b3387e9c5cdea6ac9e5edbaa115cd72")  # the well-known key of the "Public" channel
 TYPES = {1: "companion", 2: "repeater", 3: "room server", 4: "sensor"}
 
@@ -242,7 +243,7 @@ class MeshCoreDriver(Driver):
         if peer:
             if len(peer) < 64:
                 raise RadioError("This sender is not in the radio's contacts yet, so you cannot reply.")
-            p = self.ok(self.run(mc.commands.send_msg(peer, text)), "sending the message", not_found=NO_CONTACT)
+            p = self.ok(self.run(mc.commands.send_msg(peer, text)), "sending the message", not_found=NO_CONTACT_MANUAL if (getattr(mc, "self_info", None) or {}).get("manual_add_contacts") else NO_CONTACT)
             code = p.get("expected_ack") if isinstance(p, dict) else None
             return dict(me, packet_id=code.hex() if isinstance(code, (bytes, bytearray)) else None)
         ch = int(channel or 0)

@@ -197,3 +197,17 @@ def test_the_meshfu_channel_is_the_hashtag_channel_meshfu():
     assert hashtag_key("#meshfu") == key
     assert ("#meshfu", base64.b64encode(key).decode()) in [k[:2] for k in MeshCoreDriver.known_channels]
     assert not is_private("#meshfu", key)          # shown as open: anyone can read it
+
+
+def test_a_missing_contact_on_a_radio_that_adds_contacts_by_hand():
+    from meshfu.drivers.base import RadioError
+    from mfdrv_meshcore.meshcore_driver import NO_CONTACT_MANUAL
+    d = _driver()
+    d.mc.self_info["manual_add_contacts"] = True
+
+    async def refuse(name, *a):
+        return _Ev({"error_code": 2, "code_string": "ERR_CODE_NOT_FOUND"}, True)
+    d.mc.commands.__class__ = type("Refusing", (_Commands,), {"__getattr__": lambda self, n: (lambda *a: refuse(n, *a))})
+    with pytest.raises(RadioError) as e:
+        d.send_text("hello", peer="ab" * 32)
+    assert str(e.value) == NO_CONTACT_MANUAL and "by hand" in str(e.value)
