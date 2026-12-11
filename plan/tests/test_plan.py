@@ -119,3 +119,22 @@ def test_planner_direct_mode_and_route_details(client):
     sur, ways = M.surfaces_of([["Distance", "WayTags"], ["100", "highway=track surface=gravel"], ["300", "highway=residential surface=asphalt"], ["50", "highway=service"]])
     assert sur == {"paved": 300, "unpaved": 100, "unknown": 50} and ways[0] == ["residential", 300]
     assert [g[0] for g in client.get("/api/plan/about", headers=H).json()["profile_groups"]] == ["On road", "Trails and off road"]
+
+
+def test_services_changed_in_settings_reach_plan_at_once(tmp_path):
+    """A route engine and a print service set in Settings, Server are used by Plan and print with no restart, and
+    Reset brings back what MeshFu started with (here none)."""
+    H = {"Authorization": "Bearer tok"}
+    with TestClient(create_app(Config(data_dir=str(tmp_path), demo=True, token="tok"))) as c:
+        a = c.get("/api/plan/about", headers=H).json()
+        assert not a["router"] and not a["printer"]
+        c.put("/api/services/router", json={"value": "http://127.0.0.1:9/"}, headers=H)
+        c.put("/api/services/printer", json={"value": "http://127.0.0.1:9"}, headers=H)
+        time.sleep(1.1)                                              # Plan reads them at most once a second
+        a = c.get("/api/plan/about", headers=H).json()
+        assert a["router"] and a["printer"]
+        assert c.get("/api/planner", headers=H).json()["router"]
+        c.delete("/api/services", headers=H)
+        time.sleep(1.1)
+        a = c.get("/api/plan/about", headers=H).json()
+        assert not a["router"] and not a["printer"]

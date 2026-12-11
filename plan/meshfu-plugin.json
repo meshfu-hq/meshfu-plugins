@@ -2,7 +2,7 @@
  "manifest": 2,
  "id": "plan",
  "name": "Plan and print",
- "version": "1.2.0",
+ "version": "1.2.1",
  "api": 2,
  "meshfu": ">=0.99",
  "machine": "any",

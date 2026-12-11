@@ -1,7 +1,7 @@
 """Plan and print: route planning (BRouter, served from here), saved routes and their guidance, paper maps through the
 map print worker, offline map exports. Uses only ctx (interface version 2). Offers its routes and exports to other
 plugins and to MeshFu (services plan.routes, plan.route, plan.route_files, plan.exports, plan.export_path)."""
-import asyncio, json, os, re, threading, types
+import asyncio, json, os, re, threading, time, types
 
 from fastapi import Body, HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -38,13 +38,49 @@ class Db:
         return rows[0] if rows else None
 
 
+class LiveConf(types.SimpleNamespace):
+    """The services MeshFu uses (route engine, print service, tile server), read from it as they are now: an
+    administrator can change them in Settings, Server, with no restart. Read at most once a second. The route engine
+    run by this plugin, while it runs, comes before the one MeshFu was given."""
+
+    def __init__(self, ctx, **fixed):
+        super().__init__(**fixed)
+        self._ctx, self._dep, self._at = ctx, {}, 0.0
+        self.engine_address = lambda: ""
+
+    def _d(self):
+        now = time.monotonic()
+        if now - self._at > 1.0:
+            try:
+                self._dep = self._ctx.deployment() or {}
+            except Exception:
+                pass                                        # keep what was read last
+            self._at = now
+        return self._dep
+
+    @property
+    def router(self):
+        return self.engine_address() or self._d().get("router") or ""
+
+    @property
+    def printer(self):
+        return self._d().get("printer") or ""
+
+    @property
+    def tiles(self):
+        return bool(self._d().get("tiles"))
+
+    @property
+    def tiles_attribution(self):
+        return self._d().get("tiles_attribution") or ""
+
+
 def setup(ctx):
     viewer, operator = ctx.need("viewer"), ctx.need("operator")
     M.CTX = ctx
     dep = ctx.deployment()
-    conf = types.SimpleNamespace(router=dep.get("router") or "", printer=dep.get("printer") or "", tiles=bool(dep.get("tiles")), tiles_attribution=dep.get("tiles_attribution") or "",
-                                 export_dir=os.path.join(ctx.data_dir, "exports"), planner_base=ctx.data_dir, planner_site=dep.get("planner_site") or "",
-                                 planner_profiles=dep.get("planner_profiles") or "", routed=ctx.routed, tile=ctx.tile)
+    conf = LiveConf(ctx, export_dir=os.path.join(ctx.data_dir, "exports"), planner_base=ctx.data_dir, planner_site=dep.get("planner_site") or "",
+                    planner_profiles=dep.get("planner_profiles") or "", routed=ctx.routed, tile=ctx.tile)
     old_exports = os.path.join(os.path.dirname(os.path.dirname(ctx.data_dir)), "exports")
     if os.path.isdir(old_exports) and not os.path.isdir(conf.export_dir):        # MeshFu's own export folder, taken over once
         try:
@@ -291,9 +327,11 @@ def setup(ctx):
     engine = E.Engine(ctx, ctx.data_dir, planner.site, planner.profiles)
     admin = ctx.need("admin")
 
+    conf.engine_address = engine.address             # the engine run here, while it runs, comes first
+
     def use_router():
-        """The engine run here when it runs, else the deployment's (MESHFU_ROUTER)."""
-        conf.router = engine.address() or dep.get("router") or ""
+        """The engine run here when it runs, else the one MeshFu was given (now read live by LiveConf)."""
+        return conf.router
 
     def start_engine():
         try:
