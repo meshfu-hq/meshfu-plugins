@@ -2,20 +2,24 @@
   "manifest": 2,
   "id": "telemetry",
   "name": "Telemetry",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "api": 2,
   "meshfu": ">=0.99",
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
   "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/telemetry",
-  "about": "What nodes report about themselves (battery, temperature and more), across the fleet and over time",
+  "about": "What nodes report about themselves (battery, temperature and more), across the fleet and over time, and a forecast of solar nodes' batteries tonight",
   "icon": "📈",
   "kind": ["server", "page"],
   "routes": ["/api/telemetry"],
   "requires": ["radios:read", "nodes:read", "metrics:read"],
-  "optional": [],
+  "optional": [
+    {"scope": "positions:read@all?precision=10km", "why": "the power forecast: rough node positions, for the times of sunrise and sunset there"},
+    {"scope": "location:read", "why": "the power forecast: the home base's position, for nodes with no position"}
+  ],
   "depends": [],
   "on": true,
-  "lite": false
+  "lite": false,
+  "uses": ["weather"]
 }

@@ -197,6 +197,19 @@ def setup(ctx):
         except W.WeatherError as e:
             raise HTTPException(502, str(e))
 
+    @ctx.router.get("/api/weather/soon")
+    async def soon(lat: float, lon: float, who=viewer):
+        """Rain or snow in the next three hours at a point, for the rain warning a person can switch on."""
+        if ctx.dark():
+            raise HTTPException(409, "MeshFu is dark: nothing is fetched from outside.")
+        try:
+            return await w.soon(lat, lon)
+        except W.WeatherError as e:
+            raise HTTPException(502, str(e))
+
+    # for other plugins (the Telemetry plugin's power forecast): the sunshine of the last and next days at a point
+    ctx.offer("solar", lambda lat, lon: w.solar(lat, lon))
+
     @ctx.router.get("/api/weather/point")
     async def point(lat: float, lon: float, who=viewer):
         """The weather now and the next days at a point."""

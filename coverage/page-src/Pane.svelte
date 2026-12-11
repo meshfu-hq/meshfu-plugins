@@ -19,6 +19,7 @@
       <button class="primary" onclick={() => show('reach')}>Estimated coverage, by signal</button>
       <button onclick={() => show('hops')}>Estimated coverage, by hops</button>
     </div>
+    <p class="small soft">To plan one link (for a repeater or a RadioHead), right-click or press and hold a spot on the map and choose "Plan a radio link from here", then the same at the other end; a node's popup has "Link from this node". The terrain between them, the Fresnel zone and a verdict with its reasons are shown beside the map.</p>
     <p class="small soft">On the map it is under Layers, and each node's popup has Coverage and Hops from here buttons for that node. The estimate covers the part of the map in view, for up to 30 nodes nearest its middle, and is worked out again when the map moves.</p>
   </div>
   <div class="card">

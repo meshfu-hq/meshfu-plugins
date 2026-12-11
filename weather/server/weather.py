@@ -28,6 +28,7 @@ class WeatherError(Exception):
 
 
 CTX = None                                  # the plugin's ctx, set in setup()
+WET_MM = 0.1                                # rain or snow in 15 minutes worth a warning (mm of water)
 
 
 def _get(url, timeout=20, max_bytes=8 * 1024 * 1024):
@@ -161,6 +162,53 @@ class Weather:
         except Exception as e:
             raise WeatherError("The forecast could not be fetched: %s" % e)
         out = {"lat": lat, "lon": lon, "current": d.get("current"), "hourly": d.get("hourly"), "daily": d.get("daily"), "zone": d.get("timezone"), "t": time.time(), "source": "Open-Meteo"}
+        self._alerts[key] = (time.time(), out)
+        return out
+
+    async def soon(self, lat, lon):
+        """Rain or snow in the next three hours at a point, in 15-minute steps (Open-Meteo's minutely_15: measured
+        steps in Central Europe and North America, worked out from hourly figures elsewhere). Rounded to 0.05° first."""
+        lat, lon = round(float(lat) * 20) / 20, round(float(lon) * 20) / 20
+        key = ("soon", lat, lon)
+        hit = self._alerts.get(key)
+        if hit and time.time() - hit[0] < 600:
+            return hit[1]
+        url = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s&minutely_15=precipitation&forecast_minutely_15=12&timezone=UTC" % (lat, lon))
+        try:
+            d = json.loads(await asyncio.to_thread(_get, url))
+            m = d["minutely_15"]
+        except Exception as e:
+            raise WeatherError("The forecast could not be fetched: %s" % (str(e)[:120]))
+        import calendar
+        now, steps = time.time(), []
+        for when, mm in zip(m.get("time") or [], m.get("precipitation") or []):
+            t0 = calendar.timegm(time.strptime(when, "%Y-%m-%dT%H:%M"))
+            if t0 + 900 > now:
+                steps.append({"t": t0, "mm": mm})
+        wet = [s for s in steps if (s["mm"] or 0) >= WET_MM]
+        out = {"lat": lat, "lon": lon, "t": now, "steps": steps, "wet_now": bool(steps) and (steps[0]["mm"] or 0) >= WET_MM,
+               "starts": wet[0]["t"] if wet else None, "most_mm": max([s["mm"] or 0 for s in steps] or [0]), "source": "Open-Meteo"}
+        self._alerts[key] = (now, out)
+        return out
+
+    def solar(self, lat, lon):
+        """Sunshine reaching the ground each day (shortwave radiation, MJ per square metre), the last three days and the
+        next two, from Open-Meteo, for the Telemetry plugin's power forecast. Rounded to 0.1°; kept an hour."""
+        if self.ctx.dark():
+            raise WeatherError("MeshFu is dark: nothing is fetched from outside.")
+        lat, lon = round(float(lat), 1), round(float(lon), 1)
+        key = ("solar", lat, lon)
+        hit = self._alerts.get(key)
+        if hit and time.time() - hit[0] < 3600:
+            return hit[1]
+        url = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s&daily=shortwave_radiation_sum,sunrise,sunset&past_days=3&forecast_days=2&timezone=auto" % (lat, lon))
+        try:
+            d = json.loads(_get(url))
+            day = d["daily"]
+        except Exception as e:
+            raise WeatherError("The forecast could not be fetched: %s" % (str(e)[:120]))
+        out = {"lat": lat, "lon": lon, "zone": d.get("timezone"), "source": "Open-Meteo", "t": time.time(),
+               "days": [{"date": dt, "mj_m2": mj, "sunrise": rise, "sunset": set_} for dt, mj, rise, set_ in zip(day["time"], day["shortwave_radiation_sum"], day.get("sunrise") or [], day.get("sunset") or [])]}
         self._alerts[key] = (time.time(), out)
         return out
 

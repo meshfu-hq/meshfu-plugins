@@ -5,6 +5,7 @@
   import { sorter } from '../../lib/sorting.svelte'
   import SortPick from '../../lib/SortPick.svelte'
   import Sources from './Sources.svelte'
+  import { rainKey, rainOn, startRain, stopRain, checkRain } from './rain'
   let { meshfu }: { meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
@@ -12,6 +13,15 @@
   async function attempt<T>(fn: () => Promise<T>): Promise<T | null> { try { return await fn() } catch (e: any) { say(e?.message || String(e)); return null } }
   const admin = meshfu.me().role === 'admin'
   let w = $state<any>(null)
+  let rain = $state(rainOn(meshfu)), rainSaid = $state('')
+  async function setRain(on: boolean) {
+    rain = on
+    localStorage.setItem(rainKey(meshfu), on ? '1' : '0')
+    if (!on) { stopRain(); rainSaid = ''; return }
+    startRain(meshfu)
+    const s = await checkRain(meshfu)
+    rainSaid = !s ? 'Your position is not known on this device, or MeshFu is dark: no warning can be worked out yet.' : s.wet_now ? 'It is raining or snowing here now.' : s.starts ? '' : 'No rain or snow expected here in the next three hours.'
+  }
 
   let busy = $state(false), areas = $state('')
   async function load() {
@@ -46,6 +56,12 @@
   <h2>Weather</h2>
   <p class="small soft">This plugin fetches data from the internet through this server. The only data sent: the map squares of the weather maps being viewed, the key of a weather map that needs one, the place asked about for a forecast (rounded to about 1 km), and the area codes below. No node or name is sent. Without internet access, it shows what it fetched before, and nothing else.</p>
 
+  <div class="card">
+    <h3>Rain warning</h3>
+    <label class="row" style="margin:0;gap:0.5em"><input type="checkbox" checked={rain} onchange={(e) => setRain(e.currentTarget.checked)} style="width:auto" /> Warn me when rain or snow is about to start where I am</label>
+    <p class="small soft">For you, on this device only, while MeshFu is open. Every ten minutes this device's position (rounded to about 5 km) is sent to Open-Meteo through this server. Nothing is asked while MeshFu is dark.</p>
+    {#if rainSaid}<p class="small">{rainSaid}</p>{/if}
+  </div>
   <div class="card">
     <h3>Map overlays</h3>
     <p>Weather overlays are turned on from "Layers" on the map: precipitation radar, precipitation in the last hour, temperature, wind, and watches and warnings, and the weather maps added below. "Weather here" on the map gives the forecast at the center of the map.</p>

@@ -38,3 +38,71 @@ def test_telemetry_fleet_series_csv_and_prometheus(client):
     prom = client.get("/api/telemetry/prometheus", headers=H).text
     assert 'meshfu_reading{radio="%s",node="!demo0001",name="Alpha",kind="battery"} 59.0 ' % rid in prom and 'kind="temperature"} 21.5' in prom
     assert client.get("/api/telemetry/prometheus").status_code == 401
+
+
+def power():
+    from conftest import plugin_module
+    return plugin_module("telemetry", "power")
+
+
+def test_sun_heights_by_noaas_formulas():
+    import calendar
+    P = power()
+    noon = calendar.timegm((2026, 6, 21, 16, 50, 0)) - 4 * 60     # about solar noon at 72.58° W on the June solstice
+    assert abs(P.sun_height(44.26, -72.58, noon) - (90 - 44.26 + 23.44)) < 0.6
+    midnight = calendar.timegm((2026, 12, 21, 4, 50, 0))
+    assert P.sun_height(44.26, -72.58, midnight) < -60
+    assert P.sun_height(78.2, 15.6, calendar.timegm((2026, 12, 21, 12, 0, 0))) < 0           # polar night in Svalbard
+    assert P.next_useful_sun(78.2, 15.6, calendar.timegm((2026, 12, 21, 12, 0, 0))) is None
+
+
+def test_a_solar_node_tonight():
+    import calendar
+    P = power()
+    lat, lon = 44.26, -72.58
+    now = calendar.timegm((2026, 12, 11, 23, 0, 0))                # 6 pm in Vermont, sun down
+    pts = []
+    for i in range(72 * 3):                                         # three days of readings every 20 minutes
+        t = now - (72 * 3 - i) * 1200
+        up = P.sun_height(lat, lon, t) > 10
+        pts.append((t, 0))
+    level, out = 60.0, []
+    for t, _ in pts:                                                # 1.5 % an hour at night, +3 % an hour in good sun
+        h = P.sun_height(lat, lon, t)
+        level += 3 * 1200 / 3600 if h > 15 else -1.5 * 1200 / 3600
+        level = max(0, min(100, level))
+        out.append((t, level))
+    f = P.forecast(out, lat, lon, now)
+    assert f["charges"] and abs(f["drain_per_h"] - 1.5) < 0.05
+    assert 12 < f["hours"] < 17 and f["state"] in ("ok", "low", "dark")
+    assert abs(f["at_sunrise"] - max(0, f["battery"] - 1.5 * f["hours"])) < 0.2
+    weak = [(t, v - 40) for t, v in out]                            # the same node 40 points lower: dark before morning
+    g = P.forecast(weak, lat, lon, now)
+    assert g["state"] == "dark" and g["dark_at"] < g["useful_at"]
+    assert P.forecast(out, None, None, now)["why"] == "no_position"
+    assert P.forecast([], lat, lon, now)["state"] == "unknown"
+
+
+def test_power_forecast_route(client, monkeypatch):
+    import os, sqlite3, time as T
+    rid = client.post("/api/radios", json={"protocol": "demo", "conn": "x", "options": {"period": 3600}}, headers=H).json()["id"]
+    end = T.time() + 10
+    while len(client.get("/api/radios/%s/nodes" % rid, headers=H).json()) < 3 and T.time() < end:
+        T.sleep(0.05)
+    now = T.time()
+    db = sqlite3.connect(os.path.join(client.app.state.store_dir, "meshfu.db"))
+    db.execute("DELETE FROM metrics")
+    for i in range(200):
+        db.execute("INSERT INTO metrics (radio_id, node_id, t, key, value) VALUES (?,?,?,?,?)", (rid, "!demo0001", now - 1200 * (199 - i), "battery", 30 + (i % 70) * 0.5))
+    db.execute("INSERT INTO metrics (radio_id, node_id, t, key, value) VALUES (?,?,?,?,?)", (rid, "!demo0002", now - 60, "battery", 101))
+    db.commit(); db.close()
+    out = client.get("/api/telemetry/power", headers=H).json()
+    rows = {r["node_id"]: r for r in out["nodes"]}
+    assert rows["!demo0002"]["state"] == "powered"
+    assert rows["!demo0001"]["battery"] is not None and rows["!demo0001"]["position"] is None and rows["!demo0001"]["why"] == "no_position"
+    assert out["weather"] is False
+    # with rough positions granted, sun times come from the node's own position
+    client.put("/api/plugins/v2/telemetry", json={"enabled": True, "optional": ["positions:read@all?precision=10km"]}, headers=H)
+    out = client.get("/api/telemetry/power", headers=H).json()
+    one = next(r for r in out["nodes"] if r["node_id"] == "!demo0001")
+    assert one["position"] == "node" and one.get("why") != "no_position"

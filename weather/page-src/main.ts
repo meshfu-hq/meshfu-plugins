@@ -3,6 +3,7 @@
 import { mount as svelteMount, unmount as svelteUnmount } from 'svelte'
 import Pane from './Pane.svelte'
 import Panel from './Panel.svelte'
+import { startRain } from './rain'
 
 let inst: any = null
 const hook: any = { hourly: null }
@@ -12,6 +13,7 @@ export function register(meshfu: any) {
     return () => { hook.hourly = null; svelteUnmount(p) }
   })
   meshfu.map.menu('hourly', 'Hourly forecast here (24 h)', (at: any) => { if (hook.hourly) hook.hourly(at) })
+  startRain(meshfu)                                // only if this person switched rain warnings on, on this device
 }
 export function mount(el: HTMLElement, meshfu: any) { inst = svelteMount(Pane, { target: el, props: { meshfu } }) }
 export function unmount() { if (inst) { svelteUnmount(inst); inst = null } }

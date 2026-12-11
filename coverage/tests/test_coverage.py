@@ -74,3 +74,51 @@ def test_squares_are_fetched_through_the_plugin_and_only_then(tmp_path):
         raise RuntimeError("HTTP Error 404: Not Found")
     C.Coverage(str(tmp_path), fetch=gone).download("N00", "N00W160")    # open sea: remembered, not asked again
     assert os.path.isfile(str(tmp_path / "N00W160.hgt.none"))
+
+
+def test_link_planner_over_made_up_land(tmp_path, monkeypatch):
+    """Fresnel clearance on a curved earth, the worst point, knife-edge loss and the verdict, on flat land and with a ridge."""
+    import math, numpy as np, pytest as _pt
+    cov = C.Coverage(str(tmp_path / "squares"))
+    a = {"lat": 39.10, "lon": -98.20, "height_m": 10, "power_dbm": 22, "gain_dbi": 2}
+    b = {"lat": 39.10, "lon": -98.05, "height_m": 10, "power_dbm": 22, "gain_dbi": 2}
+
+    monkeypatch.setattr(cov, "heights", lambda lat, lon: (np.full(lat.shape, 100.0, dtype=np.float32), True))
+    flat = cov.link(a, b, 915, -131)
+    D = flat["distance_m"]
+    assert 12800 < D < 13100                                                    # 0.15° of longitude at 39.1° N
+    wave = 299.792458 / 915
+    mid = math.sqrt(wave * (D / 2) * (D / 2) / D)                               # the Fresnel radius halfway: about 20.8 m
+    assert abs(max(flat["profile"]["fresnel"]) - mid) < 0.5
+    bulge = (D / 2) ** 2 / (2 * C.RE_K)                                         # about 2.5 m of earth bulge halfway
+    assert abs(flat["worst"]["share"] - (10 - bulge) / mid) < 0.05 and not flat["worst"]["blocked"]
+    assert flat["diffraction_db"] < 6 and flat["margin_db"] > 10 and flat["verdict"] in ("good", "maybe")
+    assert abs(flat["fspl_db"] - (20 * math.log10(D / 1000) + 20 * math.log10(915) + 32.44)) < 0.05
+    assert flat["raise_m"] > 0                                                  # 10 m masts do not clear 60% of the zone
+
+    def ridge(lat, lon):                                                        # a 250 m ridge halfway
+        h = np.full(lat.shape, 100.0, dtype=np.float32)
+        h[(lon > -98.13) & (lon < -98.12)] = 350.0
+        return h, True
+    monkeypatch.setattr(cov, "heights", ridge)
+    hill = cov.link(a, b, 915, -131)
+    assert hill["worst"]["blocked"] and hill["diffraction_db"] > 20 and hill["margin_db"] < flat["margin_db"] - 20
+    assert -98.13 < hill["worst"]["lon"] < -98.12 and hill["raise_m"] > 240
+    tall = cov.link(dict(a, height_m=300), dict(b, height_m=300), 915, -131)    # masts above the ridge clear it
+    assert not tall["worst"]["blocked"] and tall["margin_db"] > hill["margin_db"]
+    with _pt.raises(C.CoverageError):
+        cov.link(a, dict(a), 915, -131)
+
+
+def test_link_route(client, monkeypatch):
+    import numpy as np
+    async def here(self, *a, **k):                                # worked out in this process, on flat land, nothing fetched
+        self.heights = lambda lat, lon: (np.full(lat.shape, 50.0, dtype=np.float32), True)
+        return self.link(*a, **k)
+    monkeypatch.setattr(C.Coverage, "run_link", here)
+    r = client.get("/api/coverage/link?alat=39.1&alon=-98.2&blat=39.1&blon=-98.1&ah=5&bh=12", headers=H)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["a"]["height_m"] == 5 and out["b"]["height_m"] == 12 and out["preset"] == "LongFast" and out["mhz"] == 915
+    assert len(out["profile"]["d"]) == len(out["profile"]["ground"]) <= 202 and out["verdict"] in ("good", "maybe", "unlikely")
+    assert client.get("/api/coverage/link?alat=39.1&alon=-98.2&blat=39.1&blon=-98.2", headers=H).status_code == 400

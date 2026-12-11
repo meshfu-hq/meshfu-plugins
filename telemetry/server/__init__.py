@@ -3,6 +3,8 @@ import re, time
 
 from fastapi import HTTPException, Response
 
+from . import power as P
+
 UNITS = {"battery": "%", "voltage": "V", "channel_utilization": "%", "air_util_tx": "%", "temperature": "°C", "relative_humidity": "%",
          "barometric_pressure": "hPa", "snr": "dB", "rssi": "dBm", "noise_floor": "dBm", "current": "mA", "lux": "lx", "uptime_seconds": "s",
          "gas_resistance": "MΩ", "wind_speed": "m/s", "wind_direction": "°"}
@@ -52,6 +54,63 @@ def setup(ctx):
                                                                              '"%s"' % l["name"].replace('"', "'"), p[1]) for l in out for p in l["points"]]
             return Response("\n".join(rows) + "\n", media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="telemetry-%s.csv"' % key})
         return {"key": key, "unit": UNITS.get(key, ""), "step_s": step, "lines": out}
+
+    def where():
+        """Rough node positions (with the optional positions permission) and the home base (with location), for sun times."""
+        nodes, home = {}, None
+        try:
+            for r in ctx.radios():
+                for n in ctx.nodes(r["id"]):
+                    if n.get("lat") is not None:
+                        nodes[(r["id"], n["node_id"])] = (n["lat"], n["lon"])
+        except Exception:
+            pass
+        try:
+            fix = ctx.location()
+            home = (fix["lat"], fix["lon"]) if fix else None
+        except Exception:
+            home = None
+        return nodes, home
+
+    @ctx.router.get("/api/telemetry/power")
+    def power(who=viewer):
+        """Each node's battery tonight: its night drain, whether it charges by day, what is likely left when the sun is
+        useful again, and tomorrow's sunshine where the Weather plugin is on (services: weather.solar)."""
+        now, out, lab, named, sunny = time.time(), [], labels(), {}, {}
+        latest = [m for m in ctx.metrics_latest(None, now - 6 * 3600) if m["key"] == "battery"]
+        spots, home = where()
+        wanted = {}
+        for m in latest:
+            wanted.setdefault(m["radio_id"], []).append(m["node_id"])
+        series = {}
+        for rid, ids in wanted.items():
+            for row in ctx.metrics_series("battery", now - 72 * 3600, 1200, rid, ids[:200]):
+                series.setdefault((rid, row["node_id"]), []).append((row["b"], row["v"]))
+        weather = ctx.has("weather")
+        for m in latest:
+            rid, nid = m["radio_id"], m["node_id"]
+            if rid not in named:
+                named[rid] = names(rid)
+            pos, home_used = spots.get((rid, nid)), False
+            if pos is None and home:
+                pos, home_used = home, True
+            row = {"radio_id": rid, "radio": lab.get(rid, rid), "node_id": nid, "name": named[rid].get(nid, nid), "position": "node" if not home_used and pos else "home" if pos else None}
+            if m["value"] > 100:                                     # Meshtastic reports 101 for a node on outside power
+                row.update(state="powered", battery=None)
+            else:
+                row.update(P.forecast(series.get((rid, nid), [(m["t"], m["value"])]), *(pos or (None, None)), now=now))
+            if weather and pos:
+                key = (round(pos[0] * 2) / 2, round(pos[1] * 2) / 2)          # one question for each half-degree square
+                if key not in sunny:
+                    try:
+                        sunny[key] = P.tomorrow(ctx.use("weather.solar", lat=pos[0], lon=pos[1]))
+                    except Exception:
+                        sunny[key] = None
+                row["tomorrow"] = sunny[key]
+            out.append(row)
+        order = {"dark": 0, "low": 1, "ok": 2, "unknown": 3, "powered": 4}
+        out.sort(key=lambda r: (order.get(r["state"], 5), r.get("at_sunrise") if r.get("at_sunrise") is not None else 999))
+        return {"nodes": out, "weather": weather, "t": now, "sun_needed": P.USEFUL_SUN, "dark_below": P.DARK_AT, "low_below": P.LOW_AT}
 
     @ctx.router.get("/api/telemetry/prometheus")
     def prometheus(who=viewer):

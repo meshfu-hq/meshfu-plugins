@@ -70,6 +70,31 @@ def setup(ctx):
         except CoverageError as err:
             raise HTTPException(400, str(err))
 
+    @ctx.router.get("/api/coverage/link")
+    async def link(alat: float, alon: float, blat: float, blon: float, ah: float = 0, bh: float = 0, a: str = "", b: str = "", who=viewer):
+        """The link planner: whether a radio link between two places should work, from the terrain between them. An end
+        may be a node ("radio|node"): its hardware's typical power and gain are then used, and its height if none is given."""
+        o = opts()
+
+        def end(lat, lon, height, key):
+            node = None
+            if key and "|" in key:
+                rid, _, nid = key.partition("|")
+                node = next((x for x in ctx.nodes(rid) if x["node_id"] == nid), None)
+            s = cov.assume(node or {}, o["preset"], o["region"])
+            return {"lat": lat, "lon": lon, "height_m": max(0.5, min(300.0, height)) if height else s["height_m"], "power_dbm": s["power_dbm"], "gain_dbi": s["gain_dbi"],
+                    "node": bool(node), "known_hw": s["known_hw"]}
+        ea, eb = end(alat, alon, ah, a), end(blat, blon, bh, b)
+        s = cov.assume({}, o["preset"], o["region"])
+        try:
+            out = await cov.run_link(ea, eb, s["mhz"], s["sensitivity_dbm"])
+        except CoverageBusy:
+            return JSONResponse({"busy": True}, status_code=202)
+        except CoverageError as err:
+            raise HTTPException(400, str(err))
+        out.update(a=ea, b=eb, preset=s["preset"], region=o["region"])
+        return out
+
     @ctx.router.get("/api/coverage")
     def status(who=viewer):
         return dict(cov.stored(), options=ctx.options())

@@ -145,7 +145,11 @@ def test_map_squares_keys_dark_and_removal(make):
     assert c.put("/api/weather/sources/" + sid, json={"name": "Other name"}, headers=H).status_code == 200
     assert layer(c, sid)["name"] == "Other name" and not os.path.exists(path)
     out = c.delete("/api/weather/sources/" + sid, headers=H).json()
-    assert out["removed"] == sid and out["listed_until_restart"] is True
+    from meshfu.plugin_host.host import Ctx
+    gone_at_once = hasattr(Ctx, "overlay_remove")                  # MeshFu 0.99.3 takes a plugin's layer back out of Layers
+    assert out["removed"] == sid and out["listed_until_restart"] is (not gone_at_once)
+    if gone_at_once:
+        assert layer(c, sid) is None
     assert c.get("/api/layers/weather.%s/3/1/2" % sid, headers=H).status_code == 404
     assert c.delete("/api/weather/sources/" + sid, headers=H).status_code == 404
 
