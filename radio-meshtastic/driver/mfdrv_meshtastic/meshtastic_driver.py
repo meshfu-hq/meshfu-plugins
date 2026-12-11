@@ -174,7 +174,7 @@ class MeshtasticDriver(Driver):
     DEFAULT_PRECISION = 12                  # a new channel shares the position to within about 6 km until told otherwise
     known_channels = ((MESHFU_NAME, base64.b64encode(MESHFU_KEY).decode(),
                        "The MeshFu channel: open to everyone who uses MeshFu, and to anyone with its published key. Your position is not shared on it unless you choose to."),)
-    node_tools = (("position", "Request position"), ("trace", "Trace route"), ("device", "Request device readings"),
+    node_tools = (("position", "Request position"), ("trace", "Trace route"), ("nodeinfo", "Ask for its key"), ("device", "Request device readings"),
                   ("sensors", "Request sensor readings"), ("power", "Request power readings"), ("air", "Request air quality"))
     actions = (("reboot", "Restart radio", "Restart this radio now?"),
                ("shutdown", "Shut down radio", "Shut down this radio? It must then be turned on again manually."),
@@ -448,7 +448,7 @@ class MeshtasticDriver(Driver):
     def node_tool(self, name, node_id):
         nid = node_id
         from meshtastic.protobuf import mesh_pb2, portnums_pb2, telemetry_pb2
-        if name not in ("position", "trace") and name not in S.READINGS:
+        if name not in ("position", "trace", "nodeinfo") and name not in S.READINGS:
             raise RadioError("Unknown request.")
         if nid == self.me.get("id"):
             raise RadioError("That node is this radio itself.")
@@ -463,6 +463,14 @@ class MeshtasticDriver(Driver):
             if name == "position":
                 asked(iface.sendData(mesh_pb2.Position(), destinationId=nid, portNum=portnums_pb2.PortNum.POSITION_APP, wantResponse=True, onResponse=answer, channelIndex=ch), "position")
                 return "Position requested. The response will appear on the map."
+            if name == "nodeinfo":
+                # newer firmware sends a direct message only with the other node's public key (PKI_SEND_FAIL_PUBLIC_KEY
+                # otherwise), which comes in its node details: send this radio's own details and ask for its in return
+                from google.protobuf import json_format
+                user = mesh_pb2.User()
+                json_format.ParseDict((iface.getMyNodeInfo() or {}).get("user") or {}, user, ignore_unknown_fields=True)
+                asked(iface.sendData(user, destinationId=nid, portNum=portnums_pb2.PortNum.NODEINFO_APP, wantResponse=True, onResponse=answer, channelIndex=ch), "nodeinfo")
+                return "Sent this radio's details and asked for its own, which carry its key. The answer can take a minute."
             if name in S.READINGS:
                 ask = telemetry_pb2.Telemetry()
                 getattr(ask, S.READINGS[name][0]).SetInParent()          # an empty set of that kind says which kind is wanted
@@ -483,6 +491,9 @@ class MeshtasticDriver(Driver):
                     say(ok=False, text="No response: " + str(err))
             elif tool == "position":
                 say(ok=True, text="position received")
+            elif tool == "nodeinfo":
+                got = (d.get("user") or {}).get("publicKey") or ((((self.iface.nodes or {}).get(nid) or {}).get("user") or {}).get("publicKey") if self.iface else None)
+                say(ok=True, text="Its key has arrived: private messages to it can be sent now." if got else "Its details arrived, but without a key.")
             elif tool in S.READINGS:
                 tm = d.get("telemetry") or {}
                 rows = S.reading_rows(next((v for v in tm.values() if isinstance(v, dict)), {}))
