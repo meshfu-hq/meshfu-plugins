@@ -7,7 +7,21 @@
   async function attempt(fn: () => Promise<any>) { try { return await fn() } catch (e: any) { meshfu.say(e?.message || String(e)); return null } }
 
   let st = $state<any>(null), text = $state(''), to = $state(''), out = $state<any>(null), busy = $state(false)
-  onMount(async () => { st = await attempt(() => api('/api/translate')); to = (meshfu.prefs().lang || 'en').slice(0, 2) })
+  const admin = meshfu.me().role === 'admin'
+  // fetching languages from this page: choose them, press, watch it come in
+  let want = $state<Record<string, boolean>>({}), timer: any = null
+  async function load() {
+    st = await attempt(() => api('/api/translate'))
+    clearTimeout(timer)
+    if (st?.job?.state === 'working') timer = setTimeout(load, 1500)
+  }
+  onMount(() => { load(); to = (meshfu.prefs().lang || 'en').slice(0, 2); const off = meshfu.on('granted', load); return () => { off?.(); clearTimeout(timer) } })
+  const offered = $derived(Object.entries(st?.offered || {}).filter(([c]) => !(st?.languages || []).includes(c)).sort((a: any, b: any) => a[1].localeCompare(b[1])) as [string, string][])
+  const chosen = $derived(Object.keys(want).filter((k) => want[k]))
+  const mb = (n: number) => Math.max(1, Math.round(n / 1048576)) + ' MB'
+  async function getThem() {
+    if (await attempt(() => api('/api/translate/fetch', 'POST', { langs: chosen }))) { want = {}; load() }
+  }
   async function go(e: Event) {
     e.preventDefault(); busy = true
     out = await attempt(() => api('/api/translate', 'POST', { text, to }))
@@ -21,10 +35,25 @@
   {#if st}
     <div class="card">
       <h3>Installed</h3>
-      {#if !st.engine}<p class="bad">The translation engine is not installed on this server. An administrator can install it with: <code>pip install ctranslate2 sentencepiece py3langid</code></p>{/if}
+      {#if !st.engine}<p class="bad">The translation engine is not installed on this server. It comes with MeshFu Super; elsewhere an administrator can install it with: <code>pip install ctranslate2 sentencepiece py3langid</code></p>{/if}
       {#each st.pairs as p}<span class="chip pair">{p.name}</span>{:else}<p class="soft">No language models are installed.</p>{/each}
-      <p class="small soft">To add languages, run on the server while it has internet: <code>meshfu translate fetch es fr de</code> or, with no internet, <code>meshfu translate add FILE.argosmodel</code> (language codes; each language is two downloads of roughly 60 to 100 MB). Models come from the Argos Translate project.</p>
     </div>
+    {#if admin}
+      <div class="card">
+        <h3>Add languages</h3>
+        <p class="small soft">Each language is two models, to and from English, of about 60 to 100 MB each, from the Argos Translate project. After that it works with no internet.</p>
+        {#if st.job?.state === 'working'}<p class="small">Getting {st.job.step}{st.job.total ? `: ${Math.round((100 * st.job.done) / st.job.total)}% of ${mb(st.job.total)}` : '…'}</p>
+        {:else}
+          {#if st.job?.state === 'failed'}<p class="small bad">It did not finish: {st.job.error}</p>{/if}
+          {#if st.job?.state === 'done' && st.job.got?.length}<p class="small ok">Added {st.job.got.length} model{st.job.got.length === 1 ? '' : 's'}.</p>{/if}
+          <div class="langs">{#each offered as [code, name] (code)}<label><input type="checkbox" bind:checked={want[code]} /> {name}</label>{/each}</div>
+          <div class="row"><button class="primary" onclick={getThem} disabled={!chosen.length || !st.can_fetch || st.dark || !st.engine}>{chosen.length > 1 ? `Get ${chosen.length} languages` : 'Get it'}</button>
+            {#if !st.can_fetch}<span class="small bad">Translation needs permission to reach the internet first.</span> <button onclick={() => meshfu.open({ permissions: true })}>Allow it…</button>{/if}
+            {#if st.dark}<span class="small bad">MeshFu is dark, so nothing is downloaded.</span>{/if}</div>
+        {/if}
+        <p class="small soft">With no internet, a model file (.argosmodel) can be added on the server with <code>meshfu translate add FILE</code>, or in a translation data pack (Plugin manager, Data packs).</p>
+      </div>
+    {/if}
     <p class="small soft">Options (translating automatically, and into which language) are under this plugin in the Plugin manager.</p>
     <form class="card" onsubmit={go}>
       <h3>Try it</h3>
@@ -42,5 +71,7 @@
 
 <style>
   .page { flex: 1; overflow-y: auto; padding: 1em; display: flex; flex-direction: column; gap: 0.8em; max-width: 52em; }
+  .langs { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: 0.1em 0.8em; margin: 0.4em 0 0.6em; }
+  .langs label { display: flex; gap: 0.35em; align-items: center; margin: 0; color: var(--ink); } .langs input { width: auto; margin: 0; }
   .pair { background: var(--accent); margin: 0 0.4em 0.4em 0; } .result { font-size: 1.1em; margin: 0.8em 0 0.2em; }
 </style>

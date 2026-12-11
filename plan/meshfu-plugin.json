@@ -2,7 +2,7 @@
  "manifest": 2,
  "id": "plan",
  "name": "Plan and print",
- "version": "1.1.0",
+ "version": "1.1.1",
  "api": 2,
  "meshfu": ">=0.99",
  "machine": "any",
@@ -53,6 +53,10 @@
   {
    "scope": "internet:fetch@github.com,objects.githubusercontent.com,release-assets.githubusercontent.com,brouter.de",
    "why": "fetch the route planner with one press: BRouter-Web, the BRouter engine and a Java runtime from their GitHub releases, and routing data from brouter.de"
+  },
+  {
+   "scope": "map:draw",
+   "why": "show saved routes on the main map"
   }
  ],
  "adopts": [

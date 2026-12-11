@@ -12,8 +12,25 @@ import json, os, re, threading, urllib.request, zipfile
 INDEX = "https://raw.githubusercontent.com/argosopentech/argospm-index/main/index.json"
 NAMES = {"en": "English", "es": "Spanish", "fr": "French", "de": "German", "it": "Italian", "pt": "Portuguese", "nl": "Dutch", "pl": "Polish", "uk": "Ukrainian", "ru": "Russian",
          "ja": "Japanese", "zh": "Chinese", "ko": "Korean", "ar": "Arabic", "sv": "Swedish", "fi": "Finnish", "da": "Danish", "nb": "Norwegian", "cs": "Czech", "tr": "Turkish"}
+# every language the Argos index has models for, both ways with English (the page offers these)
+OFFERED = {"ar": "Arabic", "az": "Azerbaijani", "bg": "Bulgarian", "bn": "Bengali", "ca": "Catalan", "cs": "Czech", "da": "Danish", "de": "German", "el": "Greek",
+           "eo": "Esperanto", "es": "Spanish", "et": "Estonian", "eu": "Basque", "fa": "Persian", "fi": "Finnish", "fr": "French", "ga": "Irish", "gl": "Galician",
+           "he": "Hebrew", "hi": "Hindi", "hu": "Hungarian", "id": "Indonesian", "it": "Italian", "ja": "Japanese", "ko": "Korean", "ky": "Kyrgyz", "lt": "Lithuanian",
+           "lv": "Latvian", "ms": "Malay", "nb": "Norwegian", "nl": "Dutch", "pb": "Portuguese (Brazil)", "pl": "Polish", "pt": "Portuguese", "ro": "Romanian",
+           "ru": "Russian", "sk": "Slovak", "sl": "Slovenian", "sq": "Albanian", "sv": "Swedish", "sw": "Swahili", "th": "Thai", "tl": "Tagalog", "tr": "Turkish",
+           "uk": "Ukrainian", "ur": "Urdu", "vi": "Vietnamese", "zh": "Chinese", "zt": "Chinese (traditional)"}
+NAMES = {**OFFERED, **NAMES}
 SENTENCE = re.compile(r"(?<=[.!?¿¡。])\s+")
 MAX_TEXT = 1000
+
+
+def _get(url, path, _step=""):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "MeshFu (translation models)"}), timeout=600) as r, open(path, "wb") as fh:
+        while True:
+            block = r.read(1 << 20)
+            if not block:
+                break
+            fh.write(block)
 
 
 class TranslateError(Exception):
@@ -81,28 +98,32 @@ class Translate:
         self._loaded.pop((a, b), None)
         return a, b
 
-    def fetch(self, langs, say=print, to="en"):
-        """Download the models between `to` and each language, both directions, from the Argos index."""
-        req = urllib.request.Request(INDEX, headers={"User-Agent": "MeshFu (translation models)"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            index = json.loads(r.read())
-        done = []
+    def fetch(self, langs, say=print, to="en", get=None):
+        """Download the models between `to` and each language, both directions, from the Argos index. `get(url, path,
+        step)` fetches one file to a path (the plugin passes MeshFu's own, which reaches only the hosts it was allowed);
+        without it the files are fetched directly (the command line)."""
+        get = get or _get
         os.makedirs(os.path.join(self.dir, "downloads"), exist_ok=True)
+        index_path = os.path.join(self.dir, "downloads", "index.json")
+        get(INDEX, index_path, "Getting the list of models")
+        with open(index_path, encoding="utf-8") as fh:
+            index = json.load(fh)
+        os.remove(index_path)
+        done = []
         for lang in langs:
             for a, b in ((lang, to), (to, lang)):
                 entry = next((p for p in index if p.get("from_code") == a and p.get("to_code") == b), None)
                 if not entry:
                     say("no model for %s to %s" % (a, b))
                     continue
-                url = entry["links"][0]
+                url = next((l for l in entry.get("links") or [] if str(l).startswith("https://")), "")
+                if not url:
+                    say("no download address for %s to %s" % (a, b))
+                    continue
+                step = "%s to %s" % (NAMES.get(a, entry.get("from_name") or a), NAMES.get(b, entry.get("to_name") or b))
                 path = os.path.join(self.dir, "downloads", url.rsplit("/", 1)[1])
                 say("fetching " + url)
-                with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "MeshFu (translation models)"}), timeout=600) as r, open(path, "wb") as fh:
-                    while True:
-                        block = r.read(1 << 20)
-                        if not block:
-                            break
-                        fh.write(block)
+                get(url, path, step)
                 try:
                     done.append(self.add_file(path))
                 except TranslateError:
@@ -110,12 +131,7 @@ class Translate:
                     older = url.rsplit("-", 1)[0] + "-1_0.argosmodel"       # the first release of every pair uses the supported method
                     say("that version is not supported; fetching " + older)
                     path = os.path.join(self.dir, "downloads", older.rsplit("/", 1)[1])
-                    with urllib.request.urlopen(urllib.request.Request(older, headers={"User-Agent": "MeshFu (translation models)"}), timeout=600) as r, open(path, "wb") as fh:
-                        while True:
-                            block = r.read(1 << 20)
-                            if not block:
-                                break
-                            fh.write(block)
+                    get(older, path, step)
                     done.append(self.add_file(path))
                 os.remove(path)
         return done

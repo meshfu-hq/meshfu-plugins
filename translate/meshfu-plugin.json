@@ -2,7 +2,7 @@
   "manifest": 2,
   "id": "translate",
   "name": "Translation",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 2,
   "meshfu": ">=0.99",
   "machine": "any",
@@ -14,7 +14,7 @@
   "kind": ["server", "page"],
   "routes": ["/api/translate"],
   "requires": ["messages:read"],
-  "optional": [],
+  "optional": [{"scope": "internet:fetch@raw.githubusercontent.com,argos-net.com", "why": "fetch language models from the Argos Translate project, from this page"}],
   "options": [
     {"key": "engine", "label": "Engine", "type": "select", "default": "local", "choices": [["local", "On this server (offline)"]]},
     {"key": "auto", "label": "Translate incoming messages automatically", "type": "bool", "default": true, "quick": true},

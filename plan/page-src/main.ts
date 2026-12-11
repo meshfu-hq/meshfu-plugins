@@ -4,9 +4,12 @@ import { mount as svelteMount, unmount as svelteUnmount } from 'svelte'
 import maplibreCss from 'maplibre-gl/dist/maplibre-gl.css?inline'
 import Pane from './Pane.svelte'
 import { nav } from './nav.svelte'
+import { drawShown } from './shown.svelte'
 
 let inst: any = null
 export function register(meshfu: any) {
+  drawShown(meshfu)                                             // saved routes chosen to be shown on the main map
+  meshfu.on('granted', () => drawShown())                       // allowed (or withdrawn) in the Plugin manager
   const go = (to: { lon: number; lat: number; name: string }) => {
     nav.target = nav.from ? { ...to, from: nav.from } : to
     nav.from = null

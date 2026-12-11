@@ -2,7 +2,7 @@
   "manifest": 2,
   "id": "nearby",
   "name": "Nearby",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 2,
   "meshfu": ">=0.99",
   "machine": "any",

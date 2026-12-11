@@ -112,3 +112,17 @@ def test_older_planner_folder_taken_over(tmp_path):
         assert r.status_code == 409 and "Plugin manager" in r.json()["detail"]
     assert (tmp_path / "plugin-data" / "plan" / "site" / "index.html").exists() and not (old / "site").exists()
     assert (tmp_path / "plugin-data" / "plan" / "layers.json").exists()
+
+
+def test_page_map_uses_meshfus_base_maps(tmp_path):
+    """The page's map shows the picture base maps of MeshFu's own map, and opening it asks for nothing not allowed."""
+    cfg = Config(data_dir=str(tmp_path), demo=True, token="tok")
+    with TestClient(create_app(cfg)) as c:
+        a = c.get("/api/plan/about", headers=H).json()
+        assert a["base_maps"] == [] and a["here"] is None
+        assert c.get("/api/paper", headers=H).json() == []
+        osm = c.post("/api/layers", json={"catalog": "osm"}, headers=H).json()
+        c.post("/api/layers", json={"catalog": "lidar-overlay"}, headers=H)             # an overlay is not a base map
+        a = c.get("/api/plan/about", headers=H).json()
+        assert [(b["id"], b["url"]) for b in a["base_maps"]] == [(osm["id"], "/api/layers/%s/{z}/{x}/{y}" % osm["id"])]
+        assert not [x for x in c.get("/api/audit", headers=H).json() if x["what"] == "permission denied" and x["who"] == "plan"]

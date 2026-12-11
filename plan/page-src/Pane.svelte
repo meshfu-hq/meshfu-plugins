@@ -28,6 +28,15 @@
     else if (eng?.job?.step === 'done' && !ready) { about = await api('/api/planner').catch(() => about); if (about?.installed && about?.router) mode = 'planner' }
   }
   engLoad()
+  // what it may do changes in the Plugin manager: look again when told, when the planner's tab is opened, and when
+  // this window comes back into view, so the button never stays grey from an earlier look
+  $effect(() => {
+    const off = meshfu.on('granted', () => engLoad())
+    const back = () => { if (document.visibilityState === 'visible') engLoad() }
+    window.addEventListener('focus', back); document.addEventListener('visibilitychange', back)
+    return () => { off?.(); window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); clearTimeout(engTimer) }
+  })
+  const allow = () => meshfu.open({ permissions: true })        // the Plugin manager, at this plugin's permissions
   async function getPlanner() { if (await attempt(() => api('/api/planner/install', 'POST', { km }))) engLoad() }
   async function moreArea() { if (await attempt(() => api('/api/planner/area', 'POST', { km }))) engLoad() }
   const mb = (n: number) => (n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1048576)) + ' MB')
@@ -61,7 +70,7 @@
 
 <div class="modes">
   <div class="tabs" role="tablist">
-    <button role="tab" aria-selected={mode === 'planner'} class:on={mode === 'planner'} onclick={() => (mode = 'planner')}>Route planner</button>
+    <button role="tab" aria-selected={mode === 'planner'} class:on={mode === 'planner'} onclick={() => { mode = 'planner'; engLoad() }}>Route planner</button>
     <button role="tab" aria-selected={mode === 'routes'} class:on={mode === 'routes'} onclick={() => { mode = 'routes' }}>Saved routes and guidance</button>
     <button role="tab" aria-selected={mode === 'printer'} class:on={mode === 'printer'} onclick={() => (mode = 'printer')}>Map printer</button>
   </div>
@@ -74,7 +83,8 @@
           <p class="small soft">One press fetches everything it needs and runs it on this server: the planner page (BRouter-Web), the route engine (BRouter) with a Java runtime for it (about 65 MB together), and the routing data for the area around the home base (about 30 to 400 MB for each 5-degree square, from brouter.de). After that it works with no internet.</p>
           <div class="row"><label class="small">Area around the home base <select bind:value={km} style="width:auto"><option value={50}>50 km</option><option value={100}>100 km</option><option value={250}>250 km</option><option value={500}>500 km</option></select></label>
             <button class="primary" onclick={getPlanner} disabled={working() || !!eng?.missing?.length || eng?.dark}>{working() ? 'Installing…' : 'Get the route planner'}</button></div>
-          {#if eng?.missing?.length}<p class="small bad">First allow these for Plan and print in the Plugin manager: {eng.missing.join('; ')}.</p>{/if}
+          {#if eng?.missing?.length}<div class="small bad">Plan and print needs these first:<ul>{#each eng.missing as m}<li>{m}</li>{/each}</ul></div>
+            <div class="row"><button onclick={allow}>Allow them…</button><span class="small soft">In the Plugin manager: Plan and print, Permissions…</span></div>{/if}
           {#if eng?.dark}<p class="small bad">MeshFu is dark, so nothing is downloaded.</p>{/if}
           {#if eng?.job && eng.job.step !== 'done'}<p class="small {eng.job.step === 'failed' ? 'bad' : ''}">{eng.job.step === 'failed' ? 'It did not finish: ' + eng.job.error : eng.job.step + (eng.job.total ? ` ${Math.round((100 * eng.job.done) / eng.job.total)}% of ${mb(eng.job.total)}` : eng.job.done ? ` ${mb(eng.job.done)}` : '…')}</p>{/if}
           <p class="small soft">{eng?.credit || ''}. The programs are fixed versions, each checked before it is used.</p>
@@ -82,7 +92,7 @@
         <p class="small soft">Until then, simple routes can be planned under "Saved routes and guidance", including straight-line routes that need no routing server.</p>
       </div>
     {:else}
-      {#if admin && eng && !eng.can_route}<p class="small bad" style="margin:0 0 0.4em">Routes cannot be made until Plan and print may reach the route engine: in the Plugin manager, allow it to open network connections through this server.</p>{/if}
+      {#if admin && eng && !eng.can_route}<p class="small bad" style="margin:0 0 0.4em">Routes cannot be made until Plan and print may reach the route engine (open network connections through this server). <button onclick={allow}>Allow it…</button></p>{/if}
       {#if admin && eng?.installed}
         <details class="small soft" style="margin:0 0 0.4em"><summary>Routing data on this server: {eng.segments.map((x: any) => x.name.replace('.rd5', '')).join(', ')} ({mb(eng.segments.reduce((a: number, x: any) => a + x.bytes, 0))})</summary>
           <div class="row" style="margin-top:0.3em"><label>Add the area around the home base to <select bind:value={km} style="width:auto"><option value={100}>100 km</option><option value={250}>250 km</option><option value={500}>500 km</option><option value={1000}>1,000 km</option></select></label>

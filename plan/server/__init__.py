@@ -76,7 +76,11 @@ def setup(ctx):
             except Exception:
                 return None
 
+    allowed = lambda scope: any(g == scope or g.startswith(scope + "@") or g.startswith(scope + "?") for g in ctx.granted())
+
     def home():
+        if not allowed("location:read"):                            # not asked for, so the audit log is not filled with refusals
+            return None
         try:
             loc = ctx.location()
             return {"lat": loc["lat"], "lon": loc["lon"]} if loc and loc.get("lat") is not None else None
@@ -116,7 +120,21 @@ def setup(ctx):
         """What this server can do for planning and printing (a route engine, a print worker, map tiles, printers), the
         radios that take waypoints, and this server's position (if allowed)."""
         radios = [{"id": r["id"], "label": r.get("label") or r["id"]} for r in ctx.radios() if "send_waypoint" in (r.get("extras") or []) and r.get("state") == "connected"]
-        return dict(maps.about(), tiles_url="/api/layers/server/{z}/{x}/{y}" if conf.tiles else "", tiles_attribution=conf.tiles_attribution, waypoint_radios=radios, here=home())
+        return dict(maps.about(), tiles_url="/api/layers/server/{z}/{x}/{y}" if conf.tiles else "", tiles_attribution=conf.tiles_attribution, waypoint_radios=radios, here=home(),
+                    base_maps=base_maps())
+
+    def base_maps():
+        """The base maps the page's map can show: this server's tile server if it has one, then the picture base maps
+        of MeshFu's own map (Map layers), each through this server."""
+        out = [{"id": "server", "name": "This server's map", "url": "/api/layers/server/{z}/{x}/{y}", "attribution": conf.tiles_attribution}] if conf.tiles else []
+        try:
+            layers = ctx.layers()
+        except Exception:
+            layers = []
+        for l in layers:
+            if l.get("enabled") and l.get("role") == "base" and l.get("type") in P.RASTER and not l.get("weather") and not l.get("vector_layers"):
+                out.append({"id": str(l["id"]), "name": str(l.get("name") or l["id"])[:80], "url": "/api/layers/%s/{z}/{x}/{y}" % l["id"], "attribution": str(l.get("attribution") or "")[:200]})
+        return out
 
     @ctx.router.post("/api/route")
     async def plan(body: dict = Body(...), who=viewer):
@@ -207,7 +225,7 @@ def setup(ctx):
 
     @ctx.router.get("/api/paper")
     async def paper(who=viewer):
-        return await maps.paper_printers()
+        return await maps.paper_printers() if allowed("devices:print") else []
 
     @ctx.router.post("/api/print/files/{name}/paper")
     async def to_paper(name: str, body: dict = Body(...), who=operator):

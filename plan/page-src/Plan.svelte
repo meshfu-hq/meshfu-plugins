@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte'
   import maplibregl from 'maplibre-gl'
   import { nav } from './nav.svelte'
+  import { shown, showOnMap } from './shown.svelte'
   let { mode = 'routes', onEdit, meshfu }: { mode?: 'routes' | 'printer'; onEdit?: (r: any) => void; meshfu: any } = $props()
   const api = (path: string, method = 'GET', body?: any) => meshfu.api(path, method, body)
   const say = (t: string) => meshfu.say(t)
@@ -87,11 +88,35 @@
   const up = (v: number) => (units === 'km' ? Math.round(v) + ' m' : Math.round(v * 3.28084) + ' ft')
   const hm = (s: number) => Math.floor(s / 3600) + ' h ' + Math.round((s % 3600) / 60) + ' min'
 
+  // the base map: this server's own map, or one of the base maps of MeshFu's map (Map layers), the choice kept here
+  let baseId = $state(localStorage.getItem('meshfu-plan-base') || '')
+  const bases = $derived<any[]>(about?.base_maps || [])
+  const baseMap = $derived(bases.find((b) => b.id === baseId) || bases[0])
+  const whole = (u: string) => (u.startsWith('/') ? location.origin + u : u)      // the map library wants whole addresses
+  const baseSource = (b: any): any => ({ type: 'raster', tiles: [whole(b.url)], tileSize: 256, attribution: b.attribution || '' })
   function style(): maplibregl.StyleSpecification {
-    const tiles = about?.tiles_url
-    return { version: 8, sources: tiles ? { base: { type: 'raster', tiles: [tiles], tileSize: 256, attribution: about?.tiles_attribution || '' } } : {},
-      layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#dfe6ec' } }, ...(tiles ? [{ id: 'base', type: 'raster' as const, source: 'base' }] : [])] }
+    const b = baseMap
+    return { version: 8, sources: b ? { base: baseSource(b) } : {},
+      layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#dfe6ec' } }, ...(b ? [{ id: 'base', type: 'raster' as const, source: 'base' }] : [])] }
   }
+  function chooseBase(id: string) {
+    baseId = id; localStorage.setItem('meshfu-plan-base', id)
+    const b = baseMap
+    if (!map || !b) return
+    if (map.getLayer('base')) map.removeLayer('base')
+    if (map.getSource('base')) map.removeSource('base')
+    map.addSource('base', baseSource(b))
+    map.addLayer({ id: 'base', type: 'raster', source: 'base' }, map.getStyle().layers.find((l) => l.id !== 'bg')?.id)   // under the routes
+  }
+  const admin = meshfu.me().role === 'admin'
+  // saved routes in any order of what the list shows: name, length or when saved, either way (kept in this browser)
+  let routeSort = $state(localStorage.getItem('meshfu-plan-route-sort') || 'name:asc')
+  $effect(() => { localStorage.setItem('meshfu-plan-route-sort', routeSort) })
+  const sortedRoutes = $derived.by(() => {
+    const [k, d] = routeSort.split(':'), sign = d === 'desc' ? -1 : 1
+    const v = (r: any) => (k === 'length' ? r.length_m || 0 : k === 'saved' ? r.created || 0 : String(r.name || '').toLowerCase())
+    return [...routes].sort((a, b) => { const x = v(a), y = v(b); return sign * (x < y ? -1 : x > y ? 1 : 0) || String(a.name).localeCompare(String(b.name)) })
+  })
   function drawLine(line: number[][]) {
     if (!map) return
     const data: any = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: line } }
@@ -182,7 +207,16 @@
 </script>
 
 <div class="wrap">
-  <div class="map" bind:this={el}></div>
+  <div class="mapbox">
+    <div class="map" bind:this={el}></div>
+    {#if bases.length > 1}<select class="basepick" value={baseMap?.id} onchange={(e) => chooseBase(e.currentTarget.value)} aria-label="Base map">{#each bases as b (b.id)}<option value={b.id}>{b.name}</option>{/each}</select>{/if}
+    {#if about?.base_maps && !bases.length}
+      <div class="hint"><strong>No base map to show.</strong> This map uses the base maps of MeshFu's own map.
+        {#if admin}Add one under Map layers (OpenStreetMap or OpenTopoMap, for example). <button onclick={() => meshfu.map.openLayers()}>Open Map layers</button>{:else}An administrator can add one under Map layers.{/if}</div>
+    {:else if !routes.length && !stops.length}
+      <div class="hint quiet"><span>No saved routes yet.</span>{#if mode === 'routes' && can} <span>Click the map to add the first stop.</span>{/if}</div>
+    {/if}
+  </div>
   <aside>
     {#if mode === 'routes'}
     <h3>Route</h3>
@@ -292,10 +326,13 @@
     {/if}
 
     <h3>Saved routes</h3>
-    {#each routes as r (r.id)}
-      <div class="row small file"><button class="grow ellipsis link" onclick={() => showRoute(r.id)}>{r.name}</button><span class="soft">{km(r.length_m || 0)}</span>
+    {#if routes.length > 1}<label class="small sortby">Sort <select bind:value={routeSort}><option value="name:asc">Name, A to Z</option><option value="name:desc">Name, Z to A</option><option value="length:asc">Shortest first</option><option value="length:desc">Longest first</option><option value="saved:desc">Newest first</option><option value="saved:asc">Oldest first</option></select></label>{/if}
+    {#if routes.length && !shown.can}<p class="small soft">To show routes on the main map, Plan and print needs permission to draw on the map.{#if admin} <button class="link" onclick={() => meshfu.open({ permissions: true })}>Allow it…</button>{:else} An administrator can allow it.{/if}</p>{/if}
+    {#each sortedRoutes as r (r.id)}
+      <div class="row small file wrap"><button class="grow ellipsis link" onclick={() => showRoute(r.id)}>{r.name}</button><span class="soft">{km(r.length_m || 0)}</span>
+        {#if shown.can}<label class="onmap" title="Show this route on the main map"><input type="checkbox" checked={shown.ids.includes(r.id)} onchange={(e) => showOnMap(r.id, e.currentTarget.checked)} /> On main map</label>{/if}
         {#if can && onEdit && mode === 'routes'}<button onclick={() => onEdit(r)} title="Open this route in the route planner to change it">Edit</button>{/if}
-        {#if can}<button class="danger" onclick={async () => { if (confirm(`Delete the route “${r.name}”?`)) { await attempt(() => api('/api/routes/' + r.id, 'DELETE')); if (shownRoute?.id === r.id) clear(); load() } }}>×</button>{/if}</div>
+        {#if can}<button class="danger" onclick={async () => { if (confirm(`Delete the route “${r.name}”?`)) { await attempt(() => api('/api/routes/' + r.id, 'DELETE')); if (shown.ids.includes(r.id)) showOnMap(r.id, false); if (shownRoute?.id === r.id) clear(); load() } }}>×</button>{/if}</div>
     {:else}<p class="small soft">No saved routes yet.</p>{/each}
   </aside>
 </div>
@@ -309,7 +346,13 @@
   .turns { padding-left: 1.6em; max-height: 16em; overflow-y: auto; margin: 0.3em 0; } .turn { border: 0; background: none; padding: 0; color: var(--accent); text-align: left; }
   :global(.here-dot) { width: 16px; height: 16px; border-radius: 50%; background: #1f6fd0; border: 3px solid #fff; box-shadow: 0 0 0 2px #1f6fd0; }
   .wrap { flex: 1; display: flex; min-width: 0; }
-  .map { flex: 1; min-width: 0; }
+  .mapbox { flex: 1; min-width: 0; position: relative; display: flex; } .map { flex: 1; min-width: 0; }
+  .basepick { position: absolute; top: 10px; left: 10px; width: auto; max-width: 14em; z-index: 2; box-shadow: 0 1px 4px #0004; }
+  .hint { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; max-width: 26em; padding: 0.8em 1em; border-radius: 8px;
+    background: var(--panel); color: var(--ink); border: 1px solid var(--line); box-shadow: 0 2px 10px #0003; text-align: center; }
+  .hint.quiet { top: 14px; transform: translateX(-50%); pointer-events: none; padding: 0.4em 0.8em; }
+  .wrap { flex-wrap: wrap; } .sortby { display: flex; gap: 0.4em; align-items: center; margin: 0; color: var(--ink); } .sortby select { width: auto; flex: 1; }
+  .onmap { display: inline-flex; gap: 0.25em; align-items: center; margin: 0; white-space: nowrap; color: var(--ink); } .onmap input { width: auto; margin: 0; }
   aside { width: 22em; overflow-y: auto; border-left: 1px solid var(--line); background: var(--panel); padding: 0.7em; display: flex; flex-direction: column; gap: 0.45em; }
   h3 { margin: 0.7em 0 0; border-top: 1px solid var(--line); padding-top: 0.6em; } h3:first-child { border: 0; margin-top: 0; padding-top: 0; }
   p { margin: 0; } .num { width: 1.5em; text-align: center; font-weight: 600; } .checks { display: grid; grid-template-columns: 1fr 1fr; } .checks label { margin: 0; color: var(--ink); }

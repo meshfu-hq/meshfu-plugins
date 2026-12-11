@@ -8,13 +8,39 @@
   <select id="age"><option value="1">Heard in the last hour</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option><option value="0">All</option></select>
   <select id="unit"><option value="km">Kilometers</option><option value="mi">Miles</option></select>
 </div>
-<table><thead><tr><th>Node</th><th>Distance</th><th>Bearing</th><th>Heard</th><th>Signal</th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table>
+<p class="small soft">Click a column's heading to sort by it; click again to reverse. ★ marks the nodes starred in the map's node list.</p>
 <p class="soft" id="none"></p>
+<style>
+  th button { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; white-space: nowrap; }
+  th button[aria-sort="ascending"]::after { content: ' ▲'; font-size: 0.75em; }
+  th button[aria-sort="descending"]::after { content: ' ▼'; font-size: 0.75em; }
+  td.star { text-align: center; color: #c89b1d; }
+</style>
 <script>
   const $ = (id) => document.getElementById(id)
   const WIND = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
   const ago = (t) => { if (!t) return 'never'; const s = Date.now() / 1000 - t; return s < 90 ? 'just now' : s < 5400 ? Math.round(s / 60) + ' min' : s < 129600 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' d' }
-  let timer = null
+  // every column sorts: [key, heading, value to sort by, the order a first click gives]
+  const COLS = [
+    ['star', '★', (r) => (r.n.starred ? 0 : 1), 'ascending'],
+    ['name', 'Node', (r) => String(r.n.name || '').toLowerCase(), 'ascending'],
+    ['dist', 'Distance', (r) => r.m, 'ascending'],
+    ['bearing', 'Bearing', (r) => r.b, 'ascending'],
+    ['heard', 'Heard', (r) => -(r.n.heard || 0), 'ascending'],
+    ['signal', 'Signal', (r) => (r.n.snr != null ? -r.n.snr : r.n.hops != null ? 1000 + r.n.hops : 1e9), 'ascending'],
+  ]
+  let sort = { key: 'dist', dir: 'ascending' }, timer = null
+  function heads() {
+    const tr = $('heads'); tr.textContent = ''
+    for (const [key, label, , first] of COLS) {
+      const th = document.createElement('th'), b = document.createElement('button')
+      b.textContent = label; b.title = 'Sort by ' + (key === 'star' ? 'starred' : label.toLowerCase())
+      if (sort.key === key) b.setAttribute('aria-sort', sort.dir)
+      b.onclick = () => { sort = sort.key === key ? { key, dir: sort.dir === 'ascending' ? 'descending' : 'ascending' } : { key, dir: first }; meshfu.store.set('sort', sort); heads(); draw() }
+      th.append(b); tr.append(th)
+    }
+  }
   async function draw() {
     timer = null
     const [here, nodes] = await Promise.all([meshfu.here(), meshfu.nodes()])
@@ -22,11 +48,15 @@
     if (!here) { $('from').textContent = ''; $('none').textContent = 'This server has no position yet. Set one with the 📍 button in the top bar.'; return }
     $('from').textContent = 'Measured from this server (' + here.lat.toFixed(4) + ', ' + here.lon.toFixed(4) + ', from ' + here.source + ').'
     const since = +$('age').value ? Date.now() / 1000 - $('age').value * 3600 : 0, mi = $('unit').value === 'mi'
-    const list = nodes.filter((n) => n.lat != null && !n.mine && (n.heard || 0) >= since).map((n) => ({ n, m: meshfu.distance(here, n), b: meshfu.bearing(here, n) })).sort((a, b) => a.m - b.m)
+    const col = COLS.find((c) => c[0] === sort.key) || COLS[2], by = col[2], dir = sort.dir === 'descending' ? -1 : 1
+    const dist = COLS[2][2]
+    const list = nodes.filter((n) => n.lat != null && !n.mine && (n.heard || 0) >= since).map((n) => ({ n, m: meshfu.distance(here, n), b: meshfu.bearing(here, n) }))
+      .sort((a, b) => { const x = by(a), y = by(b); return (x < y ? -1 : x > y ? 1 : 0) * dir || dist(a) - dist(b) })      // ties: the nearer first
     $('none').textContent = list.length ? '' : 'No nodes with a position were heard in that period.'
     for (const { n, m, b } of list) {
       const tr = document.createElement('tr'), d = mi ? m / 1609.344 : m / 1000
       const cell = (t) => { const td = document.createElement('td'); td.textContent = t; tr.append(td); return td }
+      cell(n.starred ? '★' : '').className = 'star'
       const name = cell(''), a = document.createElement('button')
       a.textContent = 'Map'; a.title = 'Show on the map'; a.onclick = () => meshfu.open({ map: n }); name.append(meshfu.nodeLink(n), ' ', a)
       cell((d < 10 ? d.toFixed(2) : d < 100 ? d.toFixed(1) : Math.round(d)) + (mi ? ' mi' : ' km') + (n.exact ? '' : ' ≈'))
@@ -37,7 +67,11 @@
     }
   }
   const soon = () => { if (!timer) timer = setTimeout(draw, 1500) }
-  meshfu.store.get('unit', meshfu.units === 'metric' ? 'km' : 'mi').then((u) => { $('unit').value = u; draw() })
+  Promise.all([meshfu.store.get('unit', meshfu.units === 'metric' ? 'km' : 'mi'), meshfu.store.get('sort', null)]).then(([u, s]) => {
+    $('unit').value = u
+    if (s && COLS.some((c) => c[0] === s.key) && ['ascending', 'descending'].includes(s.dir)) sort = s
+    heads(); draw()
+  })
   $('age').onchange = draw
   $('unit').onchange = () => { meshfu.store.set('unit', $('unit').value); draw() }
   meshfu.on('node', soon); meshfu.on('location', soon)
