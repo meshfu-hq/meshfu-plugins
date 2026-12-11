@@ -1,0 +1,46 @@
+{
+  "manifest": 2,
+  "id": "safety",
+  "name": "Safety",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/safety",
+  "about": "People looking after each other: I'm OK, need help or pick me up with one press, check-ins with a trip plan, an \"Are you OK?\" sweep, a duress code, net control, geofences, low battery nudges, monthly practice, and cabin and vehicle watch. Everything goes over the mesh to the people you choose",
+  "icon": "🛟",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/safety"
+  ],
+  "requires": [
+    "radios:read",
+    "nodes:read",
+    "messages:read",
+    "contacts:read"
+  ],
+  "optional": [
+    {
+      "scope": "messages:send?rate=lora:60/h,hf:6/h,ip:240/h,other:60/h",
+      "why": "tell the people you choose, ask \"Are you OK?\" and answer"
+    },
+    {
+      "scope": "positions:read@all?precision=exact",
+      "why": "say where someone was last heard, and notice geofences"
+    }
+  ],
+  "uses": [
+    "automation"
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}

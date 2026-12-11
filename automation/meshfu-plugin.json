@@ -2,14 +2,14 @@
   "manifest": 2,
   "id": "automation",
   "name": "Automation",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "api": 2,
   "meshfu": ">=0.99",
   "machine": "any",
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
   "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/automation",
-  "about": "Things MeshFu does by itself: when a message arrives, a node is first heard, enters or leaves an area, or runs low, answer, send, show an alert or notify you outside (e-mail, ntfy, Signal and more through Apprise)",
+  "about": "Things MeshFu does by itself: when a message arrives, a node is first heard, enters or leaves an area, runs low, or a reading such as a temperature goes past a value, answer, send, show an alert or notify you outside (e-mail, ntfy, Signal and more through Apprise)",
   "icon": "🤖",
   "kind": [
     "server",
@@ -43,6 +43,10 @@
     {
       "scope": "location:read",
       "why": "start a new area at this server's position"
+    },
+    {
+      "scope": "metrics:read",
+      "why": "notice readings (a temperature, a voltage) going past a value"
     }
   ],
   "adopts": [
