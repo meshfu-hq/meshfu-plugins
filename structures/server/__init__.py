@@ -7,6 +7,7 @@ import asyncio, json, os, re, tempfile, threading
 from fastapi import Body, HTTPException, Request
 from fastapi.responses import Response
 
+from .gauges import HOSTS as GAUGE_HOSTS, Gauges
 from .kinds import KINDS, LAYERS, US_STATES
 from .nsd import CREDIT, Structures, NSDError
 from .places import Places, PlacesError, TEMPLATE_COLUMNS, _plain
@@ -21,15 +22,20 @@ def setup(ctx):
     viewer, admin = ctx.need("viewer"), ctx.need("admin")
     st = Structures(ctx)
     pl = Places(ctx, st.db_path, st.lock)
+    gauges = Gauges(ctx, lambda host: has("internet:fetch@" + host))
     ctx.structures, ctx.places_store = st, pl          # for tests
     job = {"file": "", "step": "", "done": 0, "total": 0, "error": ""}
     starting = threading.Lock()
 
     def layers():
-        """The map layers, with the sources of what is here as their attribution (offered again when that changes)."""
+        """The map layers, with the sources of what is here as their attribution (offered again when that changes).
+        Every layer is off on the map until someone ticks it. The gauges' layer fetches their latest readings."""
         credit = "; ".join(pl.credits()) or "Places: nothing downloaded yet"
         for lid, (name, color) in LAYERS.items():
-            ctx.overlay(lid, name, "live", shapes=lambda view, l=lid: pl.layer(l, view), color=color, attribution=credit)
+            if lid == "gauges":
+                ctx.overlay(lid, name, "live", shapes=lambda view, c=color: gauges.layer(pl.gauge_rows(view), view, c), color=color, attribution=credit)
+            else:
+                ctx.overlay(lid, name, "live", shapes=lambda view, l=lid: pl.layer(l, view), color=color, attribution=credit)
         ctx.overlay("outlines", "Building outlines (zoom in close)", "live", shapes=lambda view: st.outlines(view), color="#8c8c8c", attribution=CREDIT, minzoom=14)
     layers()
 
@@ -44,7 +50,8 @@ def setup(ctx):
         return False
 
     def can():
-        return {"location": has("location:read"), "places": has("places:read"), "fetch": all(has("internet:fetch@" + h) for h in HOSTS)}
+        return {"location": has("location:read"), "places": has("places:read"), "fetch": all(has("internet:fetch@" + h) for h in HOSTS),
+                "gauges": gauges.can()}
 
     def town(city, state):
         """A town's centre from this server's place names, or None."""
@@ -64,7 +71,16 @@ def setup(ctx):
         """What is here: the USGS states, the place files and lists, the sources with their dates and licences, the
         downloads under way, and what this plugin has been allowed to use."""
         return {"states": st.states(), "job": st.job, "sets": pl.sets(), "credits": pl.credits(), "files_job": job,
-                "dark": ctx.dark(), "can": can(), "kinds": {k: v[0] for k, v in KINDS.items()}}
+                "dark": ctx.dark(), "can": can(), "kinds": {k: v[0] for k, v in KINDS.items()}, "settings": pl.settings(),
+                "has_overture": pl.has_source("overture")}
+
+    @ctx.router.post("/api/structures/settings")
+    def settings(body: dict = Body(...), who=admin):
+        """{"overture": bool}: whether Overture's places are used (off until an administrator chooses)."""
+        out = pl.set_settings(body)
+        layers()
+        ctx.audit("places settings: Overture's places %s" % ("used" if out["overture"] else "not used"), who["name"])
+        return out
 
     # ---- emergency numbers
     @ctx.router.get("/api/structures/numbers")

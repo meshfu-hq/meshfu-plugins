@@ -356,7 +356,7 @@ def read_place_file(blob):
         out.append({"kind": _kind(r.get("kind")), "name": _clean(r.get("name")), "lat": lat, "lon": lon,
                     "phone": "; ".join(phones_of(_clean(r.get("phone"), 120))), "address": _clean(r.get("address"), 300),
                     "website": _site(r.get("website")), "src": src, "as_of": _clean(r.get("as_of"), 20) or about["sources"].get(src, {}).get("as_of", ""),
-                    "er": _flag(r.get("er")), "note": _clean(r.get("note"), 120)})
+                    "er": _flag(r.get("er")), "note": _clean(r.get("note"), 120), "ref": _clean(r.get("ref"), 80)})
     if not out:
         raise PlacesError("That file has no places in it.")
     return about, out
@@ -472,7 +472,26 @@ class Places:
                 CREATE INDEX IF NOT EXISTS places_at ON places (lat, lon);
                 CREATE INDEX IF NOT EXISTS places_set ON places (set_id);
                 CREATE INDEX IF NOT EXISTS points_ll ON points (lat, lon);
+                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
             """)
+            if "ref" not in [r[1] for r in db.execute("PRAGMA table_info(places)")]:
+                db.execute("ALTER TABLE places ADD COLUMN ref TEXT")     # ids (a gauge's) since 1.2.0
+
+    def has_source(self, src):
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM places WHERE src = ? LIMIT 1", (src,)).fetchone() is not None
+
+    # settings: Overture's places are used only when an administrator chooses
+    def settings(self):
+        with self._db() as db:
+            got = dict(db.execute("SELECT key, value FROM settings").fetchall())
+        return {"overture": got.get("overture") == "1"}
+
+    def set_settings(self, body):
+        with self.lock, self._db() as db:
+            if "overture" in body:
+                db.execute("INSERT OR REPLACE INTO settings VALUES ('overture', ?)", ("1" if body["overture"] else "0",))
+        return self.settings()
 
     def _db(self):
         return sqlite3.connect(self.db_path, timeout=30)
@@ -508,9 +527,10 @@ class Places:
         phones = sum(1 for r in rows if r["phone"])
         with self.lock, self._db() as db:
             db.execute("DELETE FROM places WHERE set_id = ?", (set_id,))
-            db.executemany("INSERT INTO places VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+            db.executemany("INSERT INTO places (set_id, src, kind, label, name, lat, lon, phone, address, website, as_of, er, note, approx, ref) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
                 (set_id, r["src"], r["kind"], r.get("label", ""), r["name"], r["lat"], r["lon"], r["phone"], r["address"], r["website"],
-                 r["as_of"], None if r["er"] is None else int(r["er"]), r["note"], int(bool(r.get("approx")))) for r in rows])
+                 r["as_of"], None if r["er"] is None else int(r["er"]), r["note"], int(bool(r.get("approx"))), r.get("ref", "")) for r in rows])
             db.execute("INSERT OR REPLACE INTO sets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (set_id, name, origin, about.get("area", ""), about.get("built", ""), json.dumps(sources), len(rows), phones, time.time(),
                         json.dumps(report) if report is not None else None))
@@ -606,13 +626,14 @@ class Places:
             args = [s - margin, n + margin, w - margin, e + margin]
         out = []
         kinds = list(kinds)
+        only = "" if self.settings()["overture"] else " AND src <> 'overture'"      # Overture's places only when chosen
         with self._db() as db:
-            q = ("SELECT set_id, src, kind, label, name, lat, lon, phone, address, website, as_of, er, note, approx FROM places WHERE kind IN (%s)%s LIMIT %d"
-                 % (",".join("?" * len(kinds)), where, MAX_READ))
-            for set_id, src, kind, label, name, lat, lon, phone, address, website, as_of, er, note, approx in db.execute(q, kinds + args):
+            q = ("SELECT set_id, src, kind, label, name, lat, lon, phone, address, website, as_of, er, note, approx, ref FROM places WHERE kind IN (%s)%s%s LIMIT %d"
+                 % (",".join("?" * len(kinds)), where, only, MAX_READ))
+            for set_id, src, kind, label, name, lat, lon, phone, address, website, as_of, er, note, approx, ref in db.execute(q, kinds + args):
                 out.append({"src": src, "src_name": names.get((set_id, src), src), "kind": kind, "label": label or KINDS.get(kind, ("",))[0],
                             "name": name or "", "lat": lat, "lon": lon, "phone": phone or "", "address": address or "", "website": website or "",
-                            "as_of": as_of or "", "er": None if er is None else bool(er), "note": note or "", "approx": bool(approx)})
+                            "as_of": as_of or "", "er": None if er is None else bool(er), "note": note or "", "approx": bool(approx), "ref": ref or ""})
             codes = usgs_codes(set(kinds))
             cond = "fcode IN (%s)" % ",".join(str(c) for c in codes) if codes else "0"
             if "other" in kinds:
@@ -625,7 +646,7 @@ class Places:
                 town = " ".join(x for x in (city, state_code, zipc) if x)
                 out.append({"src": "usgs", "src_name": USGS_SOURCE["name"], "kind": kind, "label": label, "name": name or "", "lat": lat, "lon": lon,
                             "phone": "", "address": ", ".join(x for x in (address, town) if x), "website": "", "as_of": published or "",
-                            "er": None, "note": "", "approx": False})
+                            "er": None, "note": "", "approx": False, "ref": ""})
         return out
 
     def layer(self, layer, view):
@@ -646,6 +667,18 @@ class Places:
             if len(feats) >= MAX_FEATURES:
                 break
         return {"type": "FeatureCollection", "features": feats}
+
+    def gauge_rows(self, view):
+        """The stream gauges in view, one per id: never matched by name (two gauges on one river have alike names)."""
+        if not view:
+            return []
+        seen, out = set(), []
+        for r in self.records(view, ["gauge"]):
+            key = r["ref"] or "%.5f,%.5f" % (r["lat"], r["lon"])
+            if key not in seen:
+                seen.add(key)
+                out.append(r)
+        return out
 
     def numbers(self, lat, lon, km=40, limit=300):
         """Police, fire, ambulance, hospitals, urgent care and clinics with a phone number, nearest first."""

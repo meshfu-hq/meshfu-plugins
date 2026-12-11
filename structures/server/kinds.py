@@ -12,6 +12,7 @@ KINDS = {
     "urgent_care": ("Urgent care", "hospitals"),
     "clinic": ("Clinic or health center", "clinics"),
     "doctor": ("Doctor's office", "clinics"),
+    "care_home": ("Nursing or care home", "clinics"),
     "pharmacy": ("Pharmacy", "pharmacies"),
     "shelter": ("Shelter", "shelters"),
     "assembly_point": ("Assembly point", "shelters"),
@@ -20,6 +21,24 @@ KINDS = {
     "grocery": ("Grocery store", "groceries"),
     "convenience": ("Convenience store", "groceries"),
     "fuel": ("Fuel", "fuel"),
+    "alt_fuel": ("Propane or other fuel", "fuel"),
+    "ev_charging": ("EV charging", "charging"),
+    "aed": ("Defibrillator (AED)", "equipment"),
+    "emergency_phone": ("Emergency phone", "equipment"),
+    "siren": ("Emergency siren", "equipment"),
+    "lifeguard": ("Lifeguard station", "equipment"),
+    "hydrant": ("Fire hydrant", "hydrants"),
+    "fire_water": ("Water for fire fighting", "hydrants"),
+    "library": ("Library", "community"),
+    "community_center": ("Community center", "community"),
+    "food_bank": ("Food bank or pantry", "community"),
+    "culture": ("Museum, gallery or theater", "community"),
+    "summit": ("Summit", "features"),
+    "gap": ("Gap or pass", "features"),
+    "falls": ("Waterfall", "features"),
+    "spring": ("Spring", "features"),
+    "landmark": ("Landmark", "features"),
+    "gauge": ("Stream gauge", "gauges"),
     "water": ("Drinking water", "water"),
     "town_hall": ("Town office", "government"),
     "post_office": ("Post office", "government"),
@@ -38,7 +57,7 @@ LAYERS = {
     "numbers": ("Emergency numbers", "#d62728"),
     "emergency": ("Police, fire and ambulance", "#b22222"),
     "hospitals": ("Hospitals and urgent care", "#c2185b"),
-    "clinics": ("Clinics and doctors", "#e67e22"),
+    "clinics": ("Clinics, doctors and care homes", "#e67e22"),
     "pharmacies": ("Pharmacies", "#0f8b8d"),
     "shelters": ("Shelters", "#8c564b"),
     "schools": ("Schools", "#1f6fd0"),
@@ -48,13 +67,19 @@ LAYERS = {
     "government": ("Government", "#7b3fb5"),
     "outdoors": ("Outdoors", "#4f7f2a"),
     "other": ("Other places", "#7a6a55"),
+    "equipment": ("Defibrillators, sirens and emergency phones", "#e4002b"),
+    "hydrants": ("Fire hydrants and water points", "#d35400"),
+    "charging": ("EV charging", "#27ae60"),
+    "community": ("Libraries and community places", "#8e44ad"),
+    "features": ("Named features: summits, passes, falls, springs", "#795548"),
+    "gauges": ("Stream gauges (readings when online)", "#0277bd"),
 }
 NUMBER_KINDS = ("police", "fire", "ambulance", "hospital", "urgent_care", "clinic")
 
 # kinds that may be the same place under different names in different sources (a health center that one source calls a
 # clinic and another a doctor's office); everything else is matched only with its own kind
 FAMILY = {"ambulance": "fire", "urgent_care": "health", "hospital": "health", "clinic": "health", "doctor": "health",
-          "college": "school", "convenience": "grocery", "assembly_point": "shelter"}
+          "college": "school", "convenience": "grocery", "assembly_point": "shelter", "alt_fuel": "fuel"}
 
 
 def family(kind):
@@ -96,8 +121,12 @@ def usgs_codes(kinds):
 # which source's value wins when the same place comes from several: a person's own list first, then the current
 # government lists, then OpenStreetMap, then the 2022 HIFLD archive, then USGS (which has no phone numbers). For the
 # position, OpenStreetMap usually marks the building itself; HRSA and CMS positions are from addresses.
-PRIORITY = {"import": 0, "hrsa": 1, "cms": 2, "osm": 3, "hifld": 4, "usgs": 5}
-WHERE_PRIORITY = {"import": 0, "osm": 1, "usgs": 2, "hifld": 3, "hrsa": 4, "cms": 5}
+# Overture's places come after OpenStreetMap's (they are many, and less often checked by people); the newer government
+# lists (NREL's stations, NCES schools, Statistics Canada, GNIS names, the gauges' own services) before it.
+PRIORITY = {"import": 0, "hrsa": 1, "cms": 2, "nrel": 2, "nces": 2, "statcan": 2, "gnis": 2, "nws": 2, "wsc": 2, "osm": 3,
+            "overture": 3.5, "hifld": 4, "usgs": 5}
+WHERE_PRIORITY = {"import": 0, "osm": 1, "nrel": 1.5, "gnis": 1.5, "usgs": 2, "nces": 2.5, "hifld": 3, "statcan": 3.5, "overture": 3.6,
+                  "hrsa": 4, "cms": 5, "nws": 2, "wsc": 2}
 
 
 def source_family(src):

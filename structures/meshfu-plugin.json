@@ -2,14 +2,14 @@
  "manifest": 2,
  "id": "structures",
  "name": "Places",
- "version": "1.1.1",
+ "version": "1.2.0",
  "api": 2,
  "meshfu": ">=0.99",
  "machine": "any",
  "author": "The MeshFu project",
  "license": "GPL-3.0-only",
  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/structures",
- "about": "Police, fire, hospitals, clinics, pharmacies, shelters, schools, groceries, fuel, drinking water and more on the map, with phone numbers where a source has them, and a list of emergency numbers near you. From state place files (HRSA health centers, OpenStreetMap), the USGS National Structures Dataset, and your own lists, including the CMS hospital file. The same place from several sources is shown once. Works offline once downloaded",
+ "about": "Police, fire, hospitals, clinics, pharmacies, shelters, schools, groceries, fuel, drinking water and more on the map, with phone numbers where a source has them, and a list of emergency numbers near you. Also defibrillators, fire hydrants, EV charging, libraries and community places, named summits, passes, falls and springs, and stream gauges with their latest readings when online. From place files for each state or province (OpenStreetMap, HRSA, NCES schools, GNIS names, NREL fuel stations, Statistics Canada, and Overture's places if you choose), the USGS National Structures Dataset, and your own lists, including the CMS hospital file. The same place from several sources is shown once. Works offline once downloaded",
  "icon": "📍",
  "kind": ["server", "page"],
  "routes": ["/api/structures"],
@@ -17,7 +17,8 @@
  "optional": [
   {"scope": "location:read", "why": "list the emergency numbers near this server's own position"},
   {"scope": "places:read", "why": "find a town to list the numbers near, and put a list's rows without a position at their town"},
-  {"scope": "internet:fetch@github.com,objects.githubusercontent.com,release-assets.githubusercontent.com", "why": "download the MeshFu project's place files, from this page"}
+  {"scope": "internet:fetch@github.com,objects.githubusercontent.com,release-assets.githubusercontent.com", "why": "download the MeshFu project's place files, from this page"},
+  {"scope": "internet:fetch@api.waterdata.usgs.gov,api.water.noaa.gov,api.weather.gc.ca", "why": "show stream gauges' latest water level, flow and flood stage (USGS, NOAA, Water Survey of Canada), only for gauges on the map and never while MeshFu is dark"}
  ],
  "depends": [],
  "on": false,

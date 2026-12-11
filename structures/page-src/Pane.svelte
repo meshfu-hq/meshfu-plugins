@@ -24,6 +24,10 @@
     if (running()) timer = setTimeout(load, 2000)
   }
 
+  async function setOverture(on: boolean) {
+    try { await api('/api/structures/settings', 'POST', { overture: on }); load() } catch (e: any) { say(err(e)) }
+  }
+
   // ---- emergency numbers
   const ranges = metric ? [10, 25, 50, 100] : [5, 10, 25, 50]
   let range = $state(25), town = $state<any>(null), useTown = $state(false)
@@ -247,6 +251,14 @@
     {/if}
     {#if data?.job && data.job.step !== 'done'}<p class="small {data.job.step === 'failed' ? 'bad' : ''}">{jobText(data.job)}</p>{/if}
     {#if data?.files_job && fileJobText(data.files_job)}<p class="small {data.files_job.step === 'failed' ? 'bad' : ''}">{fileJobText(data.files_job)}</p>{/if}
+    {#if data?.has_overture}
+      <!-- Overture's places: many shops and services with phone numbers, checked less often by people; off until chosen -->
+      <label class="row small" style="margin-top:0.6em"><input type="checkbox" style="width:auto" checked={!!data.settings?.overture} disabled={!admin}
+        onchange={(e) => setOverture(e.currentTarget.checked)} /> Use Overture's places (shops, pharmacies, clinics and more, with phone numbers)</label>
+      <p class="small soft">Only the places Overture is most sure of are in the place files. They keep Overture's licences (CDLA-Permissive-2.0, Apache-2.0 or CC0-1.0) and hold no OpenStreetMap data.</p>
+    {/if}
+    {#if data?.can?.gauges}<p class="small soft">Stream gauges show their latest water level and flow when MeshFu is online.</p>
+    {:else}<p class="small soft"><span>Stream gauges show their latest readings only when Places may reach the gauge services.</span> <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>{/if}
   </div>
 
   {#if admin}
