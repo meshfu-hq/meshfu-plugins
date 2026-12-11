@@ -66,7 +66,7 @@ class Iface:
         self.sent = []
 
     def sendData(self, data, **kw):
-        self.sent.append((bytes(data), kw))
+        self.sent.append((data.SerializeToString() if hasattr(data, "SerializeToString") else bytes(data), kw))   # as the library does
         return type("P", (), {"id": len(self.sent)})()
 
 
@@ -136,3 +136,24 @@ def test_a_damaged_voice_packet_is_logged():
     finally:
         VV.read_payload = real
     assert any(k == "log" and "voice packet not played" in e["text"] for k, e in events)
+
+
+def test_asking_a_node_for_its_key():
+    # newer firmware refuses a direct message without the other node's public key (PKI_SEND_FAIL_PUBLIC_KEY): "Ask for
+    # its key" sends this radio's details and asks for the node's, which carry its key
+    import threading
+    from meshtastic.protobuf import mesh_pb2
+    iface = Iface()
+    iface.nodes = {"!0000beef": {"channel": 2, "user": {"id": "!0000beef"}}}
+    iface.getMyNodeInfo = lambda: {"user": {"id": "!00001234", "longName": "Base", "shortName": "BS", "hwModel": "HELTEC_V3", "publicKey": base64.b64encode(b"k" * 32).decode()}}
+    d, events = driver(iface)
+    d.lock = threading.RLock()
+    assert "its key" in d.node_tool("nodeinfo", "!0000beef")
+    data, kw = iface.sent[-1]
+    u = mesh_pb2.User(); u.ParseFromString(data)
+    assert (u.long_name, u.public_key, kw["portNum"], kw["wantResponse"], kw["channelIndex"], kw["destinationId"]) == ("Base", b"k" * 32, 4, True, 2, "!0000beef")
+    # the answer: its details with a key
+    kw["onResponse"]({"decoded": {"portnum": "NODEINFO_APP", "user": {"id": "!0000beef", "publicKey": "a2V5"}}})
+    said = [e for k, e in events if k == "tool"][-1]
+    assert said["ok"] and "key has arrived" in said["text"]
+    assert ("nodeinfo", "Ask for its key") in d.node_tools
