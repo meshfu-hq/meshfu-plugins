@@ -104,3 +104,41 @@ def test_a_meshtastic_waypoint_packet_is_read():
     assert (f["wp_id"], f["name"], round(f["lat"], 3), f["icon"], f["deleted"]) == (99, "Hut", 47.0, "🏠", False)
     gone = dict(pkt, decoded={"portnum": "WAYPOINT_APP", "waypoint": {"id": 99}})
     assert [x for x in read_packet(gone, 1)["facts"] if x["fact"] == "waypoint"][0]["deleted"] is True
+
+
+def test_the_meshfu_channel_is_offered_never_in_slot_0_and_shares_no_position(monkeypatch):
+    # docs/MESHFU-CHANNEL.md: on Meshtastic the primary channel's name sets the radio's frequency slot
+    import base64, hashlib, pytest
+    from meshtastic.protobuf import channel_pb2, config_pb2, localonly_pb2
+    from mfdrv_meshtastic import meshtastic_driver as MD
+    from meshfu.drivers.base import RadioError
+    key = hashlib.sha256(b"#meshfu").digest()[:16]
+    assert MD.MeshtasticDriver.known_channels[0][:2] == ("MeshFu", base64.b64encode(key).decode())
+
+    class Node:
+        def __init__(self):
+            self.channels = [channel_pb2.Channel(index=i, role=1 if i == 0 else 0) for i in range(MD.MAX_CHANNELS)]
+            self.localConfig = localonly_pb2.LocalConfig()
+            self.localConfig.lora.use_preset = True
+            self.localConfig.lora.modem_preset = config_pb2.Config.LoRaConfig.ModemPreset.Value("LONG_FAST")
+            self.written = []
+
+        def writeChannel(self, i):
+            self.written.append(i)
+    node = Node()
+    d = MD.MeshtasticDriver("tcp:127.0.0.1:4403", lambda *a: None)
+    d.iface = type("I", (), {"localNode": node})()
+    d.state = "connected"
+    import threading
+    d.lock = threading.RLock()                      # made by start(), which a stand-in skips
+    monkeypatch.setattr(MD.time, "sleep", lambda s: None)
+    b64 = base64.b64encode(key).decode()
+    with pytest.raises(RadioError, match="slot 0"):
+        d.set_channel(0, "MeshFu", b64)
+    assert node.written == [] and node.channels[0].settings.name == ""
+    out = d.set_channel(1, "MeshFu", b64)
+    one = next(c for c in out if c["index"] == 1)
+    assert one["used"] and one["name"] == "MeshFu" and one["key_b64"] == b64 and one["precision"] == 0 and not one["private"]
+    # any other new channel keeps the usual default
+    out = d.set_channel(2, "Team", base64.b64encode(b"\x07" * 16).decode())
+    assert next(c for c in out if c["index"] == 2)["precision"] == MD.MeshtasticDriver.DEFAULT_PRECISION

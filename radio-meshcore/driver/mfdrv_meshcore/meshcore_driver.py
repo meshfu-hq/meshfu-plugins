@@ -102,7 +102,10 @@ class MeshCoreDriver(Driver):
     actions = (("advert", "Send advert"), ("advert_flood", "Send advert (flood)"), ("sync_clock", "Set the radio's clock from the server"), ("reboot", "Restart the radio"))
     backup_parts = (("identity", "Name and identity key"), ("channels", "Channels and keys"), ("contacts", "Contacts"), ("radio", "Radio settings"))
     known_channels = (("Public", base64.b64encode(PUBLIC_KEY).decode(),
-                       "The channel every MeshCore radio starts with. Its key is published, so anyone with MeshCore can read it."),)
+                       "The channel every MeshCore radio starts with. Its key is published, so anyone with MeshCore can read it."),
+                      # the MeshFu channel: a hashtag channel, so any MeshCore app that joins "#meshfu" has the same key
+                      ("#meshfu", base64.b64encode(hashtag_key("#meshfu")).decode(),
+                       "The MeshFu channel: open to everyone who uses MeshFu, and to anyone who joins #meshfu in a MeshCore app."))
     def start(self):
         self.kind = parse_conn(self.conn)
         self.mc, self._channels, self._stopping = None, None, False
