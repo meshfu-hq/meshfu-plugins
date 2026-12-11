@@ -1,0 +1,54 @@
+{
+  "manifest": 2,
+  "id": "teams",
+  "name": "Teams and incidents",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/teams",
+  "about": "A status board for people, vehicles and teams; the ICS-205 radio plan, ICS-213 messages and ICS-214 activity log of an incident, sent over the mesh and printed; and START triage tags",
+  "icon": "🦺",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/teams"
+  ],
+  "requires": [
+    "radios:read",
+    "nodes:read",
+    "map:draw"
+  ],
+  "optional": [
+    {
+      "scope": "positions:read",
+      "why": "show where each member of the board is, from the node that is theirs"
+    },
+    {
+      "scope": "messages:read",
+      "why": "read status, check-ins, ICS-213 messages and triage tags sent over the mesh, on the radios and channels you choose"
+    },
+    {
+      "scope": "messages:send?rate=lora:20/h,hf:6/h,ip:120/h,other:20/h",
+      "why": "send ICS-213 messages and triage tags, and answer status messages"
+    },
+    {
+      "scope": "contacts:read",
+      "why": "link members of the board to your contacts and their nodes"
+    },
+    {
+      "scope": "incidents:read",
+      "why": "start from an emergency report, and log the reports heard during an incident"
+    }
+  ],
+  "uses": [
+    "handhelds"
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false
+}
