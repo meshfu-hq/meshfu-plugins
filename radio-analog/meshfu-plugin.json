@@ -1,0 +1,154 @@
+{
+ "manifest": 2,
+ "id": "radio-analog",
+ "name": "Analog radio",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99.1",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-analog",
+ "about": "An analog radio on the server's sound card, keyed by a radio interface: it speaks text messages and carries voice in voice bridges, under your license",
+ "icon": "📻",
+ "kind": [
+  "driver"
+ ],
+ "depends": [],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false,
+ "protocols": {
+  "analog": {
+   "name": "Analog radio (sound card)",
+   "prefix": "fm",
+   "module": "mfdrv_analog.analog",
+   "class": "AnalogDriver",
+   "settings": [
+    {
+     "key": "licensed",
+     "label": "I am licensed to transmit with this radio on its frequency",
+     "kind": "bool",
+     "section": "License",
+     "default": false,
+     "hint": "MeshFu does not tune the radio and cannot check its frequency. It transmits only with this ticked, and with station identification switched on for the radio with your call sign."
+    },
+    {
+     "key": "frequency",
+     "label": "Frequency",
+     "kind": "text",
+     "section": "License",
+     "default": "",
+     "hint": "Such as 146.520 MHz: for the log and the radio's name. Set the radio to it yourself."
+    },
+    {
+     "key": "ptt",
+     "label": "The radio is keyed by",
+     "kind": "choice",
+     "section": "Keying",
+     "default": "cm108",
+     "choices": [
+      [
+       "cm108",
+       "A USB radio interface (CM108 sound chip)"
+      ],
+      [
+       "rts",
+       "A serial port's RTS line"
+      ],
+      [
+       "dtr",
+       "A serial port's DTR line"
+      ],
+      [
+       "vox",
+       "The radio's own VOX"
+      ]
+     ],
+     "hint": "Not used with the stand-in sound card, which keys nothing."
+    },
+    {
+     "key": "ptt_port",
+     "label": "Keying device",
+     "kind": "text",
+     "section": "Keying",
+     "default": "",
+     "hint": "/dev/hidraw0 for a USB radio interface, /dev/ttyUSB0 for a serial port."
+    },
+    {
+     "key": "cm108_pin",
+     "label": "GPIO pin (USB radio interface)",
+     "kind": "number",
+     "section": "Keying",
+     "default": 3,
+     "min": 1,
+     "max": 8,
+     "hint": "Most interfaces key on pin 3."
+    },
+    {
+     "key": "invert",
+     "label": "Key with the line low",
+     "kind": "bool",
+     "section": "Keying",
+     "default": false,
+     "hint": "For interfaces that key when the line or pin is off."
+    },
+    {
+     "key": "input_device",
+     "label": "Sound device for listening",
+     "kind": "text",
+     "section": "Sound",
+     "default": "",
+     "hint": "Empty: the same as the radio's sound device."
+    },
+    {
+     "key": "squelch",
+     "label": "Loudness heard as voice (percent)",
+     "kind": "number",
+     "section": "Sound",
+     "default": 8,
+     "min": 1,
+     "max": 100,
+     "hint": "Sound from the radio louder than this is voice heard. Raise it if hiss is heard as voice; with the radio's own squelch closed, a low value is fine."
+    },
+    {
+     "key": "tx_delay_ms",
+     "label": "Time for the transmitter to come up (ms)",
+     "kind": "number",
+     "section": "Sound",
+     "default": 250,
+     "min": 0,
+     "max": 1000
+    },
+    {
+     "key": "tail_ms",
+     "label": "Time held after the sound (ms)",
+     "kind": "number",
+     "section": "Sound",
+     "default": 150,
+     "min": 0,
+     "max": 1000
+    },
+    {
+     "key": "max_tx_s",
+     "label": "Longest transmission (seconds)",
+     "kind": "number",
+     "section": "Sound",
+     "default": 60,
+     "min": 5,
+     "max": 60,
+     "hint": "The transmitter is let go after this, whatever is still being sent."
+    },
+    {
+     "key": "voice",
+     "label": "Speaking voice",
+     "kind": "text",
+     "section": "Sound",
+     "default": "en-us",
+     "hint": "An espeak-ng voice, such as en-us, en-gb, fr or es."
+    }
+   ]
+  }
+ }
+}

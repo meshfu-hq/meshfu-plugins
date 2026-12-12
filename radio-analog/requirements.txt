@@ -1,0 +1,1 @@
+# no dependencies beyond MeshFu (pyserial comes with it); a real sound card needs aplay and arecord (alsa-utils), speech needs espeak-ng
