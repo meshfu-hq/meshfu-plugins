@@ -4,6 +4,7 @@
 <!-- needs: places location -->
 <h2>Municipality locator</h2>
 <p class="small soft" id="from"></p>
+<p id="in" style="margin:0.2em 0 0.6em"></p>
 <div class="row" style="margin-bottom:0.8em"><input id="q" class="grow" placeholder="Find a municipality by name" aria-label="Find a municipality by name"><select id="unit" style="width:auto"><option value="km">km</option><option value="mi">mi</option></select></div>
 <h3 id="title" style="font-size:1em"></h3>
 <table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table>
@@ -64,6 +65,18 @@
     const q = $('q').value.trim()
     here = await meshfu.here()
     $('from').textContent = here ? 'Measured from this server (' + here.lat.toFixed(4) + ', ' + here.lon.toFixed(4) + ').' : 'This server has no position, so distances cannot be shown. You can still search by name.'
+    // which municipality the server is in: by its boundary where boundaries are here, else the nearest place (said so)
+    $('in').textContent = ''
+    if (here && meshfu.places.at) meshfu.places.at({ lat: here.lat, lon: here.lon }).then((at) => {
+      if (!at || !at.name) return
+      const say = (text, cls) => { const e = document.createElement(cls === 'b' ? 'strong' : 'span'); if (cls && cls !== 'b') e.className = cls; e.textContent = text; return e }
+      const name = say(at.name + (at.kind ? ' ' + at.kind : '') + (at.admin ? ', ' + at.admin : ''), 'b')
+      name.setAttribute('translate', 'no')
+      if (at.by === 'boundary') $('in').append(say('This server is in:'), ' ', name)
+      else $('in').append(say('The nearest place to this server is:'), ' ', name, document.createElement('br'),
+        say('Near a boundary the server may be in the neighboring municipality.', 'small soft'), ' ',
+        say('An administrator can fetch the boundaries under Admin, Place names.', 'small soft'))
+    }).catch(() => {})
     try {
       if (q.length >= 2) list(await meshfu.places.find(q, here), 'Places matching “' + q + '”', 'No matching place names are stored on this server.')
       else if (here) list(await meshfu.places.near({ lat: here.lat, lon: here.lon, limit: 25, km: 150 }), 'Nearest places', 'No place names are stored for this area. An administrator can add them (see Admin, Place names).')
