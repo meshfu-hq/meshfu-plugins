@@ -347,6 +347,15 @@ class Safety:
     def circles_of(self, pid):
         return [c for c in self.conf()["circles"] if pid is not None and pid in c["members"]]
 
+    def circles_for(self, account):
+        """The circles an account's contact is in, with their members and channel (for MeshFu's simplified levels)."""
+        out = []
+        for c in self.circles_of(self.contact_of(account)):
+            ch = c.get("channel")
+            out.append({"id": c["id"], "name": c["name"], "members": [int(m) for m in c["members"]],
+                        "channel": {"radio": ch["radio"], "index": int(ch["index"])} if isinstance(ch, dict) and ch.get("radio") else None})
+        return out
+
     def default_circle(self, account, pid=None):
         p = self.profile(account)
         if p["circle"] and self.circle(p["circle"]):
