@@ -218,3 +218,59 @@ def test_a_service_that_says_slow_down_is_waited_for(monkeypatch):
     d.online(T.aircraft_rows)
     assert slept == [120] and states[-1][0] == "error" and "slow down" in states[-1][1]
     assert "/lat/42.35/lon/-71.05/" in seen[0].full_url and seen[0].get_header("User-agent").startswith("MeshFu/")
+
+
+def test_an_online_source_waits_for_its_position_as_a_starting_radio_and_says_where_to_give_it():
+    """Seen on a real install: the source said to set it to follow the server in "its menu, Position", which there is
+    not, and MeshFu passed nothing to a radio that was not connected, so the position could never reach it. While it
+    waits it is "connecting" (MeshFu passes the server's position to a starting radio) and names the place in the page;
+    with the position it goes on."""
+    import threading
+    said = []
+    d = T.AdsbDriver("adsb:online:adsb.lol", lambda kind, data: said.append((kind, data)), {})
+    d.kind, d.addr = d.parse("adsb:online:adsb.lol")
+    table, d.version = T.services()
+    d.svc, d.center, d.alive = table[d.protocol][d.addr], None, True
+    asked = []
+    d.limits = lambda: (3600, 100)
+    t = threading.Thread(target=lambda: d.online(lambda body: asked.append(body) or []), daemon=True)
+    orig_sleep = T.time.sleep
+    T.time.sleep = lambda s: orig_sleep(0.02)
+    try:
+        t.start()
+        orig_sleep(0.15)
+        status = [x for k, x in said if k == "status"][-1]
+        assert status["state"] == "connecting" and "Server location" in status["error"] and "Keep updated" in status["error"] and "menu" not in status["error"]
+        from meshfu.drivers.host import RadioProc
+        assert "set_position" in RadioProc.WHILE_STARTING                         # MeshFu hands it over in that state
+        d.set_position(44.26, -72.57)
+        assert d.center == (44.25, -72.55)                                        # rounded, as before
+    finally:
+        d.alive = False
+        T.time.sleep = orig_sleep
+
+
+def test_direction_and_speed_as_reported_or_worked_out():
+    """Each sighting says which way the aircraft or ship is going and how fast: as the source reports it, and what the
+    source leaves out worked out from where it was last seen (said so). Nothing is made up from too little: a first
+    sighting, a move of a few metres, or a gap of a quarter of an hour tell nothing."""
+    now = 1_000_000.0
+    here = (44.3000, -72.5000)
+    assert T.motion({"track": 245.0, "speed_kn": 120.0}, None, now, here) == (245.0, round(120 * T.KNOT, 2), "reported")
+    assert T.motion({"heading": 90, "speed_kn": 0}, None, now, here) == (90, 0.0, "reported")              # a ship at anchor
+    assert T.motion({"track": 360, "heading": 511, "speed_kn": 5}, None, now, here)[0] is None              # "not available" is not a direction
+    assert T.motion({}, None, now, here) == (None, None, None)                                              # a first sighting with nothing reported
+    north = (44.3000 + 0.01, -72.5000)                                                                       # about 1.1 km north, a minute later
+    course, speed, how = T.motion({}, (now - 60, here), now, north)
+    assert how == "worked out" and abs(course - 0) < 1 and 17 < speed < 20                                   # about 18.5 m/s
+    course, speed, how = T.motion({"speed_kn": 30.0}, (now - 60, here), now, (44.3000, -72.5000 + 0.01))     # speed reported, direction worked out
+    assert how == "worked out" and abs(course - 90) < 1 and speed == round(30 * T.KNOT, 2)
+    assert T.motion({}, (now - 60, here), now, (44.30001, -72.5)) == (None, None, None)                      # a metre: nothing to tell
+    assert T.motion({}, (now - 3600, here), now, north) == (None, None, None)                                # too long ago
+    # as the driver passes it on: with the position, every time (so an old direction does not stay)
+    said = []
+    d = T.AdsbDriver("adsb:sbs:host:30003", lambda kind, data: said.append(data))
+    d.named, d.last, d.hw, d.role = {}, {}, "ADS-B", "aircraft"
+    d.tell("abc123", "TEST1", 44.3, -72.5, 3000, None, {"track": 245.0, "speed_kn": 120.0})
+    pos = next(f for f in said[-1]["facts"] if f["fact"] == "position")
+    assert (pos["course"], pos["motion"]) == (245.0, "reported") and abs(pos["speed"] - 61.73) < 0.01

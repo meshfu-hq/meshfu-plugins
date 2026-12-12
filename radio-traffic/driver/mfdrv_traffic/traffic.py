@@ -47,6 +47,35 @@ def aircraft_rows(doc):
     return out
 
 
+KNOT = 0.514444                    # metres a second
+
+
+def _bearing(a, b):
+    """The direction from a to b, in degrees from true north."""
+    la1, la2, dlon = math.radians(a[0]), math.radians(b[0]), math.radians(b[1] - a[1])
+    y, x = math.sin(dlon) * math.cos(la2), math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(dlon)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
+def motion(extra, seen, now, here):
+    """Which way an aircraft or ship is going and how fast: (degrees from true north, metres a second, how known).
+    As the source reports them (track or course over ground, else heading; ground speed in knots). What the source
+    leaves out is worked out from where it was last seen here, when that was between 5 seconds and 15 minutes ago and
+    at least 50 m away; then how is "worked out". (None, None, None) when neither tells anything."""
+    course = next((extra[k] for k in ("track", "heading") if isinstance(extra.get(k), (int, float)) and 0 <= extra[k] < 360), None)
+    knots = extra.get("speed_kn") if isinstance(extra.get("speed_kn"), (int, float)) and 0 <= extra["speed_kn"] < 5000 else None
+    how = "reported" if course is not None or knots is not None else None
+    if (course is None or knots is None) and seen and 5 <= now - seen[0] <= 900:
+        went = _moved(seen[1], here)
+        if went >= 50:
+            if course is None:
+                course = round(_bearing(seen[1], here), 1)
+            if knots is None:
+                knots = went / (now - seen[0]) / KNOT
+            how = "worked out"
+    return course, (None if knots is None else round(knots * KNOT, 2)), how
+
+
 def _num(v):
     try:
         return float(v)
@@ -151,7 +180,9 @@ class _Feed(Driver):
         svc = self.svc
         while self.alive:
             if not self.center:
-                self.set_state("connecting", "Waiting for the home base: set this source to follow the server (its menu, Position).")
+                # (the page offers it there for a source in this state; it was offered only to connected radios, so a source
+                # waiting for its position could never be given one)
+                self.set_state("connecting", "Waiting for a position. In Server location (the pin in the top bar), under Radios, press Keep updated for this source.")
                 time.sleep(5)
                 continue
             every, radius = self.limits()
@@ -197,9 +228,11 @@ class _Feed(Driver):
             facts.append({"fact": "node", "node_id": tid, "long_name": name or tid.upper(), "short_name": (name or tid)[:4].upper(), "hw": str(kind or self.hw)[:24], "role": self.role, "rssi": level})
         seen = self.last.get(tid)
         if not seen or (now - seen[0] >= EVERY_S and _moved(seen[1], (lat, lon)) >= MOVED_M) or now - seen[0] >= 300:
+            course, speed, how = motion(extra, seen, now, (lat, lon))
             self.last[tid] = (now, (lat, lon))
             facts.append({"fact": "node", "node_id": tid, "rssi": level})
-            facts.append({"fact": "position", "node_id": tid, "lat": lat, "lon": lon, "alt": alt, "precision": 32})
+            facts.append({"fact": "position", "node_id": tid, "lat": lat, "lon": lon, "alt": alt, "precision": 32,
+                          "course": course, "speed": speed, "motion": how})
             if extra:
                 facts.append({"fact": "metric", "node_id": tid, "values": extra})
         if facts:
