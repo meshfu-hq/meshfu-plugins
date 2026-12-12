@@ -5,6 +5,8 @@ Other plugins that list safety in their manifest's uses may call, for an account
       state "ok" | "help" | "pickup": one press, as the page's buttons (answers an open sweep, OK checks in)
   safety.me(account)        the account's circle, its open check-in and the sweeps asking it (what a page's strip shows)
   safety.board(account)     the latest state of each person in the account's circles
+  safety.circles(account)   the circles the account's contact is in: [{id, name, members: [contact ids], channel:
+                            {radio, index} or None}] (MeshFu uses it for an adult account's conversations and people)
 MeshFu's own pages use the same through /api/safety (below)."""
 from fastapi import Body, HTTPException, Response
 
@@ -31,6 +33,7 @@ def setup(ctx):
               s.status(as_viewer(account), state, circle=circle, lat=lat, lon=lon, note=note, code=code, drill=drill, how="app"))
     ctx.offer("me", lambda account: s.bar(as_viewer(account)))
     ctx.offer("board", lambda account: s.view(as_viewer(account))["board"])
+    ctx.offer("circles", lambda account: s.circles_for(str(account)))
 
     @ctx.router.get("/api/safety")
     def view(who=viewer):
