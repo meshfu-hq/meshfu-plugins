@@ -75,7 +75,7 @@ class Routes:
 
     def __init__(self, fetch, clock=time.time):
         self.fetch, self.clock = fetch, clock
-        self.airlines, self.airports = {}, {}  # code -> (until, {call sign: [airport codes]}); two letters -> (until, {code: name})
+        self.airlines, self.airports = {}, {}  # code -> (until, {call sign: [airport codes]}); two letters -> (until, {code: what is known of it})
 
     def _file(self, kept, key, path, read):
         have = kept.get(key)
@@ -90,15 +90,31 @@ class Routes:
         return rows
 
     def airport(self, code):
+        """What the files say of an airport: {name, place (its city), country (two letters), at ([lat, lon])}, each
+        only when known; {} for an airport the files do not have."""
         code = str(code or "").upper()
         if not CODE.match(code):
-            return ""
-        rows = self._file(self.airports, code[:2], "airports/schema-01/%s/%s.csv" % (code[0], code[:2]),
-                          lambda rows: {str(r.get("Code") or r.get("ICAO") or "").upper(): " ".join(str(r.get("Name") or "").split())[:80] for r in rows})
-        return rows.get(code, "")
+            return {}
+
+        def read(rows):
+            out = {}
+            for r in rows:
+                one = {"name": " ".join(str(r.get("Name") or "").split())[:80], "place": " ".join(str(r.get("Location") or "").split())[:60],
+                       "country": str(r.get("CountryISO2") or "").strip().upper()[:2]}
+                try:
+                    lat, lon = float(r.get("Latitude")), float(r.get("Longitude"))
+                    if -90 <= lat <= 90 and -180 <= lon <= 180 and (lat or lon):
+                        one["at"] = [round(lat, 4), round(lon, 4)]
+                except (TypeError, ValueError):
+                    pass
+                out[str(r.get("Code") or r.get("ICAO") or "").upper()] = {k: v for k, v in one.items() if v}
+            return out
+        return self._file(self.airports, code[:2], "airports/schema-01/%s/%s.csv" % (code[0], code[:2]), read).get(code, {})
 
     def lookup(self, callsign):
-        """{from, from_name, to, to_name, via} for a call sign, or None when the files know no such flight."""
+        """Where a flight comes from and is going, by its call sign, or None when the files know no such flight:
+        {from, to} (airport codes) and, for each end where the files have it, _name, _place (the city), _country (two
+        letters) and _at ([lat, lon]); via and via_names for the stops between."""
         key = flight_key(callsign)
         if not key:
             return None
@@ -107,9 +123,13 @@ class Routes:
         stops = rows.get(key[1]) or []
         if len(stops) < 2:
             return None
-        out = {"from": stops[0], "from_name": self.airport(stops[0]), "to": stops[-1], "to_name": self.airport(stops[-1]), "source": "looked up"}
+        out = {"from": stops[0], "to": stops[-1], "source": "looked up"}
+        for end, code in (("from", stops[0]), ("to", stops[-1])):
+            for k, v in self.airport(code).items():
+                out[end + "_" + k] = v
         if len(stops) > 2:
             out["via"] = stops[1:-1][:4]
+            out["via_names"] = [(lambda a: a.get("place") or a.get("name") or c)(self.airport(c)) for c in out["via"]]
         return out
 
 

@@ -13,11 +13,13 @@
   th button { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; white-space: nowrap; }
   th[aria-sort="ascending"] button::after { content: ' ▲'; font-size: 0.75em; }
   th[aria-sort="descending"] button::after { content: ' ▼'; font-size: 0.75em; }
+  .herein { font-weight: 600; white-space: nowrap; } .herein::before { content: '● '; }
 </style>
 <script>
   const $ = (id) => document.getElementById(id)
   const WIND = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
   let here = null, timer = null, shown = { places: [], title: '', empty: '' }
+  let within = null                                    // the municipality the server is inside, when a boundary says so
   // every column sorts, either way: [key, heading, value to sort by, the way a first click takes]; empty values go last,
   // and places without a distance (no position here) keep the order they were found in
   const COLS = [
@@ -56,6 +58,11 @@
       const first = td(); first.append(b)
       const more = document.createElement('span'); more.className = 'small soft'
       more.textContent = ' ' + [p.kind, p.admin, p.country].filter(Boolean).join(', '); first.append(more)
+      // the list is by distance to each place's center, so the nearest is not always where the server is: say which one is
+      if (within && p.name === within.name && (p.kind || '') === (within.kind || '') && (p.admin || '') === (within.admin || '')) {
+        const mark = document.createElement('span'); mark.className = 'small herein'; mark.textContent = 'This server is here'
+        first.append(' ', mark)
+      }
       if (p.km != null) { const d = mi ? p.km / 1.609344 : p.km; td().textContent = (d < 10 ? d.toFixed(1) : Math.round(d)) + (mi ? ' mi' : ' km'); td().textContent = p.bearing + '° ' + WIND[Math.round(p.bearing / 22.5) % 16] }
       else { td(); td() }
       rows.append(tr)
@@ -66,9 +73,10 @@
     here = await meshfu.here()
     $('from').textContent = here ? 'Measured from this server (' + here.lat.toFixed(4) + ', ' + here.lon.toFixed(4) + ').' : 'This server has no position, so distances cannot be shown. You can still search by name.'
     // which municipality the server is in: by its boundary where boundaries are here, else the nearest place (said so)
-    $('in').textContent = ''
+    $('in').textContent = ''; within = null
     if (here && meshfu.places.at) meshfu.places.at({ lat: here.lat, lon: here.lon }).then((at) => {
       if (!at || !at.name) return
+      if (at.by === 'boundary') { within = at; list(shown.places, shown.title, shown.empty) }
       const say = (text, cls) => { const e = document.createElement(cls === 'b' ? 'strong' : 'span'); if (cls && cls !== 'b') e.className = cls; e.textContent = text; return e }
       const name = say(at.name + (at.kind ? ' ' + at.kind : '') + (at.admin ? ', ' + at.admin : ''), 'b')
       name.setAttribute('translate', 'no')

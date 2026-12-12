@@ -282,8 +282,9 @@ def test_where_a_flight_comes_from_and_goes_to_from_the_public_route_files():
     do not know, a private flight, and a file that cannot be fetched give nothing, and nothing is fetched with the option off."""
     files = {
         T.STANDING + "routes/schema-01/B/BAW-all.csv": "\ufeffCallsign,Code,Number,AirlineCode,AirportCodes\nBAW1,BAW,1,BAW,EGLL-KJFK\nBAW117,BAW,117,BAW,EGLL-KJFK\nBAW15,BAW,15,BAW,EGLL-WSSS-YSSY\n",
-        T.STANDING + "airports/schema-01/E/EG.csv": "Code,Name,ICAO,IATA\nEGLL,London Heathrow Airport,EGLL,LHR\n",
-        T.STANDING + "airports/schema-01/K/KJ.csv": "Code,Name,ICAO,IATA\nKJFK,John F Kennedy International Airport,KJFK,JFK\n",
+        T.STANDING + "airports/schema-01/E/EG.csv": "Code,Name,ICAO,IATA,Location,CountryISO2,Latitude,Longitude,AltitudeFeet\nEGLL,London Heathrow Airport,EGLL,LHR,London,GB,51.470600,-0.461941,83\n",
+        T.STANDING + "airports/schema-01/K/KJ.csv": "Code,Name,ICAO,IATA\nKJFK,John F Kennedy International Airport,KJFK,JFK\n",       # an older file: the name alone
+        T.STANDING + "airports/schema-01/W/WS.csv": "Code,Name,ICAO,IATA,Location,CountryISO2,Latitude,Longitude,AltitudeFeet\nWSSS,Singapore Changi Airport,WSSS,SIN,Singapore,SG,1.35019,103.994003,22\n",
     }
     asked = []
 
@@ -295,11 +296,13 @@ def test_where_a_flight_comes_from_and_goes_to_from_the_public_route_files():
     assert T.flight_key("baw0117 ") == ("BAW", "BAW117") and T.flight_key("N123AB") is None and T.flight_key("") is None
     r = T.Routes(fetch)
     got = r.lookup("BAW117")
-    assert got == {"from": "EGLL", "from_name": "London Heathrow Airport", "to": "KJFK", "to_name": "John F Kennedy International Airport", "source": "looked up"}
+    # each end with what the files say of its airport: the name, the city, the country and where it is
+    assert got == {"from": "EGLL", "from_name": "London Heathrow Airport", "from_place": "London", "from_country": "GB", "from_at": [51.4706, -0.4619],
+                   "to": "KJFK", "to_name": "John F Kennedy International Airport", "source": "looked up"}
     n = len(asked)
     assert r.lookup("BAW1")["to"] == "KJFK" and len(asked) == n                       # the airline's file and the airports are kept
     far = r.lookup("BAW15")
-    assert (far["from"], far["to"], far["via"]) == ("EGLL", "YSSY", ["WSSS"]) and far["to_name"] == ""    # an airport file that is not there: the code alone
+    assert (far["from"], far["to"], far["via"], far["via_names"]) == ("EGLL", "YSSY", ["WSSS"], ["Singapore"]) and "to_name" not in far    # an airport file that is not there: the code alone
     assert r.lookup("BAW9999") is None and r.lookup("N123AB") is None
     assert r.lookup("DLH400") is None and r.lookup("DLH401") is None and asked.count(T.STANDING + "routes/schema-01/D/DLH-all.csv") == 1   # not asked for again at once
     # the driver: nothing is looked up unless the option is on
