@@ -300,8 +300,10 @@ class Games:
             raise GameError("Choose a node to play against.")
         if kind == "chess":
             Chess._board(Chess.new())               # say now, not at the first move, that the rules library is missing
+        # sent first: a refused send (over the limit, radio not connected) leaves no invitation shown as sent, and the game
+        # already going with that node stays as it was
+        await self._send({"radio_id": radio_id, "peer": str(peer)}, "invite" if kind == "tictactoe" else self._line(kind, "invite"))
         gid = self._new(kind, radio_id, str(peer), "invited_out", who)
-        await self._send(self._row(gid), "invite" if kind == "tictactoe" else self._line(kind, "invite"))
         return self.view(self._row(gid))
 
     async def answer(self, gid, kind, yes, side=None, first=None):
@@ -342,8 +344,8 @@ class Games:
             raise GameError("A new game can be offered once this one is over.")
         side = other(kind, r["side"])
         first = other(kind, side)
+        await self._send(r, "playAgain-%s-%s" % (side, first))    # first: a refused send leaves no empty game behind
         new = self._new(kind, r["radio_id"], r["peer"], "playing", r["who"])
-        await self._send(r, "playAgain-%s-%s" % (side, first))
         return self._save(new, "playing", side, self._start(kind, first))
 
     async def sync(self, gid, kind):
@@ -415,7 +417,10 @@ class Games:
             s, side = json.loads(r["state"]), text[0].upper()
             if side == r["side"] or s.get("turn") != side:
                 return                              # our own mark, or the same move heard twice
-            self._apply(r, s, side, text[2])
+            try:
+                self._apply(r, s, side, text[2])
+            except GameError:                       # a cell already taken here: a move was lost or came out of order
+                self._save(r["id"], note="The other player marked a square this board already has (%s). The two boards are out of step." % text[2])
 
     def _heard_own(self, kind, radio_id, peer, words):
         r, low = self._between(kind, radio_id, peer), words.lower()

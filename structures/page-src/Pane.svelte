@@ -169,16 +169,16 @@
     try { await send(`/api/structures/file?state=${encodeURIComponent(gpkgState.trim())}&outlines=${outlines}`, f); say('Added.'); if (gpkgInput) gpkgInput.value = ''; load() } catch (e: any) { say(err(e)) }
     busy = false
   }
-  // a download's line, one whole sentence
+  // a fetch's line, one whole sentence
   function jobText(j: any) {
-    if (j.step === 'downloading') return j.total ? `${j.state}: Downloading ${Math.round((100 * j.done) / j.total)}% of ${mb(j.total)}` : `${j.state}: Downloading…`
+    if (j.step === 'downloading') return j.total ? `${j.state}: Fetching ${Math.round((100 * j.done) / j.total)}% of ${mb(j.total)}` : `${j.state}: Fetching…`
     if (j.step === 'unpacking') return `${j.state}: Unpacking…`
     if (j.step === 'reading') return `${j.state}: Reading…`
     if (j.step === 'failed') return j.error ? `${j.state}: Failed (${j.error})` : `${j.state}: Failed`
     return `${j.state}: ${j.step}…`
   }
   function fileJobText(j: any) {
-    if (j.step === 'downloading') return j.total ? `${j.file}: Downloading ${Math.round((100 * j.done) / j.total)}% of ${mb(j.total)}` : `${j.file}: Downloading…`
+    if (j.step === 'downloading') return j.total ? `${j.file}: Fetching ${Math.round((100 * j.done) / j.total)}% of ${mb(j.total)}` : `${j.file}: Fetching…`
     if (j.step === 'failed') return j.error ? `${j.file}: Failed (${j.error})` : `${j.file}: Failed`
     return ''
   }
@@ -232,7 +232,7 @@
 
 <div class="page">
   <h2>Places</h2>
-  <p class="small soft">Police, fire, hospitals, clinics, pharmacies, shelters, schools, groceries, fuel, drinking water, libraries, dams, power plants, public lands and more, with phone numbers where a source has them. Turn the layers on from "Layers" on the map. Once the places are on this server, they work offline.</p>
+  <p class="small soft">Police, fire, hospitals, clinics, pharmacies, shelters, schools, groceries, fuel, drinking water, libraries, dams, power plants, public lands and more, with phone numbers where a source has them. Choose the layers to show under Layers on the map. Once the places are on this server, they work offline.</p>
 
   <div class="card">
     <h3>Emergency numbers</h3>
@@ -249,36 +249,36 @@
       </select>
     </div>
     <div class="row wrap">
-      <input placeholder="Town" bind:value={townQ} onkeydown={(e) => { if (e.key === 'Enter') findTown() }} style="max-width:14em" aria-label="Town" />
-      <button onclick={findTown} disabled={townQ.trim().length < 2}>Find a town</button>
+      <input placeholder="Municipality" bind:value={townQ} onkeydown={(e) => { if (e.key === 'Enter') findTown() }} style="max-width:14em" aria-label="Municipality" />
+      <button onclick={findTown} disabled={townQ.trim().length < 2}>Find a municipality</button>
     </div>
     {#if townError}<p class="small bad">{townError}</p>{/if}
     {#if towns}
       {#if towns.length}
         <div class="row wrap">{#each towns as t (t.name + t.admin + t.lat)}<button class="mini" onclick={() => chooseTown(t)}>{t.admin ? `${t.name}, ${t.admin}` : t.name}</button>{/each}</div>
-      {:else}<p class="small soft">No town by that name here.</p>{/if}
+      {:else}<p class="small soft">No municipality by that name here.</p>{/if}
     {/if}
 
     {#if finding}<p class="small soft">Looking…</p>
     {:else if nearError}<p class="small bad">{nearError}</p>
-    {:else if near && !near.places.length}<p class="small soft">No places with a phone number within that distance. Add a place file or your own list below.</p>
+    {:else if near && !near.places.length}<p class="small soft"><span>No places with a phone number within that distance.</span> <span>{admin ? 'Add a place file or your own list below.' : 'An administrator can add place files.'}</span></p>
     {:else if near}
       <table>
         <thead><tr><SortTh s={numberSort} key="name" /><SortTh s={numberSort} key="kind" /><SortTh s={numberSort} key="phone" /><SortTh s={numberSort} key="distance" /><th></th></tr></thead>
         <tbody>
-          {#each numberSort.sort(near.places) as p (p.name + p.lat + p.lon)}
+          {#each numberSort.sort(near.places) as p, i (i)}
             <tr>
               <td><div>{p.name}</div>{#if p.address}<div class="small soft">{p.address}</div>{/if}</td>
               <td><div>{p.label}</div>{#if p.er}<div class="small">Emergency department</div>{/if}</td>
               <td>{#each p.phones as ph (ph.phone)}<div><a href={tel(ph.phone)}>{ph.phone}</a> <span class="small soft">{whence(ph)}</span></div>{/each}</td>
-              <td class="nowrap">{#if p.approx}<span title="Shown at its town: the exact spot is not known">≈ </span>{/if}{dist(p.metres)}</td>
+              <td class="nowrap">{#if p.approx}<span title="Shown at its municipality: the exact spot is not known">≈ </span>{/if}{dist(p.metres)}</td>
               <td><button class="mini" onclick={() => meshfu.map.focus({ lat: p.lat, lon: p.lon, name: p.name })}>Map</button></td>
             </tr>
           {/each}
         </tbody>
       </table>
     {:else if !data?.can?.location && !town}
-      <p class="small soft">Find a town to list the numbers near it.</p>
+      <p class="small soft">Find a municipality to list the numbers near it.</p>
     {/if}
     {#if !data?.can?.location && admin}
       <p class="small soft">To list the numbers near this server's own position, allow Places to read it. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
@@ -321,13 +321,13 @@
     {#if admin && data?.fema?.areas?.length}
       {#if !data.can?.fema}<p class="small soft"><span>Getting the latest list from FEMA needs Places to reach gis.fema.gov.</span> <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
       {:else if data.dark}<p class="small soft">MeshFu is dark, so FEMA isn't asked.</p>
-      {:else}<p><button class="mini" onclick={femaRefresh} disabled={data.fema.job.step === 'fetching'}>{data.fema.job.step === 'fetching' ? 'Getting the list from FEMA…' : 'Get the latest shelter list from FEMA'}</button></p>{/if}
-      {#if data.fema.job.step === 'failed'}<p class="small bad">{`FEMA couldn't be reached (${data.fema.job.error}).`}</p>{/if}
+      {:else}<p><button class="mini" onclick={femaRefresh} disabled={data.fema.job.step === 'fetching'}>{data.fema.job.step === 'fetching' ? 'Fetching the list from FEMA…' : 'Get the latest shelter list from FEMA'}</button></p>{/if}
+      {#if data.fema.job.step === 'failed'}<p class="small bad">{`The shelter list couldn't be fetched (${data.fema.job.error}).`}</p>{/if}
     {/if}
 
     <h4>Colors on the map</h4>
-    <p class="small soft">Dams: red for high hazard potential, orange for significant, yellow for low, grey when not determined. Hazard potential is what a failure would cost, not the dam's condition.</p>
-    <p class="small soft">Public lands: green when open to the public, orange when restricted, red when closed, grey when unknown. Check the signs and rules on the ground.</p>
+    <p class="small soft">Dams: red for high hazard potential, orange for significant, yellow for low, gray when not determined. Hazard potential is what a failure would cost, not the dam's condition.</p>
+    <p class="small soft">Public lands: green when open to the public, orange when restricted, red when closed, gray when unknown. Check the signs and rules on the ground.</p>
   </div>
 
   <div class="card">
@@ -382,15 +382,15 @@
     <div class="card">
       <h3>Get a place file</h3>
       <p class="small soft">One file for each administrative division (a state, a province…), from the MeshFu project: health centers (HRSA), OpenStreetMap, and other public lists, with phone numbers where they have them.</p>
-      {#if data?.dark}<p class="small soft">MeshFu is dark, so nothing is downloaded. You can add a place file below.</p>
+      {#if data?.dark}<p class="small soft">MeshFu is dark, so nothing is fetched. You can add a place file below.</p>
       {:else if !data?.can?.fetch}
         <p class="small soft">Places may not reach github.com yet. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
       {:else}
         <div class="row wrap">
-          <button onclick={askFiles} disabled={asking}>{asking ? 'Requesting…' : 'Ask the MeshFu project'}</button>
+          <button onclick={askFiles} disabled={asking}>{asking ? 'Fetching the list…' : 'List place files'}</button>
           {#if files?.length}
             <AreaPick items={fileItems} bind:value={pickFile} label="Place files offered by the MeshFu project" />
-            <button class="primary" onclick={getFile} disabled={!pickFile || running()}>Download</button>
+            <button class="primary" onclick={getFile} disabled={!pickFile || running()}>Fetch</button>
           {/if}
         </div>
         {#if filesError}<p class="small bad">{filesError}</p>{:else if files && !files.length}<p class="small soft">The MeshFu project offers no place files yet.</p>{/if}
@@ -405,13 +405,13 @@
 
     <div class="card">
       <h3>Bring in your own list</h3>
-      <p class="small soft">A CSV file with a name and a phone number on each row, and where the place is: lat and lon, or its address and town. A row without lat and lon is matched to a place already here by name, phone number and address, or put at its town.</p>
+      <p class="small soft">A CSV file with a name and a phone number on each row, and where the place is: lat and lon, or its address and municipality. A row without lat and lon is matched to a place already here by name, phone number and address, or put at its municipality.</p>
       <p class="small soft">The CMS "Hospital General Information" file (data.cms.gov) is read as it comes: its hospitals, phone numbers and whether each has an emergency department.</p>
       <p class="small"><a href="/api/structures/template.csv" download="places-template.csv">Download the template</a></p>
       <div class="row wrap"><input placeholder="Name of the list" bind:value={listName} style="max-width:14em" aria-label="Name of the list" /><input type="file" accept=".csv,.txt" bind:this={listInput} />
         <button onclick={addList} disabled={addingList}>{addingList ? 'Adding…' : 'Add'}</button></div>
       {#if report}
-        <p class="small">{`${report.given} placed by their own position, ${report.matched} matched to places here, ${report.at_town} put at their town, ${report.left_out} left out.`}</p>
+        <p class="small">{`${report.given} placed by their own position, ${report.matched} matched to places here, ${report.at_town} put at their municipality, ${report.left_out} left out.`}</p>
         {#if report.matches?.length}
           <details><summary class="small">Matched</summary>
             {#each report.matches as m, i (i)}<div class="small"><span>{m.name}</span> → <span>{m.to}</span> <span class="soft">({m.source})</span></div>{/each}
@@ -419,7 +419,7 @@
         {/if}
         {#if report.not_placed?.length}
           <details><summary class="small">Skipped</summary>{#each report.not_placed as n, i (i)}<div class="small">{n}</div>{/each}</details>
-          {#if !report.towns}<p class="small soft">To put rows at their town, allow Places to look up place names. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>{/if}
+          {#if !report.towns}<p class="small soft">To put rows at their municipality, allow Places to look up place names. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>{/if}
         {/if}
       {/if}
     </div>
@@ -427,15 +427,15 @@
     <div class="card">
       <h3>USGS structures</h3>
       <p class="small soft">Schools, fire and police stations, hospitals, government buildings and campgrounds from the USGS National Structures Dataset (no phone numbers), and FEMA building outlines if you want them.</p>
-      {#if data?.dark}<p class="small soft">MeshFu is dark, so nothing is downloaded. You can add a state from a file below.</p>
+      {#if data?.dark}<p class="small soft">MeshFu is dark, so nothing is fetched. You can add a state from a file below.</p>
       {:else if offerError}<p class="small bad">{offerError}</p>
       {:else if !offered}<p class="small soft">Contacting USGS…</p>
       {:else}
         <div class="row"><select bind:value={pick} aria-label="State"><option value="">Choose a state</option>{#each offered as o (o.state)}<option value={o.state}>{o.state}</option>{/each}</select>
-          <button class="primary" onclick={getState} disabled={!pick || running()}>Download</button></div>
-        {#if chosen}<p class="small soft">{outlines ? `${mb(chosen.bytes)} to download.` : `${mb(chosen.bytes)} to download; only the structures are kept (a few MB).`}</p>{/if}
+          <button class="primary" onclick={getState} disabled={!pick || running()}>Fetch</button></div>
+        {#if chosen}<p class="small soft">{outlines ? `${mb(chosen.bytes)} to fetch.` : `${mb(chosen.bytes)} to fetch; only the structures are kept (a few MB).`}</p>{/if}
       {/if}
-      <label class="row small"><input type="checkbox" bind:checked={outlines} style="width:auto" /> Keep building outlines (about four times the download size on disk)</label>
+      <label class="row small"><input type="checkbox" bind:checked={outlines} style="width:auto" /> Keep building outlines (about four times the fetched size on disk)</label>
       <h4>Add a state from a file</h4>
       <p class="small soft">For a server without internet: download the state's GeoPackage zip from The National Map (USGS) elsewhere, then add it here.</p>
       <div class="row wrap"><input placeholder="State" bind:value={gpkgState} style="max-width:12em" aria-label="State" /><input type="file" accept=".zip,.gpkg" bind:this={gpkgInput} />

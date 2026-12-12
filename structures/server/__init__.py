@@ -36,7 +36,7 @@ def setup(ctx):
     def layers():
         """The map layers, with the sources of what is here as their attribution (offered again when that changes).
         Every layer is off on the map until someone ticks it. The gauges' layer fetches their latest readings."""
-        credit = "; ".join(pl.credits()) or "Places: nothing downloaded yet"
+        credit = "; ".join(pl.credits()) or "Places: nothing here yet"
         for lid, (name, color) in LAYERS.items():
             if lid == "gauges":
                 ctx.overlay(lid, name, "live", shapes=lambda view, c=color: gauges.layer(pl.gauge_rows(view), view, c), color=color, attribution=credit)
@@ -123,6 +123,10 @@ def setup(ctx):
                     sub = a["set"][-2:]
                     fema_job["area"] = a["area"]
                     rows = fema.read_shelters(sub, fema_json)
+                    if not rows:                        # FEMA answered with none usable here: the list kept is left as it is, the other areas still done
+                        fema_job["got"][a["area"]] = 0
+                        fema_job["done"] += 1
+                        continue
                     out = pl.replace_source(a["set"], "fema-shelters", fema.as_place_file(rows, "US-" + sub, a["area"], today))
                     fema_job["got"][a["area"]] = out["rows"]
                     fema_job["done"] += 1
@@ -209,7 +213,7 @@ def setup(ctx):
             if fix and fix.get("lat") is not None:
                 at = {"lat": fix["lat"], "lon": fix["lon"], "from": "server"}
         if not at:
-            raise HTTPException(409, "This server's position isn't known here. Choose a town.")
+            raise HTTPException(409, "This server's position isn't known here. Choose a municipality.")
         if not (-90 <= at["lat"] <= 90 and -180 <= at["lon"] <= 180):
             raise HTTPException(400, "That position is off the map.")
         return {"at": at, "km": km, "places": pl.numbers(at["lat"], at["lon"], km)}
@@ -226,7 +230,7 @@ def setup(ctx):
     async def files(who=admin):
         """The place files the MeshFu project offers (its index)."""
         if ctx.dark():
-            raise HTTPException(409, "MeshFu is dark, so nothing is downloaded.")
+            raise HTTPException(409, "MeshFu is dark, so nothing is fetched.")
         if not can()["fetch"]:
             raise HTTPException(409, "Allow Places to reach github.com first (Plugin manager, Places, Permissions…).")
         try:
@@ -251,12 +255,12 @@ def setup(ctx):
         if not re.fullmatch(PLAIN_NAME, name):
             raise HTTPException(400, "Choose a place file.")
         if ctx.dark():
-            raise HTTPException(409, "MeshFu is dark, so nothing is downloaded.")
+            raise HTTPException(409, "MeshFu is dark, so nothing is fetched.")
         if not can()["fetch"]:
             raise HTTPException(409, "Allow Places to reach github.com first (Plugin manager, Places, Permissions…).")
         with starting:
             if job["step"] == "downloading":
-                raise HTTPException(409, "A place file is still being downloaded.")
+                raise HTTPException(409, "A place file is still being fetched.")
             job.update(file=name, step="downloading", done=0, total=0, error="")
 
         def run():
@@ -351,9 +355,9 @@ def setup(ctx):
         """Download a state from USGS in the background: {"state", "outlines": bool}."""
         state = str(body.get("state") or "")
         if st.job and st.job.get("step") in ("downloading", "unpacking", "reading"):
-            raise HTTPException(409, "%s is still being downloaded." % st.job["state"])
+            raise HTTPException(409, "%s is still being fetched." % st.job["state"])
         if ctx.dark():
-            raise HTTPException(409, "MeshFu is dark, so nothing is downloaded.")
+            raise HTTPException(409, "MeshFu is dark, so nothing is fetched.")
         st.job = {"state": state, "step": "downloading", "done": 0, "total": 0, "error": ""}
 
         def run():
@@ -361,8 +365,9 @@ def setup(ctx):
                 st.get(state, bool(body.get("outlines")))
                 layers()
                 ctx.audit("structures downloaded: %s%s" % (state, " with building outlines" if body.get("outlines") else ""), who["name"])
-            except Exception:
-                pass
+            except Exception as e:                      # always ends in a state the page shows (else every later one is refused)
+                if (st.job or {}).get("step") != "failed":
+                    st.job = dict(st.job or {"state": state, "done": 0, "total": 0}, step="failed", error=str(e)[:200] or e.__class__.__name__)
         asyncio.get_running_loop().run_in_executor(None, run)
         return {"job": st.job}
 
@@ -393,4 +398,5 @@ def setup(ctx):
     def remove(state: str, who=admin):
         st.remove(state)
         layers()
+        ctx.audit("structures removed: " + state, who["name"])
         return {"states": st.states()}

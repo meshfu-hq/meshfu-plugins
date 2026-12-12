@@ -34,7 +34,7 @@ def test_telemetry_fleet_series_csv_and_prometheus(client):
     assert client.get("/api/telemetry/series?key=battery&hours=6&nodes=!demo0002", headers=H).json()["lines"] == []
     assert client.get("/api/telemetry/series?key=bad key", headers=H).status_code == 400
     csv = client.get("/api/telemetry/series?key=battery&hours=6&format=csv", headers=H).text.splitlines()
-    assert csv[0] == "time_utc,radio,node,name,battery" and csv[-1].endswith(',"Alpha",59.0')
+    assert csv[0] == "time_utc,radio,node,name,battery" and csv[-1].endswith(',Alpha,59.0')
     prom = client.get("/api/telemetry/prometheus", headers=H).text
     assert 'meshfu_reading{radio="%s",node="!demo0001",name="Alpha",kind="battery"} 59.0 ' % rid in prom and 'kind="temperature"} 21.5' in prom
     assert client.get("/api/telemetry/prometheus").status_code == 401
@@ -143,3 +143,28 @@ def test_readings_by_our_nodes_the_team_and_channels(client):
     assert (by["!demo0003"]["owned"], by["!demo0003"]["team"]) == (False, False)
     hikers = next(c for c in out["channels"] if c["radio_id"] == rid and c["index"] == 1)
     assert hikers["name"] == "Hikers" and "!demo0003" in hikers["members"] and "!demo0001" not in hikers["members"]    # Charlie spoke there
+
+
+def test_csv_cells_never_formulas_and_power_series_of_every_node(client):
+    """A name from the mesh that starts like a formula is written as text; the power forecast asks for the battery
+    series of every node, 40 at a time (what ctx gives in one call)."""
+    import os, sqlite3, time as T
+    rid = client.post("/api/radios", json={"protocol": "demo", "conn": "x", "options": {"period": 3600}}, headers=H).json()["id"]
+    now = T.time()
+    db = sqlite3.connect(os.path.join(client.app.state.store_dir, "meshfu.db"))
+    db.execute("DELETE FROM metrics")
+    db.execute("INSERT INTO metrics (radio_id, node_id, t, key, value) VALUES (?,?,?,?,?)", (rid, '=HYPERLINK("http://x","y")', now - 60, "voltage", 3.9))
+    for n in range(45):
+        for i in range(3):
+            db.execute("INSERT INTO metrics (radio_id, node_id, t, key, value) VALUES (?,?,?,?,?)", (rid, "!n%02d" % n, now - 3600 * i, "battery", 80 - i))
+    db.commit(); db.close()
+    csv = client.get("/api/telemetry/series?key=voltage&hours=6&format=csv", headers=H).text.splitlines()
+    assert csv[1].split(",", 2)[2].startswith('"\'=HYPERLINK'), csv
+    ctx, asked = client.app.state.phost.ctxs["telemetry"], []
+    real = ctx.metrics_series
+    ctx.metrics_series = lambda key, since, step, radio=None, nodes=(): (asked.append(list(nodes)), real(key, since, step, radio, nodes))[1]
+    try:
+        client.get("/api/telemetry/power", headers=H).json()
+    finally:
+        del ctx.metrics_series
+    assert all(len(a) <= 40 for a in asked) and {n for a in asked for n in a} >= {"!n%02d" % n for n in range(45)}

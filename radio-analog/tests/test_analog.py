@@ -160,3 +160,22 @@ def test_stand_in_only_calls():
     d.standin = False
     with pytest.raises(RadioError, match="stand-in"):
         d.standin_hear("")
+
+
+def test_a_setting_that_is_not_a_number_is_named_by_its_label():
+    with pytest.raises(RadioError, match="^Squelch level must be a number"):
+        A.num({"squelch": "loud"}, "squelch", 8, 1, 100, "Squelch level")
+
+
+def test_a_listening_device_that_cannot_be_opened_is_said_and_retried_more_slowly(tmp_path, monkeypatch):
+    fake = tmp_path / "arecord"                                       # a stand-in that fails as arecord does on a busy device
+    fake.write_text("#!/bin/sh\necho 'arecord: main:831: audio open error: Device or resource busy' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(A.shutil, "which", lambda name: str(fake))
+    naps = []
+    monkeypatch.setattr(A.time, "sleep", lambda s: naps.append(s))
+    card = A.AlsaAudio("plughw:9,0", "plughw:9,0")
+    assert card.read(100) is None and card.read(100) is None
+    with pytest.raises(RadioError, match="plughw:9,0 could not be opened: arecord: main:831: audio open error: Device or resource busy"):
+        card.read(100)
+    assert naps == [2, 4, 8]                                          # not every second: longer each time

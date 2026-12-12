@@ -113,7 +113,9 @@ def test_board_forms_log_and_private_triage(tmp_path):
         v = c.get("/api/teams", headers=H).json()
         texts = [x["text"] for x in v["log"]]
         assert texts[0] == "Incident started: River flood" and "Medic 1: Deployed, Division A" in texts and "Medic 1 checked in: on scene" in texts
-        assert "Patient A1: RED, at Bridge" in texts and "Patient A1: YELLOW, was RED" in texts and "Patient A1 taken to Central hospital" in texts
+        # the log is read by viewers and kept after the close: it says that a patient was listed, never the tag, color or places
+        assert "A patient was listed" in texts and "A patient's triage color was changed" in texts and "A patient was taken away" in texts
+        assert not [t for t in texts if "A1" in t or "RED" in t or "YELLOW" in t or "Bridge" in t or "Central hospital" in t]
         assert texts[-1] == "Briefing done" and v["incident"]["plan"]["rows"][0]["name"] == "LongFast"
         assert v["incident"]["header"]["resources"] == [{"name": "Lee", "position": "Runner", "agency": ""}]
         auto = next(x for x in v["log"] if x["auto"])
@@ -123,6 +125,7 @@ def test_board_forms_log_and_private_triage(tmp_path):
         c.post("/api/teams/incidents/%d/close" % i["id"], headers=H)
         old = c.get("/api/teams/incidents/%d" % i["id"], headers=H).json()
         assert old["patients"] == [] and len(old["forms"]) == 1 and old["log"][-1]["text"] == "Incident closed; 1 patient records deleted"
+        assert not [x for x in old["log"] if "A1" in x["text"] or "Central hospital" in x["text"]]
         assert c.get("/api/teams", headers=H).json()["incident"] is None
         assert c.get("/api/teams", headers=H).json()["units"][0]["name"] == "Medic 1"           # the board stays
     finally:
@@ -169,9 +172,12 @@ def test_what_is_heard_over_the_mesh(tmp_path):
         assert ps[0]["where_"] == "Ravine" and ps[0]["lat"] == 44.1
         texts = [x["text"] for x in tm.log(tm.current()["id"])]
         assert "Team 2: Deployed, Sector 4 (over the mesh)" in texts and "ICS-213 #4 received from Alex: Found" in texts
-        assert "Patient C9 taken to Morgue (over the mesh)" in texts
-        # the triage layer stays empty until switched on
+        assert "A patient was taken away (over the mesh)" in texts and not [t for t in texts if "C9" in t or "Morgue" in t or "Ravine" in t]
+        # the triage layer stays empty until switched on, and then shows the tag and color only
         assert tm.triage_layer(None)["features"] == []
+        c.put("/api/teams/settings", json={"map_triage": True}, headers=H)
+        f = tm.triage_layer(None)["features"]
+        assert len(f) == 1 and f[0]["properties"]["title"] == "Tag C9" and f[0]["properties"]["lines"] == ["BLACK"]
     finally:
         c.__exit__(None, None, None)
 
@@ -214,5 +220,63 @@ def test_without_its_optional_permissions(tmp_path):
         f = c.post("/api/teams/forms", json={"message": "hello"}, headers=H).json()
         r = c.post("/api/teams/forms/%d/send" % f["id"], json={"radio": "x"}, headers=H)
         assert r.status_code == 400 and "permissions" in r.json()["detail"]
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_heard_while_dark_is_still_recorded(tmp_path):
+    c, tm = start(tmp_path)
+    try:
+        rid = c.post("/api/radios", json={"protocol": "demo", "conn": "t2", "options": {"period": 3600}}, headers=H).json()["id"]
+        wait(lambda: next(r for r in c.get("/api/radios", headers=H).json() if r["id"] == rid)["status"]["state"] == "connected")
+        c.post("/api/teams/incidents", json={"name": "Quiet op"}, headers=H)
+        c.put("/api/teams/settings", json={"listen": {rid: {"direct": False, "channels": [0]}}}, headers=H)
+        assert c.post("/api/dark", json={"on": True}, headers=H).status_code == 200
+        c.portal.call(c.app.state.radios.record, rid, {"t": time.time(), "dir": "rx", "src": "!c9", "dst": "^all", "channel": 0, "kind": "text",
+                                                       "facts": [{"fact": "message", "direction": "rx", "from_id": "!c9", "from_name": "Team 9", "channel": 0, "text": "TRIAGE C9 RED|AT:Ravine"}]})
+        ps = wait(lambda: tm.patients(tm.current()["id"]))
+        assert ps[0]["tag"] == "C9" and ps[0]["color"] == "red"
+        c.post("/api/dark", json={"on": False}, headers=H)
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_patient_csv_never_runs_as_a_formula(tmp_path):
+    c, tm = start(tmp_path)
+    try:
+        c.post("/api/teams/incidents", json={"name": "Flood"}, headers=H)
+        c.post("/api/teams/patients", json={"tag": "B2", "color": "red", "where": "=HYPERLINK(1)", "dest": "@x", "note": "-2+3"}, headers=H)
+        row = c.get("/api/teams/patients.csv", headers=H).text.splitlines()[1]
+        assert row.startswith("B2,red,'=HYPERLINK(1),") and ",'@x,'-2+3," in row
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_a_send_that_stops_partway_goes_on_with_the_rest(tmp_path, monkeypatch):
+    c, tm = start(tmp_path)
+    try:
+        import asyncio
+        c.post("/api/teams/incidents", json={"name": "Long"}, headers=H)
+        c.put("/api/teams/settings", json={"part_bytes": 60}, headers=H)
+        f = c.post("/api/teams/forms", json={"to": "Ops", "subject": "Long", "message": "Need water and blankets at the school shelter tonight. " * 3}, headers=H).json()
+        n = len(tm.lines_of(f["id"]))
+        assert n >= 3
+        sent, fail = [], {"at": 2}
+        real_sleep = asyncio.sleep
+
+        async def send(radio, text, channel=0, peer=None, account=None):
+            if len(sent) + 1 == fail["at"]:
+                fail["at"] = 0
+                from meshfu.plugin_host.scopes import RateLimited
+                raise RateLimited(60)
+            sent.append(text)
+        monkeypatch.setattr(tm.ctx, "send", send)
+        monkeypatch.setattr(asyncio, "sleep", lambda s: real_sleep(0))
+        r = c.post("/api/teams/forms/%d/send" % f["id"], json={"radio": "r1", "channel": 0}, headers=H)
+        assert r.status_code >= 400 and len(sent) == 1 and tm.form(f["id"])["state"] == "draft"
+        assert any("1 of %d parts sent" % n in x["text"] for x in tm.log(tm.current()["id"]))
+        assert [x for x in tm.forms(tm.current()["id"]) if x["id"] == f["id"]][0]["sent_parts"] == [1]
+        c.post("/api/teams/forms/%d/send" % f["id"], json={"radio": "r1", "channel": 0}, headers=H)
+        assert len(sent) == n and len(set(sent)) == n and tm.form(f["id"])["state"] == "sent"     # each part once
     finally:
         c.__exit__(None, None, None)

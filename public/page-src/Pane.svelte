@@ -17,6 +17,9 @@
   const link = $derived(v ? `${location.origin}/public/${v.conf.token}/` : '')
   const embed = $derived(`<iframe src="${link}" style="width:100%;height:640px;border:0" title="Mesh status"></iframe>`)
   const copy = async (text: string) => { try { await navigator.clipboard.writeText(text); say('Copied.') } catch { say('Select the text and copy it.') } }
+  const count = (n: number, one: string, many: string) => (n === 1 ? one : many.replace('{n}', String(n)))
+  // one whole sentence, built here, so it can be translated as one
+  const preview = $derived(v ? `${count(v.preview.nodes.length, '1 node', '{n} nodes')} (${count(v.preview.nodes.filter((n: any) => n.lat != null).length, '1 with a position', '{n} with a position')}, ${v.preview.places}), ${count(v.preview.boards.length, '1 bulletin board', '{n} bulletin boards')}.` : '')
   const toggle = (list: string[], id: string, on: boolean) => (on ? [...new Set([...list, id])] : list.filter((x) => x !== id))
 </script>
 
@@ -40,7 +43,7 @@
       <label for="pw">Nodes</label>
       <select id="pw" value={v.conf.nodes} onchange={(e) => put({ nodes: e.currentTarget.value })}><option value="none">None</option><option value="ours">Our own nodes and team members</option><option value="all">Every node heard</option></select>
       {#if v.conf.nodes !== 'none'}
-        <span class="lbl">Radios (none ticked means all)</span>
+        <span class="lbl">Radios (none selected means all)</span>
         {#each radios.filter((r: any) => r.protocol !== 'adsb' && r.protocol !== 'ais') as r (r.id)}
           <label class="row pick"><input type="checkbox" checked={v.conf.radios.includes(r.id)} onchange={(e) => put({ radios: toggle(v.conf.radios, r.id, e.currentTarget.checked) })} /> {r.label || r.id}</label>
         {/each}
@@ -58,7 +61,7 @@
     </div>
     <div class="card">
       <h3>Current</h3>
-      <p class="small">{v.preview.nodes.length} nodes ({v.preview.nodes.filter((n: any) => n.lat != null).length} with a position, {v.preview.places}), {v.preview.boards.length} bulletin boards.</p>
+      <p class="small">{preview}</p>
 
     </div>
   {/if}

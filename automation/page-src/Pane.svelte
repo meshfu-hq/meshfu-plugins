@@ -36,14 +36,19 @@
   }
   const privateChannels = (rid: string) => ((radios.find((r: any) => r.id === rid)?.channels || []) as any[]).filter((c) => c.private)
   const areaName = (id: string) => v.areas.find((a: any) => a.id === id)?.name || '?'
-  function words(r: any) {
-    const w = r.when, t = r.then, radio = w.radio ? ` on ${radios.find((x: any) => x.id === w.radio)?.label || w.radio}` : ''
-    const when = w.type === 'message' ? `a ${w.where === 'direct' ? 'direct ' : w.where === 'channel' ? 'channel ' : ''}message arrives${radio}${w.contains ? ` containing "${w.contains}"` : ''}${w.sender ? ` from "${w.sender}"` : ''}`
-      : w.type === 'new_node' ? `a node is first heard${radio}` : w.type === 'enter' ? `a node enters ${areaName(w.area)}` : w.type === 'leave' ? `a node leaves ${areaName(w.area)}`
-      : w.type === 'battery' ? `a battery falls to ${w.below}%` : w.type === 'reading' ? `a ${w.key} reading goes ${w.op} ${w.value}` : 'the server raises an alert'
-    const then = t.type === 'reply' ? 'answer the sender' : t.type === 'send' ? `send to ${t.peer ? nodeName(t.radio, t.peer) : 'a private channel'}` : t.type === 'alert' ? 'show an alert' : `notify ${v.notify.find((n: any) => n.id === t.to)?.name || '?'}`
-    const one = w.node ? ` (${nodeName(w.radio, w.node)} only)` : ''
-    return `When ${when}${one}, ${then}: "${t.text}"`
+  // a rule in words: whole sentences, each with its values in it, so each can be translated as it stands
+  function words(r: any): string[] {
+    const w = r.when, t = r.then, out: string[] = []
+    out.push(w.type === 'message' ? (w.where === 'direct' ? 'Fires on a direct message.' : w.where === 'channel' ? `Fires on a message on channel ${w.channel ?? 0}.` : 'Fires on any message.')
+      : w.type === 'new_node' ? 'Fires when a node is heard for the first time.' : w.type === 'enter' ? `Fires when a node enters ${areaName(w.area)}.` : w.type === 'leave' ? `Fires when a node leaves ${areaName(w.area)}.`
+      : w.type === 'battery' ? `Fires when a battery falls to ${w.below}%.` : w.type === 'reading' ? (w.op === 'below' ? `Fires when a ${w.key} reading goes below ${w.value}.` : `Fires when a ${w.key} reading goes above ${w.value}.`)
+      : 'Fires when the server raises an alert.')
+    if (w.radio && w.type !== 'alert') out.push(`Only on ${radios.find((x: any) => x.id === w.radio)?.label || w.radio}.`)
+    if (w.type === 'message' && w.contains) out.push(`Only when it contains "${w.contains}".`)
+    if (w.type === 'message' && w.sender) out.push(`Only from "${w.sender}".`)
+    if (w.node) out.push(`Watches ${nodeName(w.radio, w.node)} only.`)
+    out.push(t.type === 'reply' ? 'Answers the sender:' : t.type === 'send' ? (t.peer ? `Sends to ${nodeName(t.radio, t.peer)}:` : 'Sends to a private channel:') : t.type === 'alert' ? 'Shows an alert:' : `Notifies ${v.notify.find((n: any) => n.id === t.to)?.name || '?'}:`)
+    return out
   }
   async function addArea(e: Event) {
     e.preventDefault()
@@ -55,9 +60,9 @@
   const fix = $derived(v?.fix)
   // every list sorts by anything it shows, either way. Rules have no order of their own: every rule that matches fires.
   const ruleSort = sorter<any>('automation-rules', {
-    on: { label: 'On', get: (r) => !!r.on, kind: 'flag' },
+    on: { label: 'Enabled', get: (r) => !!r.on, kind: 'flag' },
     name: { label: 'Name', get: (r) => r.name },
-    words: { label: 'Description', get: (r) => words(r) },
+    words: { label: 'Description', get: (r) => words(r).join(' ') + ' ' + r.then.text },
   }, 'name')
   const areaSort = sorter<any>('automation-areas', {
     name: { label: 'Name', get: (a) => a.name },
@@ -78,12 +83,12 @@
   {#if !admin}<p class="soft">An administrator sets up automation.</p>
   {:else if !v}<p class="soft">Loading…</p>
   {:else}
-    <p class="small soft">Rules that act by themselves. A rule never fires on what MeshFu itself sent or on another feature's commands, answers only the sender directly, and may send only to a private channel or to one node, never onto an open channel. Each rule rests at least a minute after firing. While MeshFu is dark nothing is sent.</p>
+    <p class="small soft">Rules that act by themselves. A rule never fires on what MeshFu itself sent or on another feature's commands, answers only the sender directly, and may send only to a private channel or to one node, never onto an open channel. Each rule rests at least a minute after firing; a rule about nodes rests for each node, and fires at most 5 times within its rest. While MeshFu is dark nothing is sent.</p>
     <div class="card">
-      <div class="row head"><h3 class="grow">Rules ({v.rules.length} of {v.limits.rules})</h3>{#if v.rules.length}<SortPick s={ruleSort} />{/if}</div>
+      <div class="row head"><h3 class="grow">{`Rules (${v.rules.length} of ${v.limits.rules})`}</h3>{#if v.rules.length}<SortPick s={ruleSort} />{/if}</div>
       {#each ruleSort.sort(v.rules) as r (r.id)}
-        <div class="row line"><label class="row pick" title="On or off"><input type="checkbox" checked={r.on} onchange={(e) => put({ rules: v.rules.map((x: any) => (x.id === r.id ? { ...x, on: e.currentTarget.checked } : x)) }, e.currentTarget.checked ? 'Rule on.' : 'Rule off.')} /></label>
-          <div class="grow"><strong translate="no">{r.name}</strong><div class="small soft">{words(r)}</div></div>
+        <div class="row line"><label class="row pick" title="Enabled"><input type="checkbox" checked={r.on} onchange={async (e) => { const box = e.currentTarget, on = box.checked; if (!(await put({ rules: v.rules.map((x: any) => (x.id === r.id ? { ...x, on } : x)) }, on ? 'Rule enabled.' : 'Rule disabled.'))) box.checked = r.on }} /></label>
+          <div class="grow"><strong translate="no">{r.name}</strong><div class="small soft">{#each words(r) as s}<span>{s}</span>{' '}{/each}<span translate="no">"{r.then.text}"</span></div></div>
           <button onclick={() => open(r)}>Edit</button><button class="danger" onclick={() => { if (confirm(`Delete the rule "${r.name}"?`)) put({ rules: v.rules.filter((x: any) => x.id !== r.id) }, 'Deleted.') }}>Delete</button></div>
       {:else}<p class="soft">No rules yet.</p>{/each}
       {#if !edit}<button class="primary" onclick={() => open()}>New rule</button>
@@ -107,6 +112,8 @@
             <label for="rv">Goes</label><select id="rv" bind:value={edit.when.op}><option value="above">above</option><option value="below">below</option></select>
             <label for="rn2">Value</label><input id="rn2" type="number" step="any" bind:value={edit.when.value} style="max-width:10em" />
             {#if !v.granted.some((g: string) => g.startsWith('metrics:read'))}<p class="small">This rule needs the permission to read readings. An administrator can allow it in the Plugin manager.</p>{/if}
+          {:else if edit.when.type === 'alert'}
+            {#if !v.granted.some((g: string) => g.startsWith('alerts:raise'))}<p class="small">This rule needs the permission to raise alerts, which also lets it see the server's alerts. An administrator can allow it in the Plugin manager.</p>{/if}
           {/if}
           {#if ONE_NODE.includes(edit.when.type)}
             <label for="r1">One node only (optional)</label><select id="r1" bind:value={edit.when.node} translate="no"><option value="">Any node</option>{#each radios as r (r.id)}{#each v.nodes?.[r.id] || [] as n (r.id + n.id)}<option value={n.id}>{n.name}</option>{/each}{/each}</select>
@@ -132,7 +139,7 @@
     <div class="card">
       <div class="row head"><h3 class="grow">Areas</h3>{#if v.areas.length}<SortPick s={areaSort} />{/if}</div>
       {#each areaSort.sort(v.areas) as a (a.id)}
-        <div class="row line"><span class="grow"><strong translate="no">{a.name}</strong> <span class="small soft">· within {a.radius_m >= 1000 ? (a.radius_m / 1000).toFixed(1) + ' km' : a.radius_m + ' m'} of {a.lat.toFixed(4)}, {a.lon.toFixed(4)}</span></span>
+        <div class="row line"><span class="grow"><strong translate="no">{a.name}</strong> <span class="small soft">{`· within ${a.radius_m >= 1000 ? (a.radius_m / 1000).toFixed(1) + ' km' : a.radius_m + ' m'} of ${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}`}</span></span>
           <button class="danger" onclick={() => { if (confirm(`Delete the area "${a.name}"? Rules that use it are disabled.`)) put({ areas: v.areas.filter((x: any) => x.id !== a.id) }, 'Deleted.') }}>Delete</button></div>
       {:else}<p class="soft">No areas yet. An area is a circle; rules can act when a node enters or leaves it.</p>{/each}
       <form class="row wrap" onsubmit={addArea}>

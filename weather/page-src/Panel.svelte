@@ -51,11 +51,11 @@
 {:else if spot?.current}
   <div class="wx">
     <div class="row"><strong class="grow">{F.temp(spot.current.temperature_2m)}</strong><button class="mini" onclick={() => (spot = null)} aria-label="Close">×</button></div>
-    <div>Feels like {F.temp(spot.current.apparent_temperature)} · humidity {spot.current.relative_humidity_2m}%</div>
-    <div>Wind {F.wind(spot.current.wind_speed_10m)} from {Math.round(spot.current.wind_direction_10m)}°, gusts {F.wind(spot.current.wind_gusts_10m)}</div>
-    <div>Precipitation {F.precip(spot.current.precipitation)}</div>
+    <div><span>Feels like:</span> {F.temp(spot.current.apparent_temperature)} · <span>Humidity:</span> {spot.current.relative_humidity_2m}%</div>
+    <div><span>Wind:</span> {F.wind(spot.current.wind_speed_10m)} · <span>From:</span> {Math.round(spot.current.wind_direction_10m)}° · <span>Gusts:</span> {F.wind(spot.current.wind_gusts_10m)}</div>
+    <div><span>Precipitation:</span> {F.precip(spot.current.precipitation)}</div>
     {#if days.length > 1}<div class="row"><span class="grow"></span><SortPick s={daySort} /></div>{/if}
-    {#each daySort.sort(days) as d (d.i)}<div class="soft">{d.day}: {F.temp(d.min)} to {F.temp(d.max)}, {F.precip(d.precip)}, wind to {F.wind(d.wind)}</div>{/each}
+    {#each daySort.sort(days) as d (d.i)}<div class="soft">{d.day} · <span>Low:</span> {F.temp(d.min)} · <span>High:</span> {F.temp(d.max)} · <span>Precipitation:</span> {F.precip(d.precip)} · <span>Wind up to:</span> {F.wind(d.wind)}</div>{/each}
     <div class="soft">Near {spot.lat}, {spot.lon} · {spot.source}</div>
   </div>
 {/if}

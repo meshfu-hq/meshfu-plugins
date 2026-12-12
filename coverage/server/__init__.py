@@ -44,7 +44,7 @@ def setup(ctx):
         o = opts()
         reach = o["range_km"]
         pad_lat, pad_lon = reach / 110.54, reach / (111.32 * max(0.2, math.cos(math.radians((s + n) / 2))))
-        nodes = []
+        nodes, start = [], None
         for x in all_nodes():
             lat, lon = x.get("lat"), x.get("lon")
             if lat is None or lon is None:
@@ -52,11 +52,18 @@ def setup(ctx):
             key = "%s|%s" % (x["radio_id"], x["node_id"])
             if only and key != only:
                 continue
-            if s - pad_lat <= lat <= n + pad_lat and w - pad_lon <= lon <= e + pad_lon:
-                nodes.append({"id": key, "lat": float(lat), "lon": float(lon), "alt": x.get("alt"), "hw": x.get("hw"), "role": x.get("role"),
-                              "rank": (2 if x.get("team") else 0) + (1 if x.get("owned") else 0), "heard": x.get("last_heard") or 0})
+            q = {"id": key, "lat": float(lat), "lon": float(lon), "alt": x.get("alt"), "hw": x.get("hw"), "role": x.get("role"),
+                 "rank": (2 if x.get("team") else 0) + (1 if x.get("owned") else 0), "heard": x.get("last_heard") or 0}
+            if mode == "hops" and origin and key == origin:
+                start = q                           # the origin is kept wherever it is, never dropped from the nodes used
+            elif s - pad_lat <= lat <= n + pad_lat and w - pad_lon <= lon <= e + pad_lon:
+                nodes.append(q)
         mid = ((s + n) / 2, (w + e) / 2)
         nodes.sort(key=lambda q: (-q["rank"], (q["lat"] - mid[0]) ** 2 + (q["lon"] - mid[1]) ** 2))     # team and own nodes first, then nearest the middle
+        if mode == "hops" and origin:
+            if start is None:
+                raise HTTPException(400, "Hops cannot be counted from that node: it has no position.")
+            nodes.insert(0, start)
         if mode == "hops":
             fix = ctx.location()
             if not origin and fix:               # hops counted from the home base, which transmits like a typical node

@@ -17,6 +17,7 @@ from meshfu.drivers.base import Driver, RadioError, fingerprint
 
 MAX_TEXT = 120
 GATEWAY = "iridium-gateway"
+REOPEN_S = (5, 15, 30, 60)                      # waits before opening the port again after it failed (a cable pulled)
 
 
 def parse_conn(conn):
@@ -45,8 +46,15 @@ class IridiumDriver(Driver):
             self.check_s = 300
         self.me = {"id": "iridium-modem", "name": "Satellite modem"}
         self._lock, self.alive, self._ring, self._checked = threading.RLock(), True, False, time.time()
+        self._given = port
         self.set_state("connecting")
+        self._open()
+        self.set_state("connected")
+        threading.Thread(target=self._idle, daemon=True).start()
+
+    def _open(self):
         try:
+            port = self._given
             if port is None:
                 import serial
                 port = serial.Serial(self.device, self.baud, timeout=1)
@@ -55,6 +63,7 @@ class IridiumDriver(Driver):
             self._cmd("ATE0")
             self._cmd("AT&K0")                  # no flow control: the three-wire link these modems are used with
             self._cmd("AT+SBDMTA=1")            # ring when a text is waiting
+            self._clear_out()                   # nothing left from before goes out with the next session
             imei = re.sub(r"\D", "", " ".join(self._cmd("AT+CGSN")))
             if imei:
                 self.me = {"id": "iridium-" + imei[-6:], "name": "Satellite modem %s" % imei[-4:]}
@@ -62,8 +71,6 @@ class IridiumDriver(Driver):
             raise
         except Exception as e:
             raise RadioError("The satellite modem on %s did not answer (%s)." % (self.device, str(e)[:80] or type(e).__name__))
-        self.set_state("connected")
-        threading.Thread(target=self._idle, daemon=True).start()
 
     def stop(self):
         self.alive = False
@@ -98,9 +105,18 @@ class IridiumDriver(Driver):
                     out.append(text)
             raise RadioError("The satellite modem did not answer %s." % line.split("=")[0])
 
-    def _session(self):
-        """One exchange with the satellite: sends what is in the modem's out buffer and fetches one waiting text."""
+    def _clear_out(self):
+        """Empty the modem's out buffer (AT+SBDD0 answers 0 when it did)."""
+        if "1" in self._cmd("AT+SBDD0"):
+            raise RadioError("The satellite modem could not clear its outgoing text.")
+
+    def _session(self, sending=False):
+        """One exchange with the satellite: sends what is in the modem's out buffer and fetches one waiting text. Unless
+        a person has just asked to send, the out buffer is emptied first: a ring, the timer or a mailbox check never
+        sends a text left behind."""
         with self._lock:
+            if not sending:
+                self._clear_out()
             r = parse_sbdix(" ".join(self._cmd("AT+SBDIX", timeout=70)))
             self._checked = time.time()
             if not r:
@@ -137,10 +153,33 @@ class IridiumDriver(Driver):
                                                        {"fact": "metric", "node_id": self.me["id"], "values": {"signal_bars": bars}}]})
             except RadioError as e:
                 self.emit("log", {"level": "warning", "text": str(e)})
-            except Exception as e:
+            except Exception as e:              # the port itself failed: open it again until it answers (the driver stays up, so nothing else would)
                 if self.alive:
                     self.set_state("error", "The satellite modem stopped answering (%s)." % (str(e)[:80] or type(e).__name__))
+                self._reopen()
+
+    def _reopen(self):
+        tries = 0
+        while self.alive:
+            try:
+                self.port.close()
+            except Exception:
+                pass
+            wait = REOPEN_S[min(tries, len(REOPEN_S) - 1)]
+            end = time.time() + wait
+            while self.alive and time.time() < end:
+                time.sleep(min(0.5, wait))
+            if not self.alive:
                 return
+            try:
+                with self._lock:
+                    self._open()
+                self._ring = False              # a ring heard before the failure: checked on the next one
+                self.set_state("connected")
+                return
+            except RadioError as e:
+                tries += 1
+                self.set_state("error", "%s Trying again in %d s." % (e, REOPEN_S[min(tries, len(REOPEN_S) - 1)]))
 
     def _bars(self):
         m = re.search(r"\+CSQ:\s*(\d)", " ".join(self._cmd("AT+CSQ", timeout=15)))
@@ -158,15 +197,21 @@ class IridiumDriver(Driver):
         if not text or len(text.encode("ascii", "replace")) > MAX_TEXT or self.state != "connected":
             raise RadioError("The satellite modem is not connected." if self.state != "connected" else "A satellite text holds up to %d plain characters." % MAX_TEXT)
         with self._lock:
-            self._cmd("AT+SBDWT=" + text.encode("ascii", "replace").decode())
-            r = self._session()
+            try:
+                self._cmd("AT+SBDWT=" + text.encode("ascii", "replace").decode())
+                r = self._session(sending=True)
+            finally:
+                try:
+                    self._cmd("AT+SBDD0")       # on every way out, failed or not: a later session must not send it unasked
+                except Exception:
+                    pass
             if r["mo"] > 4:
-                self._cmd("AT+SBDD0")           # take it out of the modem so that a later mailbox check does not send it unasked
                 raise RadioError("No satellite answered (result %d). Give the antenna a clear view of the sky and send again. Nothing was charged." % r["mo"])
-            self._cmd("AT+SBDD0")
         return {"packet_id": str(r["momsn"]), "from_id": self.me["id"], "from_name": self.me["name"], "ack": "delivered"}
 
     def action(self, name):
+        if self.state != "connected":
+            raise RadioError("The satellite modem is not connected.")
         if name == "signal":
             bars = self._bars()
             return "Signal %s of 5" % ("?" if bars is None else bars)

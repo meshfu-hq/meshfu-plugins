@@ -163,7 +163,7 @@
     },
     {
      "key": "radius_km",
-     "label": "Area around the home base",
+     "label": "Radius around the home base",
      "kind": "choice",
      "conn": "adsb:online:",
      "section": "Online service",
@@ -187,7 +187,7 @@
       ],
       [
        460,
-       "460 km (the most these services take)"
+       "460 km (the most these services allow)"
       ]
      ]
     },
@@ -198,7 +198,7 @@
      "conn": "adsb:",
      "section": "Flights' routes",
      "default": false,
-     "hint": "An aircraft sends its call sign, not its route. With this on, MeshFu fetches the Virtual Radar Server project's public route files from GitHub (public domain), one airline at a time, and reads origin and destination from them. Airline flights mostly; a route can be out of date. Off: nothing is looked up."
+     "hint": "An aircraft sends its call sign, not its route. When enabled, MeshFu fetches the Virtual Radar Server project's public route files from GitHub (public domain), one airline at a time, and reads origin and destination from them. Airline flights mostly; a route can be out of date. When disabled, nothing is looked up."
     }
    ]
   },
@@ -259,7 +259,7 @@
       ],
       [
        "personal",
-       "Personal token: up to 400 square degrees"
+       "Personal token: areas up to 400 square degrees"
       ]
      ]
     },
@@ -292,7 +292,7 @@
     },
     {
      "key": "radius_km",
-     "label": "Area around the home base",
+     "label": "Radius around the home base",
      "kind": "choice",
      "conn": "ais:online:",
      "section": "Online service",

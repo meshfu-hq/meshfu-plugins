@@ -9,7 +9,7 @@
  "author": "The MeshFu project",
  "license": "GPL-3.0-only",
  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-aprs",
- "about": "APRS through a TNC, APRS-IS or Dire Wolf",
+ "about": "APRS through APRS-IS, or a KISS modem on the network such as Dire Wolf",
  "icon": "📍",
  "kind": [
   "driver"

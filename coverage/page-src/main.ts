@@ -6,18 +6,20 @@ import Link from './Link.svelte'
 
 let inst: any = null
 let only = '', origin = ''                       // one node's own cloud; hops counted from a node ('' = the home base)
-const ABOUT = 'An estimate from terrain and typical hardware figures, for up to 30 nodes nearest the middle of the view. Trees, buildings and antenna placement are not known. Options are under Plugin manager, Coverage estimate.'
+const ABOUT = 'An estimate from terrain and typical hardware figures, for up to 30 nodes: your own and team nodes first, then those nearest the middle of the view. Trees, buildings and antenna placement are not known. Options are under Plugin manager, Coverage estimate.'
 
 function note(est: any, mode: string) {
   if (!est.nodes) return 'No nodes with a position in or near this view.'
   // whole sentences, one per fact, so each can be translated (" · " keeps them apart)
-  const from = origin ? origin.split('|').slice(1).join('|') : ''
-  const reach = Object.keys(est.hops || {}).length
+  // named from what the server really counted from (with no home base set, that is a node), and the origin itself
+  // (hop 0) is not one of the nodes it reaches
+  const used = est.origin || '', from = used && used !== 'home' ? used.split('|').slice(1).join('|') : ''
+  const reach = Object.values(est.hops || {}).filter((k: any) => k > 0).length
   return [
     est.nodes === 1 ? '1 node included.' : `${est.nodes} nodes included.`,
     est.unknown_hw ? (est.unknown_hw === 1 ? '1 of them has unknown hardware: 22 dBm and 2 dBi assumed.' : `${est.unknown_hw} of them have unknown hardware: 22 dBm and 2 dBi assumed.`) : '',
     est.no_terrain ? (est.no_terrain === 1 ? '1 of them has no elevation data: flat land assumed.' : `${est.no_terrain} of them have no elevation data: flat land assumed.`) : '',
-    mode === 'hops' ? (from ? `Counted from ${from}.` : 'Counted from the home base.') : '',
+    mode === 'hops' && used ? (from ? `Counted from ${from}.` : 'Counted from the home base.') : '',
     mode === 'hops' ? (reach === 1 ? '1 node reachable.' : `${reach} nodes reachable.`) : '',
   ].filter(Boolean).join(' · ')
 }

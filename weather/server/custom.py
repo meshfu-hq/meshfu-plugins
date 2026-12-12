@@ -14,7 +14,7 @@ Every host an address names must be allowed: the plugin's own hosts, the optiona
 optional permission for any address. Each source has its own limit of requests a minute, below what its service
 allows.
 """
-import base64, datetime as dt, hashlib, json, math, os, re, threading, time, urllib.parse
+import base64, datetime as dt, hashlib, ipaddress, json, math, os, re, socket, threading, time, urllib.parse
 from collections import deque
 
 from .weather import WeatherError
@@ -87,9 +87,31 @@ def image_type(data):
 
 
 def not_a_picture(data):
-    text = re.sub(r"<[^>]+>", " ", data[:2000].decode("utf-8", "replace"))
-    text = " ".join(text.split())[:200]
-    return WeatherError("The service answered with something other than a picture%s" % ((": " + text) if text else "."))
+    # what the service said is not shown: it can be any page, also one from a machine that is not meant to be seen
+    looks = "an error page or a text" if data[:1] in (b"<", b"{", b"[") or data[:200].isascii() else "an unknown kind of file"
+    return WeatherError("The service answered with something other than a picture (%s, %d bytes). Check the address and the layer names." % (looks, len(data)))
+
+
+INTERNAL = (ipaddress.ip_network("100.64.0.0/10"),)
+
+
+def internal_host(host):
+    """Whether a host is this machine or a private network: a loopback, private, link-local, shared (CGNAT) or
+    otherwise not public address, or a name that resolves to one. A name that cannot be resolved is not refused here:
+    the request itself then fails."""
+    def bad(a):
+        ip = ipaddress.ip_address(a.split("%")[0])
+        ip = ip.ipv4_mapped or ip if ip.version == 6 else ip
+        return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_reserved or ip.is_multicast or (ip.version == 4 and any(ip in n for n in INTERNAL))
+    host = host.strip("[]")
+    try:
+        return bad(host)
+    except ValueError:
+        pass
+    try:
+        return any(bad(i[4][0]) for i in socket.getaddrinfo(host, None))
+    except (OSError, ValueError, UnicodeError):
+        return False
 
 
 def parse_time(text):
@@ -201,7 +223,7 @@ class Limit:
 class Sources:
     def __init__(self, ctx, db, get, cache_dir):
         self.ctx, self.db, self.get, self.cache = ctx, db, get, cache_dir
-        self.limit = Limit()
+        self.limit, self._lock = Limit(), threading.Lock()
         self._frames = {}                       # source id -> (when, [(seconds, value)])
 
     # ---- kept settings
@@ -217,6 +239,11 @@ class Sources:
             if s["id"] == sid:
                 return s
         raise KeyError(sid)
+
+    def named(self, host):
+        """Whether a grant names the host itself (the plugin's own hosts, the presets' hosts), not only "any address"."""
+        return any(g.split("?", 1)[0].startswith("internet:fetch@") and host in [h.strip() for h in g.split("?", 1)[0][len("internet:fetch@"):].split(",")]
+                   for g in self.ctx.granted())
 
     def allowed(self, host):
         """Whether this plugin may fetch from the host now (its own hosts, an optional list, or any address)."""
@@ -305,7 +332,9 @@ class Sources:
                "name": name, "kind": kind, "url": url, "layers": layers, "style": style, "loop": loop, "loop_h": num("loop_h", 1, 6, 2, int),
                "opacity": round(num("opacity", 0.1, 1, 0.6), 2), "minzoom": minzoom, "maxzoom": maxzoom, "refresh_s": num("refresh_s", 60, 86400, 600, int),
                "rate": num("rate", 1, 600, 60, int), "credit": credit, "legend": legend, "host": bare.hostname.lower(),
-               "preset": b.get("preset") if any(p["preset"] == b.get("preset") for p in PRESETS) else None, "key": (old or {}).get("key") or ""}
+               "preset": b.get("preset") if any(p["preset"] == b.get("preset") for p in PRESETS) else None,
+               "key": (old or {}).get("key") if (old or {}).get("host") == bare.hostname.lower() else ""}    # a saved key goes only to the host it was saved for
+        out["key"] = out["key"] or ""
         if body.get("key"):
             out["key"] = self.ctx.seal(str(body["key"]).strip()[:300])
         elif body.get("forget_key"):
@@ -316,27 +345,30 @@ class Sources:
 
     def add(self, body):
         s = self.clean(body)
-        rows = self.all()
-        if len(rows) >= 30:
-            raise WeatherError("Thirty sources at most.")
-        self._save(rows + [s])
+        with self._lock:                      # read and write back the list as one step: two saves at once keep both
+            rows = self.all()
+            if len(rows) >= 30:
+                raise WeatherError("Thirty sources at most.")
+            self._save(rows + [s])
         return s
 
     def change(self, sid, body):
-        rows = self.all()
-        for i, s in enumerate(rows):
-            if s["id"] == sid:
-                rows[i] = self.clean(body, s)
-                self._save(rows)
-                self.forget(sid)
-                return rows[i]
+        with self._lock:
+            rows = self.all()
+            for i, s in enumerate(rows):
+                if s["id"] == sid:
+                    rows[i] = self.clean(body, s)
+                    self._save(rows)
+                    self.forget(sid)
+                    return rows[i]
         raise KeyError(sid)
 
     def remove(self, sid):
-        rows = self.all()
-        if not any(s["id"] == sid for s in rows):
-            raise KeyError(sid)
-        self._save([s for s in rows if s["id"] != sid])
+        with self._lock:
+            rows = self.all()
+            if not any(s["id"] == sid for s in rows):
+                raise KeyError(sid)
+            self._save([s for s in rows if s["id"] != sid])
         self.forget(sid)
 
     def forget(self, sid):
@@ -355,6 +387,8 @@ class Sources:
             raise WeatherError("MeshFu is dark: nothing is fetched from outside.")
         if not self.allowed(host):
             raise WeatherError("This plugin is not allowed to fetch from %s. An administrator can allow it under Plugins, Weather." % host)
+        if not self.named(host) and internal_host(host):      # "any address" means the internet, not this machine or its network
+            raise WeatherError("%s is this machine or an address on a private network. Weather maps are fetched only from the internet." % host)
         self.limit.take(host, s.get("rate") or 60, wait)
         key = self._key(s)
 

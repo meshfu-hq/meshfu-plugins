@@ -7,9 +7,12 @@ own user name and password (kept sealed with the radio's settings). What is read
   carries a tag made with the mailbox's own password, so a reply is recognised after a restart too), and
 - mail from the addresses listed in "Also read mail from these addresses".
 
-Anything else in the folder is left alone, unread. A reply is cut at the quoted text below it ("On ... wrote:", lines
-starting with ">", a "-- " signature), so only the new words reach the conversation. Mail already waiting when the
-radio connects is shown without an alert storm.
+Anything else in the folder is left alone, unread: only its headers are fetched, once while the radio runs; the whole
+mail is fetched only when it is for MeshFu, and not above MAX_MAIL bytes. Automatic mail is never taken in as a message
+(out-of-office replies, bounces, list mail: Auto-Submitted other than "no", Precedence bulk/junk/list/auto_reply,
+List-Id, X-Autoreply/X-Autorespond, X-Auto-Response-Suppress, an empty Return-Path, a MAILER-DAEMON or postmaster
+sender), so an automatic answer cannot start a mail loop. A reply is cut at the quoted text below it ("On ... wrote:",
+lines starting with ">", a "-- " signature), so only the new words reach the conversation.
 
 Email leaves the mesh: it crosses the internet and the mail providers' servers, and is not end-to-end encrypted.
 Nothing is sent here except what a person or an automatic feature of MeshFu sends to an address; while MeshFu is
@@ -24,6 +27,8 @@ from meshfu.drivers.base import Driver, RadioError
 
 ADDRESS = re.compile(r"^[^@\s<>;,]+@[^@\s<>;,]+\.[^@\s<>;,]+$")
 OURS = re.compile(r"<([0-9a-f]{16})\.([0-9a-f]{12})\.meshfu@")       # a Message-ID this radio made: <nonce.tag.meshfu@domain>
+MAX_MAIL = 2 * 1024 * 1024                    # a mail larger than this is not fetched whole: its subject is taken in, with a note
+HEADERS = "FROM IN-REPLY-TO REFERENCES MESSAGE-ID SUBJECT AUTO-SUBMITTED PRECEDENCE LIST-ID X-AUTOREPLY X-AUTORESPOND X-AUTO-RESPONSE-SUPPRESS RETURN-PATH"
 QUOTE_START = (re.compile(r"^\s*On .{3,200}wrote:\s*$", re.I), re.compile(r"^\s*-{2,}\s*Original Message\s*-{2,}", re.I),
                re.compile(r"^\s*From:\s.+", re.I), re.compile(r"^\s*Le .{3,200}a écrit\s*:\s*$", re.I), re.compile(r"^\s*El .{3,200}escribió:\s*$", re.I))
 
@@ -72,8 +77,41 @@ def body_text(msg):
     return text
 
 
+def automatic(msg):
+    """Whether a mail was sent by a machine (RFC 3834 and the common conventions), not written by a person."""
+    auto = str(msg.get("Auto-Submitted") or "").split(";")[0].strip().lower()
+    if auto and auto != "no":
+        return True
+    if str(msg.get("Precedence") or "").strip().lower() in ("bulk", "junk", "list", "auto_reply"):
+        return True
+    if any(msg.get(h) is not None for h in ("List-Id", "X-Autoreply", "X-Autorespond", "X-Auto-Response-Suppress")):
+        return True
+    if str(msg.get("Return-Path") or "x").strip() in ("<>", ""):
+        return True                               # a bounce: sent with no return address
+    local = (clean_address(msg.get("From")) or "").split("@")[0]
+    return local in ("mailer-daemon", "postmaster")
+
+
+def quote_folder(name):
+    """A folder name as IMAP wants it: in quotes, so a name with a space works."""
+    return '"%s"' % name.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def fetched(got):
+    """(uid, size, header bytes) from an IMAP FETCH answer. The UID and size may come before the headers or after them."""
+    out, items = [], list(got or [])
+    for n, part in enumerate(items):
+        if not isinstance(part, tuple):
+            continue
+        meta = part[0] + (items[n + 1] if n + 1 < len(items) and isinstance(items[n + 1], bytes) else b"")
+        uid, size = re.search(rb"UID (\d+)", meta), re.search(rb"RFC822\.SIZE (\d+)", meta)
+        if uid:
+            out.append((uid.group(1), int(size.group(1)) if size else None, part[1]))
+    return out
+
+
 class EmailDriver(Driver):
-    protocol, title, mark = "email", "Email (a mailbox)", "EM"
+    protocol, title, mark = "email", "Email (IMAP/SMTP mailbox)", "EM"
     capabilities = ("direct",)
     max_text = 4000
 
@@ -93,6 +131,7 @@ class EmailDriver(Driver):
         self.thread = {}                              # the last Message-ID to and from each address (mail threads under it)
         self.me = {"id": self.address, "name": self.address}
         self.alive, self.first, self.wake = True, True, threading.Event()
+        self.judged, self.box = set(), None           # UIDs whose headers were already read, in this folder (and UIDVALIDITY)
         self.set_state("connecting")
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -155,7 +194,7 @@ class EmailDriver(Driver):
 
     def _wanted(self, msg):
         sender = clean_address(msg.get("From"))
-        if not sender or sender == self.address:
+        if not sender or sender == self.address or automatic(msg):
             return None
         refs = " ".join(str(msg.get(h) or "") for h in ("In-Reply-To", "References"))
         replying = any(self._ours(n, tag) for n, tag in OURS.findall(refs))
@@ -164,36 +203,58 @@ class EmailDriver(Driver):
     def _poll(self):
         i = self._imap_open()
         try:
-            typ, _ = i.select(self.folder)
+            typ, _ = i.select(quote_folder(self.folder))
             if typ != "OK":
                 raise RadioError("The folder %s was not found in the mailbox." % self.folder)
+            validity = (getattr(i, "untagged_responses", None) or {}).get("UIDVALIDITY", [None])[-1]
+            if self.box != (self.folder, validity):     # another folder, or the server renumbered it: judge everything again
+                self.box, self.judged = (self.folder, validity), set()
             typ, data = i.uid("search", None, "UNSEEN")
-            for uid in (data[0] or b"").split()[-50:]:
-                typ, got = i.uid("fetch", uid, "(BODY.PEEK[])")      # read without marking it read: only mail taken in is marked
-                raw = next((part[1] for part in got or [] if isinstance(part, tuple)), None)
-                if not raw:
-                    continue
-                msg = BytesParser(policy=POLICY).parsebytes(raw)
-                sender = self._wanted(msg)
-                if not sender:
-                    continue                          # not for MeshFu: left unread in the mailbox
-                i.uid("store", uid, "+FLAGS", "(\\Seen)")
-                text = new_words(body_text(msg)) or str(msg.get("Subject") or "").strip()
-                if not text:
-                    continue
-                name = email.utils.parseaddr(str(msg.get("From") or ""))[0].strip() or sender
-                mid = str(msg.get("Message-ID") or "").strip()
-                if mid:
-                    self.thread[sender] = mid
-                self.emit("packet", {"t": time.time(), "dir": "rx", "via": "radio", "src": sender, "dst": self.address, "kind": "text",
-                                     "packet_id": mid[:120] or None, "info": {"stored": self.first},
-                                     "facts": [{"fact": "node", "node_id": sender, "long_name": name[:60], "short_name": sender.split("@")[0][:4], "hw": "Email", "role": "Email"},
-                                               {"fact": "message", "direction": "rx", "peer": sender, "from_id": sender, "from_name": name[:60], "text": text[:self.max_text]}]})
+            unseen = (data[0] or b"").split() if data else []
+            self.judged &= set(unseen)                  # read elsewhere, or deleted: no longer remembered
+            new = [u for u in unseen if u not in self.judged]
+            for at in range(0, len(new), 200):          # headers only, in batches: the whole mail only of what is for MeshFu
+                batch = new[at:at + 200]
+                typ, got = i.uid("fetch", b",".join(batch), "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (%s)])" % HEADERS)
+                for uid, size, head in fetched(got):
+                    if uid not in batch:
+                        continue
+                    self.judged.add(uid)
+                    msg = BytesParser(policy=POLICY).parsebytes(head, headersonly=True)
+                    if self._wanted(msg):
+                        self._take(i, uid, size, msg)
         finally:
             try:
                 i.logout()
             except Exception:
                 pass
+
+    def _take(self, i, uid, size, head):
+        text = None
+        if size is not None and size > MAX_MAIL:
+            msg = head
+            text = "%s\n[This email is larger than %d MB, so only its subject was fetched.]" % (str(head.get("Subject") or "").strip(), MAX_MAIL // (1024 * 1024))
+        else:
+            typ, got = i.uid("fetch", uid, "(BODY.PEEK[])")      # read without marking it read: only mail taken in is marked
+            raw = next((part[1] for part in got or [] if isinstance(part, tuple)), None)
+            if not raw:
+                return
+            msg = BytesParser(policy=POLICY).parsebytes(raw)
+        sender = self._wanted(msg)                      # judged again on the whole mail
+        if not sender:
+            return
+        i.uid("store", uid, "+FLAGS", "(\\Seen)")
+        text = text or new_words(body_text(msg)) or str(msg.get("Subject") or "").strip()
+        if not text:
+            return
+        name = email.utils.parseaddr(str(msg.get("From") or ""))[0].strip() or sender
+        mid = str(msg.get("Message-ID") or "").strip()
+        if mid:
+            self.thread[sender] = mid
+        self.emit("packet", {"t": time.time(), "dir": "rx", "via": "radio", "src": sender, "dst": self.address, "kind": "text",
+                             "packet_id": mid[:120] or None, "info": {"stored": self.first},
+                             "facts": [{"fact": "node", "node_id": sender, "long_name": name[:60], "short_name": sender.split("@")[0][:4], "hw": "Email", "role": "Email"},
+                                       {"fact": "message", "direction": "rx", "peer": sender, "from_id": sender, "from_name": name[:60], "text": text[:self.max_text]}]})
 
     # ---- sending
     def _tag(self, nonce):
@@ -209,10 +270,10 @@ class EmailDriver(Driver):
     def send_text(self, text, channel=0, peer=None, reply_to=None, emoji=False):
         to = clean_address(peer)
         if not to:
-            raise RadioError("Mail goes to an email address: open a direct conversation with the address.")
+            raise RadioError("Email is sent to an email address: open a direct conversation with the address.")
         text = str(text or "").strip()
         if not text or len(text.encode("utf-8")) > self.max_text:
-            raise RadioError("A mail from here holds up to %d characters." % self.max_text)
+            raise RadioError("An email can be up to %d bytes long." % self.max_text)
         msg = EmailMessage()
         msg["From"] = self.address
         msg["To"] = to
@@ -224,14 +285,14 @@ class EmailDriver(Driver):
         if last:
             msg["In-Reply-To"] = last
             msg["References"] = last
-        msg.set_content(text + "\n\n--\nSent from a MeshFu radio gateway. Reply to this mail to answer; only the new words of a reply are passed on.\n")
+        msg.set_content(text + "\n\n--\nSent from a MeshFu radio gateway. Reply to this email to answer; only the new text of your reply is passed on.\n")
         s = self._smtp_open()
         try:
             s.send_message(msg)
         except smtplib.SMTPRecipientsRefused:
             raise RadioError("The mail server refused the address %s." % to)
         except (OSError, smtplib.SMTPException) as e:
-            raise RadioError("The mail was not sent (%s)." % (str(e)[:80] or type(e).__name__))
+            raise RadioError("The email was not sent (%s)." % (str(e)[:80] or type(e).__name__))
         finally:
             try:
                 s.quit()

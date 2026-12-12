@@ -1,5 +1,5 @@
 """Telemetry: what nodes report about themselves, across the fleet and over time. Uses only ctx (interface version 2)."""
-import re, time
+import csv, io, re, time
 
 from fastapi import HTTPException, Response
 
@@ -9,6 +9,13 @@ UNITS = {"battery": "%", "voltage": "V", "channel_utilization": "%", "air_util_t
          "barometric_pressure": "hPa", "snr": "dB", "rssi": "dBm", "noise_floor": "dBm", "current": "mA", "lux": "lx", "uptime_seconds": "s",
          "gas_resistance": "MΩ", "wind_speed": "m/s", "wind_direction": "°", "wind_gust": "m/s", "rain_total": "mm", "rain_rate": "mm/h",
          "tire_pressure": "kPa", "soil_moisture": "%", "co2": "ppm", "pm2_5": "µg/m³", "pm10": "µg/m³", "depth": "cm", "power": "W", "setpoint": "°C"}
+
+
+def cell(text):
+    """A text for the CSV file: names are chosen by anyone on the mesh, and a spreadsheet runs a cell that starts with
+    = + - @ as a formula, so such a text gets an apostrophe in front."""
+    text = str(text)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
 
 
 def unit(key):
@@ -83,9 +90,13 @@ def setup(ctx):
             lines.setdefault(k, {"radio_id": k[0], "node_id": k[1], "name": named[k[0]].get(k[1], k[1]), "points": []})["points"].append([m["b"], round(m["v"], 3)])
         out = sorted(lines.values(), key=lambda x: -len(x["points"]))[:40 if want else 12]
         if format == "csv":
-            rows = ["time_utc,radio,node,name,%s" % key] + ["%s,%s,%s,%s,%s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(p[0])), l["radio_id"], l["node_id"],
-                                                                             '"%s"' % l["name"].replace('"', "'"), p[1]) for l in out for p in l["points"]]
-            return Response("\n".join(rows) + "\n", media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="telemetry-%s.csv"' % key})
+            buf = io.StringIO(newline="")
+            w = csv.writer(buf, lineterminator="\n")
+            w.writerow(["time_utc", "radio", "node", "name", key])
+            for l in out:
+                text = [cell(l["radio_id"]), cell(l["node_id"]), cell(l["name"])]
+                w.writerows([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(p[0]))] + text + [p[1]] for p in l["points"])
+            return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="telemetry-%s.csv"' % key})
         return {"key": key, "unit": unit(key), "step_s": step, "lines": out}
 
     def where():
@@ -117,8 +128,9 @@ def setup(ctx):
             wanted.setdefault(m["radio_id"], []).append(m["node_id"])
         series = {}
         for rid, ids in wanted.items():
-            for row in ctx.metrics_series("battery", now - 72 * 3600, 1200, rid, ids[:200]):
-                series.setdefault((rid, row["node_id"]), []).append((row["b"], row["v"]))
+            for i in range(0, len(ids), 40):                         # ctx gives the series of at most 40 nodes a call
+                for row in ctx.metrics_series("battery", now - 72 * 3600, 1200, rid, ids[i:i + 40]):
+                    series.setdefault((rid, row["node_id"]), []).append((row["b"], row["v"]))
         weather = ctx.has("weather")
         for m in latest:
             rid, nid = m["radio_id"], m["node_id"]

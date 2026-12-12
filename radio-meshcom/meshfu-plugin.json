@@ -31,7 +31,7 @@
      "key": "node",
      "label": "Node to send through",
      "kind": "text",
-     "hint": "Address of the MeshCom node that sends for MeshFu."
+     "hint": "Address of the MeshCom node that sends for MeshFu. Needed to send."
     },
     {
      "key": "node_port",

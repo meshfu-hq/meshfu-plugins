@@ -54,7 +54,7 @@
       <p class="cmds"><code>BB LIST</code> <code>BB READ board</code> <code>BB POST board words</code></p>
       <p>Answers are automatic messages: at most three for one command, through the radio's airtime limit, and never while MeshFu is dark.</p>
       {#each radios as r (r.id)}<label class="row check"><input type="checkbox" checked={!!v.conf.radios[r.id]} disabled={!admin} onchange={(e) => save({ radios: { ...v.conf.radios, [r.id]: e.currentTarget.checked } })} style="width:auto" /> {r.label}</label>{:else}<p class="soft">No radios yet.</p>{/each}
-      <label class="row" style="margin-top:0.5em">Keep posts for <select value={v.conf.keep_days} disabled={!admin} style="width:auto" onchange={(e) => save({ keep_days: Number(e.currentTarget.value) })}>{#each [1, 3, 7, 14, 30, 90, 365] as d}<option value={d}>{d} days</option>{/each}</select></label>
+      <label class="row" style="margin-top:0.5em">Keep posts for <select value={v.conf.keep_days} disabled={!admin} style="width:auto" onchange={(e) => save({ keep_days: Number(e.currentTarget.value) })}>{#each [1, 3, 7, 14, 30, 90, 365] as d}<option value={d}>{d === 1 ? '1 day' : `${d} days`}</option>{/each}</select></label>
     </div>
   {/if}
 </div>

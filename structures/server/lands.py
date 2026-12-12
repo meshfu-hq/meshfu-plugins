@@ -78,12 +78,18 @@ class Archive:
             if self.ttype != 1:
                 raise LandsError("That PMTiles file doesn't hold vector tiles.")
         except Exception:
-            os.close(self.fd)
+            self.close()
             raise
         self.dirs, self.lock = {}, threading.Lock()
 
     def close(self):
-        os.close(self.fd)
+        fd, self.fd = getattr(self, "fd", -1), -1
+        if fd >= 0:
+            os.close(fd)
+
+    # closed when the last holder lets go: a map request on another thread may still be reading it after a file is
+    # added or removed, and closing it under that request would read a closed (or reused) descriptor
+    __del__ = close
 
     def _bytes(self, off, length, comp):
         return _unzip(os.pread(self.fd, length, off), comp)
@@ -329,9 +335,7 @@ class Lands:
 
     def _reopen(self):
         with self.lock:
-            for a in self.open.values():
-                a["archive"].close()
-            self.open = {}
+            self.open = {}                              # the old archives close when no map request holds them (Archive.__del__)
             for f in sorted(os.listdir(self.dir)):
                 if not f.endswith(".pmtiles"):
                     continue
@@ -407,9 +411,7 @@ class Lands:
         if not os.path.exists(path):
             return False
         with self.lock:
-            a = self.open.pop(key, None)
-            if a:
-                a["archive"].close()
+            self.open.pop(key, None)                    # closed when no map request holds it (Archive.__del__)
         os.remove(path)
         return True
 

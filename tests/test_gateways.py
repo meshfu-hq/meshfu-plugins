@@ -255,6 +255,8 @@ def modem(tmp_path, monkeypatch):
            "/org/freedesktop/ModemManager1/SMS/3": {"content": {"number": "+15550123", "text": "part one"}, "properties": {"state": "receiving"}}}
     (tmp_path / "box.json").write_text(json.dumps(box))
     monkeypatch.setenv("MESHFU_MMCLI", str(tool))
+    monkeypatch.delenv("MESHFU_DATA", raising=False)                                      # what was read is kept only in memory here
+    monkeypatch.delenv("MULTIMESH_DATA", raising=False)
     return tmp_path
 
 
@@ -268,13 +270,14 @@ def test_sms(modem):
         assert d.me["id"] == "+15550100"
         assert facts(pkts[0], "message")[0]["text"] == "are you ok?" and facts(pkts[0], "message")[0]["peer"] == "+15550123"
         assert not facts(pkts[1], "message") and pkts[1]["info"]["not_allowed"]           # a number not on the list is logged, not shown
+        assert not facts(pkts[1], "node")                                                 # and does not become a node
         assert wait(lambda: len(json.loads((modem / "box.json").read_text())) == 1, 10)   # the delete follows the packet: give it its moment
         box = json.loads((modem / "box.json").read_text())
         assert sorted(k[-1] for k in box) == ["3"]                                        # read ones deleted as asked; the unfinished one left
         sent = d.send_text("I'm fine, \"home\" soon", peer="+15550123")
         calls = [json.loads(x) for x in (modem / "calls.log").read_text().splitlines()]
         create = next(c for c in calls if len(c) > 2 and c[2].startswith("--messaging-create-sms="))
-        assert create[2] == "--messaging-create-sms=text='I’m fine, ”home” soon',number='+15550123'"
+        assert create[2] == "--messaging-create-sms=text=\"I'm fine, ”home” soon\",number='+15550123'"      # the apostrophe kept: the text stays in the 7-bit alphabet
         assert ["-s", "/org/freedesktop/ModemManager1/SMS/%s" % sent["packet_id"], "--send"] in calls
         with pytest.raises(RadioError):
             d.send_text("hello", peer="+15550999")                                        # not on the list

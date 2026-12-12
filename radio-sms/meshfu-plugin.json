@@ -25,7 +25,7 @@
      "key": "allow",
      "label": "Phone numbers allowed",
      "kind": "list",
-     "hint": "Only messages to and from these numbers are handled."
+     "hint": "Only texts to and from these numbers are handled. Leave empty to accept texts from any number."
     },
     {
      "key": "delete_read",

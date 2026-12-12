@@ -68,10 +68,12 @@ class Archive:
         if len(h) < 127 or h[:7] != b"PMTiles" or h[7] != 3:
             os.close(self.fd)
             raise ContourError("That is not a PMTiles file (version 3).")
-        (self.root_off, self.root_len, self.meta_off, self.meta_len, self.leaf_off, _, self.data_off, _, _, _, _) = struct.unpack("<11Q", h[8:96])
+        (self.root_off, self.root_len, self.meta_off, self.meta_len, self.leaf_off, self.leaf_len, self.data_off, self.data_len, _, _, _) = struct.unpack("<11Q", h[8:96])
         self.icomp, self.tcomp, self.ttype, self.minzoom, self.maxzoom = h[97], h[98], h[99], h[100], h[101]
         self.bounds = [v / 1e7 for v in struct.unpack("<4i", h[102:118])]
         self.dirs, self.lock = {}, threading.Lock()
+        st = os.fstat(self.fd)
+        self.key, self.size = (st.st_ino, st.st_size, st.st_mtime_ns), st.st_size     # which file this is: kept open while it is unchanged
 
     def close(self):
         os.close(self.fd)
@@ -176,17 +178,31 @@ class Contours:
         return s
 
     # ---- the states kept here
+    CLOSE_AFTER = 60               # seconds an archive that was replaced or removed stays open for tile reads already under way
+
     def _reopen(self):
+        """The archives again after a dataset was added or removed. An unchanged file keeps its open archive; one that
+        was replaced or removed is closed only a minute later: tile reads on other threads may still hold it, and
+        closing its file at once would have them read a closed file, or another file given the same number."""
         with self.lock:
-            for a in self.open.values():
-                a.close()
-            self.open = {}
+            old, new = dict(self.open), {}
             for f in sorted(os.listdir(self.folder)):
                 if f.endswith(".pmtiles"):
+                    path, code = os.path.join(self.folder, f), f[:-8]
                     try:
-                        self.open[f[:-8]] = Archive(os.path.join(self.folder, f))
+                        st = os.stat(path)
+                        a = old.get(code)
+                        if a is not None and a.key == (st.st_ino, st.st_size, st.st_mtime_ns):
+                            new[code] = old.pop(code)
+                        else:
+                            new[code] = Archive(path)
                     except (OSError, ContourError):
                         pass
+            self.open = new                          # swapped whole: readers see the old dict or the new one
+        if old:
+            t = threading.Timer(self.CLOSE_AFTER, lambda: [a.close() for a in old.values()])
+            t.daemon = True
+            t.start()
 
     def states(self):
         out = []
@@ -207,9 +223,12 @@ class Contours:
             w, s, e, nn = a.bounds          # a quick look first: most states are nowhere near
             if (x + 1) / n * 360 - 180 < w or x / n * 360 - 180 > e:
                 continue
-            data = a.tile(z, x, y)
-            if data is not None:
-                return gzip.decompress(data) if a.tcomp == 2 else data
+            try:
+                data = a.tile(z, x, y)
+                if data is not None:
+                    return gzip.decompress(data) if a.tcomp == 2 else data
+            except Exception:                     # one damaged file: the states after it are still asked
+                continue
         return None
 
     def tile(self, z, x, y):
@@ -275,6 +294,20 @@ class Contours:
             layers = [v.get("id") for v in a.metadata().get("vector_layers") or [] if isinstance(v, dict)]
             if "contours" not in layers:
                 raise ContourError('That file has no "contours" layer: it is not a Contournado contour file.')
+            # a copy cut short (or damaged) is refused here, not found out by every tile read later
+            if a.size < max(a.root_off + a.root_len, a.meta_off + a.meta_len, a.leaf_off + a.leaf_len, a.data_off + a.data_len):
+                raise ContourError("That file is incomplete: it may have been cut short while being copied.")
+            try:
+                a._dir(a.root_off, a.root_len)
+                w, s_, e, n_ = a.bounds
+                z, lat, lon = a.maxzoom, (s_ + n_) / 2, (w + e) / 2
+                x = min((1 << z) - 1, max(0, int((lon + 180) / 360 * (1 << z))))
+                y = min((1 << z) - 1, max(0, int((1 - math.asinh(math.tan(math.radians(max(-85.0, min(85.0, lat))))) / math.pi) / 2 * (1 << z))))
+                t = a.tile(z, x, y)
+                if t is not None and a.tcomp == 2:
+                    gzip.decompress(t)
+            except Exception:
+                raise ContourError("That file is damaged: its index or tiles can't be read.")
             return a.bounds
         finally:
             a.close()
@@ -359,7 +392,11 @@ class Contours:
         return out
 
     def get(self, code):
-        row = next((r for r in self.offered() if r["code"] == code), None)
+        try:
+            row = next((r for r in self.offered() if r["code"] == code), None)
+        except Exception as e:                       # the list couldn't be read (no internet): the job ends as failed, not "downloading" for good
+            self.job.update(step="failed", error=str(e)[:160] or e.__class__.__name__)
+            raise
         if not row:
             self.job.update(step="failed", error="Dataset not found on Contournado.")
             raise ContourError("no such dataset")
@@ -377,7 +414,7 @@ class Contours:
                 for c in iter(lambda: fh.read(1 << 20), b""):
                     h.update(c)
             if row["sha256"] and h.hexdigest() != row["sha256"]:
-                raise ContourError("The download did not match its checksum.")
+                raise ContourError("The fetched file did not match its checksum.")
             self.job["step"] = "checking"
             self.take(code, tmp, {"code": code, "name": row["name"], "made": row["made"]})
             self.job["step"] = "done"

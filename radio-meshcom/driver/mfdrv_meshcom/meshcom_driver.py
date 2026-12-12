@@ -3,8 +3,9 @@
 Receive only until the radio is given an amateur call sign; a valid one switches sending on (the user enters only a
 call sign whose license they hold). GMRS call signs are refused: MeshCom is an amateur network. MeshFu then hands
 texts to the node, which transmits them: {"type": "msg", "dst": "*" | "<group>" | "<call sign>", "msg": "<text>"},
-at most 150 characters, sent by UDP to the node (its address is learned from the packets it sends us, or given as
-the "node" option; port 1799 unless "node_port" says otherwise). The node sends with its own call sign. Nothing else
+at most 150 characters, sent by UDP to the node given as the "node" option (port 1799 unless "node_port" says
+otherwise). Sending needs that option: the address is never taken from whoever sent the last packet, since anyone
+who can reach the port could send one. The node sends with its own call sign. Nothing else
 is ever transmitted: no beacons, no position. Not yet tried against a real node.
 
 A MeshCom node passes what it hears to other programs as small JSON messages over UDP ("EXTUDP", port 1799). The
@@ -130,8 +131,6 @@ class MeshComDriver(Driver):
             except ValueError:
                 continue
             if pkt:
-                if not (self.options or {}).get("node"):
-                    self.node = sender[0]                       # the node that feeds us is the one that transmits for us
                 if self.sending and pkt["dst"] != "^all" and pkt["dst"].split("-")[0] == self.call.split("-")[0] and pkt["info"].get("text"):
                     pkt["facts"].append({"fact": "message", "direction": "rx", "peer": pkt["src"], "from_id": pkt["src"], "from_name": pkt["src"], "text": pkt["info"]["text"]})
                 if pkt.get("channel") is not None and pkt["channel"] not in self.groups:
@@ -158,7 +157,7 @@ class MeshComDriver(Driver):
         if not text or len(text) > MAX_TEXT:
             raise RadioError("A MeshCom message holds 1 to %d characters." % MAX_TEXT)
         if not self.node:
-            raise RadioError("The MeshCom node's address is not known yet: nothing has arrived from it. Give its address in the radio's settings.")
+            raise RadioError("Enter the MeshCom node's address in the radio's settings (Node to send through) to send.")
         try:
             self.sock.sendto(json.dumps({"type": "msg", "dst": dst, "msg": text}, ensure_ascii=False).encode(), (self.node, self.node_port))
         except OSError as e:

@@ -64,7 +64,7 @@
 
 <div class="card">
   <h3>Open a net</h3>
-  <p class="small soft">A roll call as on a voice net: log each station as it checks in. Messages heard on a channel can be logged by themselves.</p>
+  <p class="small soft">A roll call as on a voice net: log each station as it checks in. Messages heard on a channel can be logged automatically.</p>
   <form class="form" onsubmit={openNet}>
     <label>Name<input bind:value={form.name} maxlength="60" required placeholder="for example: Tuesday evening net" /></label>
     <label>Expected (optional)<select bind:value={form.circle}><option value="">No one in particular</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>

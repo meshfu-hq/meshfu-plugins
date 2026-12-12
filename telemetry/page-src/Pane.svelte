@@ -48,7 +48,7 @@
     adding = ''; keep()
   }
   const nameOf = (id: string) => (data?.nodes || []).find((n: any) => idOf(n) === id)?.name || id.split('|')[1]
-  // the chart draws the nodes ticked in the table; with none ticked and the list narrowed, the nodes shown
+  // the chart draws the nodes selected in the table; with none ticked and the list narrowed, the nodes shown
   const charted = $derived(picked.length ? picked : narrowed ? shownNodes.slice(0, 40).map((n: any) => n.node_id) : [])
   const rows = $derived(fleetSort.sort(shownNodes.filter((n: any) => !find || (n.name + n.node_id).toLowerCase().includes(find.toLowerCase()))))
 
@@ -90,7 +90,7 @@
       <select bind:value={key} style="width:auto" aria-label="Reading">{#each data?.keys || [] as k}<option value={k.key}>{title(k.key)} ({k.nodes})</option>{/each}</select>
       <select bind:value={hours} style="width:auto" aria-label="Time span"><option value={6}>6 hours</option><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option><option value={720}>30 days</option></select>
       <select bind:value={radio} style="width:auto" aria-label="Radio" onchange={load}><option value="">All radios</option>{#each radios as r}<option value={r.id}>{r.label || r.id}</option>{/each}</select>
-      <span class="grow small soft">{picked.length ? picked.length + ' chosen nodes' : narrowed ? 'The nodes shown below' : 'The 12 nodes with the most readings'}{#if picked.length} <button class="mini" onclick={() => (picked = [])}>Clear</button>{/if}</span>
+      <span class="grow small soft">{picked.length === 1 ? '1 node chosen' : picked.length ? `${picked.length} nodes chosen` : narrowed ? (shownNodes.length > 40 ? 'The first 40 of the nodes shown below' : 'The nodes shown below') : 'The 12 nodes with the most readings'}{#if picked.length} <button class="mini" onclick={() => (picked = [])}>Clear</button>{/if}</span>
       <a class="btn small" href={`/api/telemetry/series?format=csv&key=${key}&hours=${hours}${radio ? '&radio=' + radio : ''}${charted.length ? '&nodes=' + charted.map(encodeURIComponent).join(',') : ''}`} download>CSV</a>
     </div>
     <!-- which nodes: ours, the team's, a channel's, and others added by hand; none chosen shows every node -->
@@ -110,12 +110,12 @@
       {#each which.also as id (id)}<span class="chip" translate="no">{nameOf(id)} <button class="mini" onclick={() => { which.also = which.also.filter((x) => x !== id); keep() }} aria-label="Remove this node from the ones shown">×</button></span>{/each}
       {#if narrowed}<button class="mini" onclick={() => { which = { owned: false, team: false, channels: [], also: [] }; keep() }}>Show every node</button>{/if}
     </div>
-    <p class="small soft">{narrowed ? 'Showing the nodes ticked above and the ones added. With nothing ticked, every node is shown.' : 'Every node is shown. Tick our nodes, the team, or a channel to show only those, and add any other node by name.'}</p>
+    <p class="small soft">{narrowed ? 'Showing the selected nodes and the ones added. With nothing selected, every node is shown.' : 'Every node is shown. Select our nodes, the team, or a channel to show only those, and add any other node by name.'}</p>
     <div bind:this={box} class="plot" translate="no"></div>
     {#if series && !series.lines.length}<p class="soft">No readings of this kind in that time.</p>{/if}
   </div>
   <div class="card">
-    <div class="row wrap"><h3 class="grow" style="margin:0">Fleet: newest readings ({rows.length} nodes)</h3><input bind:value={find} placeholder="Find a node" style="width:12em" aria-label="Find a node" /></div>
+    <div class="row wrap"><h3 class="grow" style="margin:0">{rows.length === 1 ? 'Newest readings (1 node)' : `Newest readings (${rows.length} nodes)`}</h3><input bind:value={find} placeholder="Find a node" style="width:12em" aria-label="Find a node" /></div>
     <div class="scroll"><table class="small">
       <thead><tr><th></th><SortTh s={fleetSort} key="name" />{#each cols as c}<SortTh s={fleetSort} key={c} />{/each}<SortTh s={fleetSort} key="t" /></tr></thead>
       <tbody>{#each rows.slice(0, 400) as n (n.radio_id + n.node_id)}
@@ -124,7 +124,7 @@
           {#each cols as c}<td class:low={low(c, n.values[c]?.v)}>{show(c, n.values[c]?.v)}</td>{/each}<td class="soft">{F.ago(n.t)}</td></tr>
       {:else}<tr><td colspan={cols.length + 3} class="soft">{data ? 'No readings yet. Nodes report on their own schedule; a node\'s details box can also ask for them.' : 'Loading…'}</td></tr>{/each}</tbody>
     </table></div>
-    <p class="small soft">Check nodes to compare them in the chart. Values in red: battery at or below 20%, channel use at or above 25%, airtime at or above 8%, voltage below 3.4 V.</p>
+    <p class="small soft">Select nodes to compare them in the chart. Values in red: battery at or below 20%, channel use at or above 25%, airtime at or above 8%, voltage below 3.4 V.</p>
   </div>
   <Power {meshfu} />
   <div class="card small">
@@ -142,7 +142,7 @@
   .chip { display: inline-flex; gap: 0.3em; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 0.05em 0.3em 0.05em 0.6em; }
   .plot { margin-top: 0.6em; min-height: 40px; } .scroll { overflow-x: auto; max-height: 60vh; overflow-y: auto; margin-top: 0.5em; }
   table { width: 100%; border-collapse: collapse; white-space: nowrap; } table :global(th) { text-align: left; position: sticky; top: 0; background: var(--panel); color: var(--soft); } table :global(th), td { padding: 0.25em 0.8em 0.25em 0; border-bottom: 1px solid var(--line); }
-  table :global(th[aria-sort="ascending"]), table :global(th[aria-sort="descending"]) { color: var(--accent); } .low { color: #dc2626; font-weight: 600; }
+  table :global(th[aria-sort="ascending"]), table :global(th[aria-sort="descending"]) { color: var(--accent); } .low { color: var(--bad, #dc2626); font-weight: 600; }
   .link { border: 0; background: none; padding: 0; color: var(--accent); text-align: left; } .btn { border: 1px solid var(--line); border-radius: 6px; padding: 0.2em 0.6em; text-decoration: none; color: var(--ink); }
   :global(.plot .u-legend) { font-size: 0.8em; } :global(.plot .u-legend .u-series > *) { padding: 1px 4px; }
 </style>

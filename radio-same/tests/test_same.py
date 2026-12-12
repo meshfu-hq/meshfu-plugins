@@ -40,6 +40,8 @@ def test_areas_in_words_and_kept():
     assert W.in_areas(["129095"], ["029095"]) and W.in_areas(["029095"], ["129095"])       # a whole county and a part of it
     assert not W.in_areas(["129095"], ["929095"]) and W.in_areas(["029000"], ["029095"]) and W.in_areas(["000000"], ["039049"])
     assert not W.in_areas(["039049"], ["029095"])
+    assert W.in_areas(["029095"], ["029000"]) and W.in_areas(["129095"], ["029000"]) and not W.in_areas(["039049"], ["029000"])     # a whole state kept
+    assert W.in_areas(["039049"], ["000000"])                                                                                      # the whole country kept
 
 
 def test_alerts_in_plain_words():

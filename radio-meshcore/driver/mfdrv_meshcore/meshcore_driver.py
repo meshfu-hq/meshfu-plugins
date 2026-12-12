@@ -74,16 +74,19 @@ def direct_packet(p, contacts, me):
             "facts": [{"fact": "node", "node_id": key}, {"fact": "message", "direction": "rx", "peer": key, "from_id": key, "text": p.get("text", "")}]}
 
 
-def channel_packet(p, contacts):
+def channel_packet(p, contacts=None):
     text, name = p.get("text", ""), None
-    # a channel message carries no sender id: the sender's name is the start of the text, "Name: words"
+    # a channel message carries no sender id: the sender's name is the start of the text, "Name: words". Anyone can write
+    # any name there, so it is shown as the name the sender chose, never as the contact who has that name (no from_id)
     if ": " in text:
         name, text = text.split(": ", 1)
-    key = next((k for k, c in (contacts or {}).items() if name and c.get("adv_name") == name), None)
     ch = int(p.get("channel_idx", 0))
-    return {"t": time.time(), "dir": "rx", "src": key, "dst": "^all", "channel": ch, "kind": "text", "snr": p.get("SNR"), "hops": _hops(p.get("path_len")),
+    # "claims" is the contact whose name the text begins with: used for one thing only, so that messages under a blocked
+    # contact's name stay hidden (a block must not be undone by the name being unverified); it never credits anyone
+    claims = next((k for k, c in (contacts or {}).items() if name and c.get("adv_name") == name), None)
+    return {"t": time.time(), "dir": "rx", "src": None, "claims": claims, "dst": "^all", "channel": ch, "kind": "text", "snr": p.get("SNR"), "hops": _hops(p.get("path_len")),
             "info": {"sent_at": p.get("sender_timestamp")},
-            "facts": [{"fact": "message", "direction": "rx", "channel": ch, "from_id": key, "from_name": name, "text": text}]}
+            "facts": [{"fact": "message", "direction": "rx", "channel": ch, "from_id": None, "from_name": name, "text": text}]}
 
 
 def rf_packet(p):
@@ -166,7 +169,7 @@ class MeshCoreDriver(Driver):
             self.me = {"id": si.get("public_key"), "name": si.get("name"), "lat": si.get("adv_lat") or None, "lon": si.get("adv_lon") or None,
                        "radio": "%s MHz, bandwidth %s kHz, SF%s, CR%s, %s dBm" % (si.get("radio_freq"), si.get("radio_bw"), si.get("radio_sf"), si.get("radio_cr"), si.get("tx_power"))}
             sub = lambda name, fn: mc.subscribe(getattr(EventType, name), fn) if hasattr(EventType, name) else None
-            sub("CONTACT_MSG_RECV", lambda ev: self._packet(direct_packet(ev.payload or {}, mc.contacts, self.me["id"])))
+            sub("CONTACT_MSG_RECV", lambda ev: self._on_direct(ev.payload or {}))
             sub("CHANNEL_MSG_RECV", lambda ev: self._packet(channel_packet(ev.payload or {}, mc.contacts)))
             sub("RX_LOG_DATA", lambda ev: self._packet(rf_packet(ev.payload or {})))
             sub("ACK", self._on_ack)
@@ -220,6 +223,15 @@ class MeshCoreDriver(Driver):
             await self._contacts()
         except Exception as e:
             self.emit("log", {"level": "warning", "text": "contacts after an advert: %s" % e})
+
+    def _on_direct(self, p):
+        pkt = direct_packet(p, self.mc.contacts if self.mc else {}, self.me.get("id"))
+        if p.get("txt_type") == 1:
+            # CLI data: a repeater's or room server's reply to a command sent to it (remote_command); the library gives CLI_REPLY
+            # only for this radio's own command line. To the command tool, not the chat; the packet is logged without its text
+            self._command_reply(pkt["src"], str(p.get("text") or ""))
+            pkt["facts"] = pkt["facts"][:1]
+        self._packet(pkt)
 
     def _on_ack(self, ev):
         code = (ev.payload or {}).get("code")
@@ -428,7 +440,7 @@ class MeshCoreDriver(Driver):
              **({"hint": "Quiet time after sending, as a multiple of airtime. Usually 1."} if tun else {"off": older})},
             choice("adv_loc_policy", "Position", "Include location in adverts", si.get("adv_loc_policy"),
                    [[0, "No"], [1, "Yes, the location below"]],
-                   hint="Off by default. When on, anyone who receives an advert sees this location."),
+                   hint="No by default. With Yes, anyone who receives an advert sees this location."),
             {"key": "adv_lat", "section": "Position", "label": "Latitude", "kind": "number", "value": si.get("adv_lat"), "min": -90, "max": 90, "step": 0.000001},
             {"key": "adv_lon", "section": "Position", "label": "Longitude", "kind": "number", "value": si.get("adv_lon"), "min": -180, "max": 180, "step": 0.000001,
              "hint": "0, 0 means no location. Used only when location is included in adverts."},
@@ -620,7 +632,7 @@ def lpp_value(v):
 # ---- repeaters and room servers: signing in, their state, and their command line
 STATUS_WORDS = (("bat", "Battery", "mV"), ("uptime", "Running for", "s"), ("noise_floor", "Noise floor", "dBm"), ("last_rssi", "Last RSSI", "dBm"), ("last_snr", "Last SNR", "dB"),
                 ("tx_queue_len", "Transmit queue", ""), ("nb_recv", "Packets received", ""), ("nb_sent", "Packets sent", ""), ("airtime", "Transmit airtime", "s"),
-                ("rx_airtime", "Airtime receiving", "s"), ("sent_flood", "Sent, flood", ""), ("sent_direct", "Sent, direct", ""), ("recv_flood", "Received, flood", ""),
+                ("rx_airtime", "Receive airtime", "s"), ("sent_flood", "Sent, flood", ""), ("sent_direct", "Sent, direct", ""), ("recv_flood", "Received, flood", ""),
                 ("recv_direct", "Received, direct", ""), ("direct_dups", "Repeats, direct", ""), ("flood_dups", "Repeats, flood", ""))
 
 
@@ -651,7 +663,36 @@ def remote_command(self, node_id, command):
     if not command or len(command) > 160:
         raise RadioError("A command must be 1 to 160 characters.")
     self.ok(self.run(self._mc().commands.send_cmd(_need_contact(self, node_id), command)), "sending the command")
+    _await_reply(self, node_id)
     return "Command sent. Waiting for the reply."
+
+
+COMMAND_WAIT_S = 90                     # how long a command's reply is waited for before the tool says none came
+
+
+def _await_reply(self, node_id):
+    """After a command: if no reply comes in time, the command tool is told so (it would otherwise wait forever)."""
+    timers = self.__dict__.setdefault("_cmd_timers", {})
+    old = timers.pop(node_id, None)
+    if old:
+        old.cancel()
+
+    def none_came():
+        if timers.get(node_id) is t:
+            timers.pop(node_id, None)
+            self.emit("tool", {"tool": "command", "node_id": node_id, "ok": False, "t": time.time(),
+                               "text": "No reply came. The node may be out of range, or you may need to sign in to it again."})
+    t = threading.Timer(COMMAND_WAIT_S, none_came)
+    t.daemon = True
+    timers[node_id] = t
+    t.start()
+
+
+def _command_reply(self, key, text):
+    t = self.__dict__.setdefault("_cmd_timers", {}).pop(key, None)
+    if t:
+        t.cancel()
+    self.emit("tool", {"tool": "command", "node_id": key, "ok": True, "text": text[:600], "t": time.time()})
 
 
 def remote_neighbours(self, node_id):
@@ -687,8 +728,8 @@ def _on_remote(self, name, ev):
     elif name == "NEIGHBOURS_RESPONSE":
         rows = [{"label": full_key(self.mc.contacts if self.mc else {}, str(n.get("pubkey") or n.get("pubkey_prefix") or ""))[:16], "value": "SNR %s dB, %s s ago" % (n.get("snr"), n.get("secs_ago"))}
                 for n in (p.get("neighbours") or [])]
-        say("neighbours", True, "%d neighbours" % len(rows), rows=rows)
+        say("neighbours", True, "%d neighbors" % len(rows), rows=rows)
 
 
-for _f in (remote_login, remote_logout, remote_status, remote_command, remote_neighbours, sync_time, flood_scope, _on_remote):
+for _f in (remote_login, remote_logout, remote_status, remote_command, remote_neighbours, sync_time, flood_scope, _on_remote, _command_reply):
     setattr(MeshCoreDriver, _f.__name__, _f)

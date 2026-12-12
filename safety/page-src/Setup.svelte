@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Administrators: circles of people and how they are reached, which account is which contact, geofences, battery
-  // nudges, the monthly drill, answers by message, and cabin and vehicle watch (rules made in the Automation plugin).
+  // Administrators: circles of people and how they are reached, which account is which contact, geofences, low battery
+  // warnings, the monthly drill, answers by message, and cabin and vehicle watch (rules made in the Automation plugin).
   import { sorter } from '../../lib/sorting.svelte'
   import SortPick from '../../lib/SortPick.svelte'
   import Hint from '../../lib/Hint.svelte'
@@ -26,17 +26,26 @@
   const contactName = (id: number) => (v.contacts || []).find((p: any) => p.id === id)?.name || '?'
 
   // ---- accounts and contacts
-  let links: { account: string; contact: number | '' }[] = $state(untrack(() => Object.entries(v.setup.links).map(([account, contact]) => ({ account, contact: contact as number }))))
+  // each row has its own key, and the order is taken again only when the sort choice or the number of rows changes: a row
+  // being typed in keeps its place (and its focus) instead of jumping and taking the next letters into another row
+  let nextKey = 0
+  let links: { k: number; account: string; contact: number | '' }[] = $state(untrack(() => Object.entries(v.setup.links).map(([account, contact]) => ({ k: nextKey++, account, contact: contact as number }))))
   const linkSort = sorter<any>('safety-links', { account: { label: 'Account', get: (l) => l.account }, contact: { label: 'Contact', get: (l) => contactName(l.contact) } }, 'account')
+  let linkOrder: number[] = $state([])
+  $effect(() => { linkSort.key; linkSort.dir; links.length; linkOrder = untrack(() => linkSort.sort(links).map((l) => l.k)) })
+  const linkRows = $derived(linkOrder.map((k) => links.find((l) => l.k === k)).filter((l) => !!l) as typeof links)
   const saveLinks = () => put({ links: Object.fromEntries(links.filter((l) => l.account.trim() && l.contact !== '').map((l) => [l.account.trim(), l.contact])) }, 'Links saved.')
 
   // ---- geofences
-  let fences: any[] = $state(untrack(() => copy(v.setup.fences)))
+  let fences: any[] = $state(untrack(() => copy(v.setup.fences).map((f: any) => ({ ...f, k: nextKey++ }))))
   let area = $state({ name: '', where: '', radius_m: 500 })
   const areaName = (id: string) => (v.areas || []).find((a: any) => a.id === id)?.name || '?'
   const circleName = (id: string) => v.circles.find((c: any) => c.id === id)?.name || '?'
-  const fenceSort = sorter<any>('safety-fences', { area: { label: 'Area', get: (f) => areaName(f.area) }, people: { label: 'Whose', get: (f) => circleName(f.people) }, on: { label: 'On', get: (f) => f.on, kind: 'flag' } }, 'area')
-  function addFence() { fences.push({ id: '', area: v.areas[0]?.id || '', people: v.circles[0]?.id || '', tell: v.circles[0]?.id || '', when: 'both', on: true }) }
+  const fenceSort = sorter<any>('safety-fences', { area: { label: 'Area', get: (f) => areaName(f.area) }, people: { label: 'Whose', get: (f) => circleName(f.people) }, on: { label: 'Enabled', get: (f) => f.on, kind: 'flag' } }, 'area')
+  let fenceOrder: number[] = $state([])
+  $effect(() => { fenceSort.key; fenceSort.dir; fences.length; fenceOrder = untrack(() => fenceSort.sort(fences).map((f) => f.k)) })
+  const fenceRows = $derived(fenceOrder.map((k) => fences.find((f) => f.k === k)).filter((f) => !!f))
+  function addFence() { fences.push({ k: nextKey++, id: '', area: v.areas[0]?.id || '', people: v.circles[0]?.id || '', tell: v.circles[0]?.id || '', when: 'both', on: true }) }
   async function addArea(e: Event) {
     e.preventDefault()
     const m = area.where.split(/[,\s]+/).filter(Boolean).map(Number)
@@ -45,7 +54,7 @@
   }
   async function hereArea() { const p = await here(); if (p) area.where = p.lat.toFixed(5) + ', ' + p.lon.toFixed(5); else say('This device did not give its position.') }
 
-  // ---- nudges, practice, the rest
+  // ---- low battery warnings, practice, the rest
   let nudge = $state(untrack(() => copy(v.setup.nudge))), practice = $state(untrack(() => copy(v.setup.practice)))
 
   // ---- cabin and vehicle watch
@@ -71,7 +80,7 @@
         <div class="small soft">{`${c.members.length} people chosen`}</div>
         <input bind:value={filter} placeholder="Find a contact" aria-label="Find a contact" />
         <div class="pick">{#each contacts as p (p.id)}<label class="tick"><input type="checkbox" checked={c.members.includes(p.id)} onchange={(e) => toggle(c, p.id, e.currentTarget.checked)} /> <span translate="no">{p.name}</span>{#if !p.nodes}<span class="small soft">no radio</span>{/if}</label>{:else}<p class="small soft">No contacts. Add people under Contacts first.</p>{/each}</div>
-        <label>Contact details<Hint text="A direct message reaches each person's radio on its own, and their radio confirms it arrived. A private channel sends one message that only radios with the channel's key can read." /><select value={c.channel ? 'channel' : 'direct'} onchange={(e) => (c.channel = e.currentTarget.value === 'channel' ? { radio: v.radios?.[0]?.id || '', index: privates(v.radios?.[0]?.id || '')[0]?.index ?? 0 } : null)}>
+        <label>How to reach them<Hint text="A direct message reaches each person's radio on its own, and their radio confirms it arrived. A private channel sends one message that only radios with the channel's key can read." /><select value={c.channel ? 'channel' : 'direct'} onchange={(e) => (c.channel = e.currentTarget.value === 'channel' ? { radio: v.radios?.[0]?.id || '', index: privates(v.radios?.[0]?.id || '')[0]?.index ?? 0 } : null)}>
           <option value="direct">A direct message to each person's radio</option><option value="channel">One message on a private channel</option></select></label>
         {#if c.channel}
           <div class="row wrap"><label class="grow">Radio<select bind:value={c.channel.radio}>{#each v.radios || [] as r (r.id)}<option value={r.id} translate="no">{r.label}</option>{/each}</select></label>
@@ -94,12 +103,12 @@
 <div class="card">
   <div class="row head wrap"><h3 class="grow">Which account is whom</h3>{#if links.length}<SortPick s={linkSort} />{/if}</div>
   <p class="small soft">Link each MeshFu account to its contact: its radio's position and answers then count as that person's, and it sees what concerns its circles.</p>
-  {#each linkSort.sort(links) as l, i (i)}
+  {#each linkRows as l (l.k)}
     <div class="row wrap line2 fields"><input bind:value={l.account} placeholder="Account name" aria-label="Account name" maxlength="60" translate="no" />
       <select bind:value={l.contact} aria-label="Contact" class="grow"><option value="">Choose…</option>{#each v.contacts || [] as p (p.id)}<option value={p.id} translate="no">{p.name}</option>{/each}</select>
       <button class="mini danger" onclick={() => (links = links.filter((x) => x !== l))}>Remove</button></div>
   {/each}
-  <div class="row wrap"><button onclick={() => links.push({ account: '', contact: '' })}>Add a link</button><button class="primary" onclick={saveLinks}>Save links</button></div>
+  <div class="row wrap"><button onclick={() => links.push({ k: nextKey++, account: '', contact: '' })}>Add a link</button><button class="primary" onclick={saveLinks}>Save links</button></div>
 </div>
 
 <div class="card">
@@ -107,16 +116,16 @@
   {#if !v.automation}<p class="soft">Geofences use the areas of the Automation plugin. Enable Automation to use them.</p>
   {:else}
     <p class="small soft">Tell a circle when one of a circle's people enters or leaves an area. The areas are the Automation plugin's, shared with its rules.</p>
-    {#each fenceSort.sort(fences) as f, i (i)}
+    {#each fenceRows as f (f.k)}
       <div class="line">
         <div class="row wrap"><label class="grow">Area<select bind:value={f.area}>{#each v.areas as a (a.id)}<option value={a.id} translate="no">{a.name}</option>{/each}</select></label>
           <label class="grow">When<select bind:value={f.when}><option value="both">Entering or leaving</option><option value="enter">Entering</option><option value="leave">Leaving</option></select></label></div>
         <div class="row wrap"><label class="grow">Whose<select bind:value={f.people}>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
           <label class="grow">Notify<select bind:value={f.tell}>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label></div>
-        <div class="row wrap"><label class="tick grow"><input type="checkbox" bind:checked={f.on} /> On</label><button class="mini danger" onclick={() => (fences = fences.filter((x) => x !== f))}>Remove</button></div>
+        <div class="row wrap"><label class="tick grow"><input type="checkbox" bind:checked={f.on} /> Enabled</label><button class="mini danger" onclick={() => (fences = fences.filter((x) => x !== f))}>Remove</button></div>
       </div>
     {:else}<p class="soft">No geofences yet.</p>{/each}
-    <div class="row wrap">{#if v.areas.length && v.circles.length}<button onclick={addFence}>Add a geofence</button>{/if}<button class="primary" onclick={() => put({ fences }, 'Geofences saved.')}>Save geofences</button></div>
+    <div class="row wrap">{#if v.areas.length && v.circles.length}<button onclick={addFence}>Add a geofence</button>{/if}<button class="primary" onclick={() => put({ fences: fences.map(({ k, ...f }) => f) }, 'Geofences saved.')}>Save geofences</button></div>
     <form class="row wrap fields" onsubmit={addArea}>
       <input bind:value={area.name} placeholder="New area's name" maxlength="40" required aria-label="New area's name" />
       <input bind:value={area.where} placeholder="Latitude, longitude" required aria-label="Center: latitude, longitude" />
@@ -127,9 +136,9 @@
 </div>
 
 <div class="card">
-  <h3>Low battery nudges</h3>
-  <p class="small soft">When the radio of someone in a circle falls to a level: shown here, and if chosen told to their own radio and to a circle. Said once until it is charged again.</p>
-  <label class="tick"><input type="checkbox" bind:checked={nudge.on} /> Nudge about low batteries</label>
+  <h3>Low battery warnings</h3>
+  <p class="small soft">When the radio of someone in a circle falls to the chosen level, it is shown here and, if chosen, sent to their radio and to a circle. This happens once until the radio is charged again.</p>
+  <label class="tick"><input type="checkbox" bind:checked={nudge.on} /> Warn about low batteries</label>
   <label>At or below<select bind:value={nudge.below}>{#each [10, 15, 20, 25, 30] as b}<option value={b}>{`${b}%`}</option>{/each}</select></label>
   <label class="tick"><input type="checkbox" bind:checked={nudge.self} /> Notify the person's radio<Hint text="Sends the reminder to the radio that is running low, so its owner sees it." /></label>
   <label>Also notify<select bind:value={nudge.circle}><option value="">Nobody else</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
@@ -149,7 +158,7 @@
 
 <div class="card">
   <h3>Answers by message</h3>
-  <p class="small soft">During a sweep or a check-in, people answer by message: OK, HELP or PICK UP. At other times such a message is only acted on if this is on, and only when it is short.</p>
+  <p class="small soft">During a sweep or a check-in, people answer by message: OK, HELP or PICK UP. At other times, such a message is acted on only when the option below is enabled, and only when it is short.</p>
   <label class="tick"><input type="checkbox" checked={v.setup.help_words} onchange={(e) => put({ help_words: e.currentTarget.checked })} /> Act on HELP and PICK UP at any time<Hint text="A message from a person's radio that says HELP or PICK UP is treated like pressing that button, even when no sweep or check-in is open." /></label>
   <label>Grace time for new check-ins<Hint text="How long after the time someone gave MeshFu waits before telling their circle that they have not checked in." /><select value={v.grace_min} onchange={(e) => put({ grace_min: +e.currentTarget.value })}>{#each [0, 15, 30, 60, 120] as m}<option value={m}>{m ? `${m} minutes` : 'None'}</option>{/each}</select></label>
 </div>

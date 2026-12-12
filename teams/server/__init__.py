@@ -6,7 +6,7 @@ import asyncio, csv, io
 
 from fastapi import Body, HTTPException, Response
 
-from .teams import Teams, TeamsError
+from .teams import Teams, TeamsError, cell
 from .forms import FormError
 
 
@@ -25,8 +25,8 @@ def setup(ctx):
     last, seen = {}, {}
 
     def on_message(radio_id, data):
-        if not isinstance(data, dict) or data.get("direction") != "rx" or ctx.dark():
-            return
+        if not isinstance(data, dict) or data.get("direction") != "rx":
+            return                                     # (while dark, what is heard is still recorded: only the answer waits)
         mid = (radio_id, data.get("id"))
         if data.get("id") is not None:
             if mid in seen:
@@ -39,7 +39,7 @@ def setup(ctx):
         except (TeamsError, FormError):
             return
         node = data.get("from_id") or data.get("peer")
-        if answer and data.get("peer") and tm.conf()["answer"] and allowed("messages:send") and loop["aio"]:
+        if answer and data.get("peer") and tm.conf()["answer"] and allowed("messages:send") and loop["aio"] and not ctx.dark():
             import time
             if time.time() - last.get((radio_id, node), 0) < 10:
                 return
@@ -231,7 +231,7 @@ def setup(ctx):
         import time
         stamp = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t)) if t else ""
         for p in tm.patients(i["id"]):
-            w.writerow([p["tag"], p["color"], p["where_"] or "", "" if p["lat"] is None else p["lat"], "" if p["lon"] is None else p["lon"],
-                        p["dest"] or "", p["note"] or "", stamp(p["t"]), stamp(p["changed"])])
+            w.writerow([cell(p["tag"]), p["color"], cell(p["where_"] or ""), "" if p["lat"] is None else p["lat"], "" if p["lon"] is None else p["lon"],
+                        cell(p["dest"] or ""), cell(p["note"] or ""), stamp(p["t"]), stamp(p["changed"])])
         ctx.audit("patient list downloaded", who["name"])
         return Response(out.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="patients.csv"'})

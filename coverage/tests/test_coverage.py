@@ -190,3 +190,32 @@ def test_the_helper_ends_when_no_estimate_is_asked_for(tmp_path):
         asyncio.run(go())
     finally:
         C.Coverage.close_helper()
+
+
+def test_hops_counted_only_from_the_chosen_origin(client, monkeypatch, tmp_path):
+    """The origin is kept even when it is outside the view or past the 30 nodes used; an origin that cannot be used is
+    said so, never replaced by another node under its name; the result names the node it was counted from."""
+    import time, numpy as np
+    cov = C.Coverage(str(tmp_path / "squares"))
+    monkeypatch.setattr(cov, "heights", lambda lat, lon: (np.full(lat.shape, 100.0, dtype=np.float32), True))
+    nodes = [{"id": "a", "lat": 39.10, "lon": -98.10}, {"id": "b", "lat": 39.10, "lon": -97.95}]
+    assert cov.area(nodes, [-98.3, 38.9, -97.6, 39.3], "hops", "b", range_km=20)["origin"] == "b"
+    with pytest.raises(C.CoverageError):
+        cov.area(nodes, [-98.3, 38.9, -97.6, 39.3], "hops", "not-there", range_km=20)
+    seen = {}
+
+    async def grab(self, nodes, bounds, mode, origin, *a, **k):
+        seen.update(nodes=nodes, origin=origin)
+        return {"nodes": len(nodes)}
+    for m in [m for m in list(sys.modules.values()) if getattr(m, "CoverageBusy", None)] + [C]:   # the plugin's own copy of the module too
+        monkeypatch.setattr(m.Coverage, "run_area", grab)
+    rid = client.post("/api/radios", json={"protocol": "demo", "conn": "x", "options": {"period": 3600}}, headers=H).json()["id"]
+    end = time.time() + 10
+    while time.time() < end and not [n for n in client.get("/api/radios/%s/nodes" % rid, headers=H).json() if n.get("lat") is not None]:
+        time.sleep(0.05)
+    far = next(n for n in client.get("/api/radios/%s/nodes" % rid, headers=H).json() if n.get("lat") is not None)
+    view = "w=10.0&s=10.0&e=10.1&n=10.1"                                                  # nowhere near the demo nodes
+    r = client.get("/api/coverage/area?%s&mode=hops&origin=%s|%s" % (view, rid, far["node_id"]), headers=H)
+    assert r.status_code == 200, r.text
+    assert seen["origin"] == "%s|%s" % (rid, far["node_id"]) and seen["nodes"][0]["id"] == seen["origin"]
+    assert client.get("/api/coverage/area?%s&mode=hops&origin=%s|!nobody" % (view, rid), headers=H).status_code == 400

@@ -91,6 +91,8 @@
     const out = await attempt(() => api(`/api/routes/${shownRoute.id}/send`, 'POST', { radio, channel: Number(channel) }))
     if (out) say(`Sending ${out.stops} stops as waypoints` + (out.more ? `; ${out.more} more were omitted (maximum 12)` : '') + '.')
   }
+  // the stops go out one by one after the answer above: a radio that refuses or drops is said here
+  const offSendFailed = meshfu.on('send_failed', (_radio: string, d: any) => { if (can) say(`Not all waypoints were sent (${d?.sent ?? 0} of ${d?.stops ?? 0}). ${d?.error || ''}`) })
   const km = (v: number) => (units === 'km' ? (v / 1000).toFixed(1) + ' km' : (v / 1609.344).toFixed(1) + ' mi')
   const up = (v: number) => (units === 'km' ? Math.round(v) + ' m' : Math.round(v * 3.28084) + ' ft')
   const hm = (s: number) => Math.floor(s / 3600) + ' h ' + Math.round((s % 3600) / 60) + ' min'
@@ -202,6 +204,7 @@
       if (!j) break
       job = { ...job, ...j }
     }
+    if (job?.state === 'done') load()
   }
   async function printRoute() { const j = await attempt(() => api(`/api/routes/${shownRoute.id}/print`, 'POST', spec())); if (j) watch(j) }
   async function printHere() {
@@ -239,7 +242,7 @@
     })
     load()
   })
-  onDestroy(() => { gone = true; map?.remove() })
+  onDestroy(() => { gone = true; offSendFailed(); map?.remove() })
 </script>
 
 <div class="wrap">
@@ -286,11 +289,11 @@
       <p><strong>{km(plan.length_m)}</strong>{plan.direct ? '' : ` · ascent ${up(plan.ascend_m || 0)} · descent ${up(plan.descend_m || 0)}`}{plan.time_s ? ' · about ' + hm(plan.time_s) : ''}</p>
       {#if !plan.direct && plan.surfaces && plan.length_m}
         <div class="surf" title="Paved, unpaved, unknown"><span style="flex:{plan.surfaces.paved};background:#5d6b7a"></span><span style="flex:{plan.surfaces.unpaved};background:#b7791f"></span><span style="flex:{plan.surfaces.unknown};background:var(--line)"></span></div>
-        <div class="small soft">Paved {Math.round((plan.surfaces.paved / plan.length_m) * 100)}% · unpaved {Math.round((plan.surfaces.unpaved / plan.length_m) * 100)}%{plan.surfaces.unknown ? ` · unknown ${Math.round((plan.surfaces.unknown / plan.length_m) * 100)}%` : ''}</div>
+        <div class="small soft">{`Paved ${Math.round((plan.surfaces.paved / plan.length_m) * 100)}% · unpaved ${Math.round((plan.surfaces.unpaved / plan.length_m) * 100)}%` + (plan.surfaces.unknown ? ` · unknown ${Math.round((plan.surfaces.unknown / plan.length_m) * 100)}%` : '')}</div>
       {/if}
       {#if chartPath}
         <svg viewBox="0 0 600 100" class="ele" role="img" aria-label="Elevation along the route"><path d={chartPath.area} class="elearea" /><path d={chartPath.d} class="eleline" /></svg>
-        <div class="small soft">Elevation {up(chartPath.lo)} to {up(chartPath.hi)}</div>
+        <div class="small soft">{`Elevation ${up(chartPath.lo)} to ${up(chartPath.hi)}`}</div>
       {/if}
       {#if plan.legs}
         <table class="small legs"><thead><tr><SortTh s={legSort} key="leg" /><SortTh s={legSort} key="bearing" /><SortTh s={legSort} key="m" /></tr></thead><tbody>
@@ -304,15 +307,15 @@
         <div class="guide">
           {#if guide.done}<strong>You have arrived.</strong>
           {:else}
-            <div class="big">{guide.next ? (guide.next.kind === 'arrive' ? 'Arrive' : guide.next.kind) : 'Continue'} <span class="soft">in {dm(guide.toNext)}</span></div>
-            <div>{dm(guide.left)} to go · about {hm(guide.eta)} · head {Math.round(guide.heading)}° {WIND[Math.round(guide.heading / 22.5) % 16]}</div>
-            {#if guide.off > 60}<div class="bad">Off the route by {dm(guide.off)}.</div>{/if}
+            <div class="big">{guide.next ? (guide.next.kind === 'arrive' ? 'Arrive' : guide.next.kind) : 'Continue'} <span class="soft">{`in ${dm(guide.toNext)}`}</span></div>
+            <div>{`${dm(guide.left)} to go · about ${hm(guide.eta)} · head ${Math.round(guide.heading)}° ${WIND[Math.round(guide.heading / 22.5) % 16]}`}</div>
+            {#if guide.off > 60}<div class="bad">{`Off the route by ${dm(guide.off)}.`}</div>{/if}
           {/if}
         </div>
       {/if}
       {#if showTurns}
         <div class="row small"><span class="grow"></span><SortPick s={turnSort} /></div>
-        <ol class="turns small">{#each turnSort.sort(plan.turns.map((t: any, i: number) => ({ t, i }))) as { t, i }}<li value={i + 1}><button class="turn" onclick={() => map?.flyTo({ center: [t.lon, t.lat], zoom: 16 })}>{t.kind === 'start' ? `Start, heading ${t.heading}° ${WIND[Math.round(t.heading / 22.5) % 16]}` : t.kind === 'arrive' ? 'Arrive' : t.kind}</button><span class="soft"> at {dm(t.at_m)}</span></li>{/each}</ol>
+        <ol class="turns small">{#each turnSort.sort(plan.turns.map((t: any, i: number) => ({ t, i }))) as { t, i }}<li value={i + 1}><button class="turn" onclick={() => map?.flyTo({ center: [t.lon, t.lat], zoom: 16 })}>{t.kind === 'start' ? `Start, heading ${t.heading}° ${WIND[Math.round(t.heading / 22.5) % 16]}` : t.kind === 'arrive' ? 'Arrive' : t.kind}</button><span class="soft">{` at ${dm(t.at_m)}`}</span></li>{/each}</ol>
         <p class="small soft">Directions are derived from the shape of the route. The routing data has no street names.</p>
       {/if}
       {#if can && !shownRoute}<form class="row" onsubmit={save}><input bind:value={name} placeholder="Route name" required maxlength="60" /><button class="primary">Save</button></form>{/if}
@@ -339,12 +342,12 @@
           <select bind:value={orient} aria-label="Orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></div>
         <div class="row"><select value={sheetBase || baseMap?.id} onchange={(e) => (sheetBase = e.currentTarget.value)} aria-label="Base map">{#each m.base_maps as b (b.id)}<option value={b.id}>{b.name}</option>{/each}</select></div>
         {#if (m.overlay_maps || []).length || m.contours}<div class="small checks">{#each m.overlay_maps || [] as o (o.id)}<label class="row"><input type="checkbox" bind:checked={sheetOver[o.id]} style="width:auto" /> <span>{o.name}</span></label>{/each}{#if m.contours}<label class="row"><input type="checkbox" bind:checked={sheetContours} style="width:auto" /> <span>Contour lines</span></label>{/if}</div>{/if}
-        {#if m.contours && sheetContours && !m.contours.states.length}<p class="small soft">No contour lines are downloaded yet. Get a dataset on the Contour lines page.</p>{/if}
+        {#if m.contours && sheetContours && !m.contours.states.length}<p class="small soft">No contour lines are on this server yet. Fetch a dataset on the Contour lines page.</p>{/if}
       {:else}
         <div class="row"><select bind:value={scale} aria-label="Scale">{#each m.scales as sc}<option value={sc}>1:{sc.toLocaleString()}</option>{/each}</select>
           <select bind:value={base} aria-label="Base map">{#each m.bases as [id, title]}<option value={id}>{title}</option>{/each}</select></div>
         <div class="small checks">{#each m.overlays as [id, title]}<label class="row"><input type="checkbox" bind:checked={overlays[id]} style="width:auto" /> {title}</label>{/each}</div>
-        {#if m.contours}<label class="row small soft" title="The print service can't draw them: choose MeshFu itself under Made by."><input type="checkbox" disabled style="width:auto" /> <span>Contour lines</span> <span>(only when created by MeshFu)</span></label>{/if}
+        {#if m.contours}<label class="row small soft" title="The print service can't draw them: choose MeshFu itself under Created by."><input type="checkbox" disabled style="width:auto" /> <span>Contour lines</span> <span>(only when created by MeshFu)</span></label>{/if}
       {/if}
       <div class="row"><button class="primary" onclick={printHere} disabled={!can}>Print the area in view</button><button onclick={printRoute} disabled={!shownRoute || !can} title="A map sheet for each part of the chosen route, with the route drawn on it">Print the chosen route</button></div>
       {#if job}
@@ -357,6 +360,15 @@
         </div>
       {/if}
     {/if}
+    {#if exportsList.some((f) => f.kind === 'pdf')}
+      <h3>Printed maps</h3>
+      {#if exportsList.filter((f) => f.kind === 'pdf').length > 1}<div class="row small"><span class="grow"></span><SortPick s={exportSort} /></div>{/if}
+      {#each exportSort.sort(exportsList.filter((f) => f.kind === 'pdf')) as f (f.file)}
+        <div class="small file"><div class="ellipsis" title={f.file}>{f.file}</div>
+          <span class="soft">{size(f.bytes)}</span> <a href={'/api/print/files/' + encodeURIComponent(f.file)} target="_blank" rel="noopener">Open PDF</a>
+          {#if can}<button class="danger" onclick={async () => { await attempt(() => api('/api/exports/' + encodeURIComponent(f.file), 'DELETE')); load() }}>Delete</button>{/if}</div>
+      {/each}
+    {/if}
 
     <h3>Offline map export</h3>
     {#if !m.tiles}<p class="small soft">No map tile source is configured on this server.</p>
@@ -364,7 +376,7 @@
       <p class="small soft">Exports the area in view from the server's map as a single MBTiles file, for use in a phone map app or as a TAK data package.</p>
       <div class="row small">Zoom <input type="number" min="0" max="19" bind:value={zmin} style="width:4.5em" aria-label="Minimum zoom" /> to <input type="number" min="0" max="19" bind:value={zmax} style="width:4.5em" aria-label="Maximum zoom" />
         <input bind:value={segName} placeholder="Name" maxlength="60" aria-label="Export name" /><button onclick={cut} disabled={!can || seg?.state === 'working'}>Export</button></div>
-      {#if seg}<div class="small" class:bad={seg.state === 'failed'}>{seg.state === 'working' ? `Downloading tiles: ${seg.done} of ${seg.total}` : seg.state === 'done' ? 'Done. ' + (seg.error || '') : 'Failed: ' + seg.error}</div>{/if}
+      {#if seg}<div class="small" class:bad={seg.state === 'failed'}>{seg.state === 'working' ? `Fetching tiles: ${seg.done} of ${seg.total}` : seg.state === 'done' ? 'Done. ' + (seg.error || '') : 'Failed: ' + seg.error}</div>{/if}
       {#if exportsList.filter((f) => f.kind === 'mbtiles').length > 1}<div class="row small"><span class="grow"></span><SortPick s={exportSort} /></div>{/if}
       {#each exportSort.sort(exportsList.filter((f) => f.kind === 'mbtiles')) as f (f.file)}
         <div class="small file"><div class="ellipsis" title={f.file}>{f.file}</div>

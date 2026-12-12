@@ -4,7 +4,7 @@
 <h2>Stopwatch</h2>
 <div class="card"><div class="big" id="sw">0:00.0</div>
   <p class="row"><button class="primary" id="swgo">Start</button><button id="lap">Lap</button><button id="swreset">Reset</button></p>
-  <table id="laptable" class="small" hidden><thead><tr id="heads"></tr></thead><tbody id="laps"></tbody></table></div>
+  <div style="overflow-x:auto;max-width:100%"><table id="laptable" class="small" hidden><thead><tr id="heads"></tr></thead><tbody id="laps"></tbody></table></div></div>
 <h2 style="margin-top:1em">Timer</h2>
 <div class="card"><div class="big" id="tm">5:00</div>
   <p class="row"><input id="min" type="number" min="0" max="999" value="5" style="width:5em" aria-label="Minutes"> min <input id="sec" type="number" min="0" max="59" value="0" style="width:5em" aria-label="Seconds"> s

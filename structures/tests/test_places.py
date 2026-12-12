@@ -242,7 +242,7 @@ def test_rows_put_at_their_town(tmp_path):
     far = [p for p in P.merge(pl.records(None, ["hospital"])) if p["name"] == "Faraway Hospital"][0]
     assert far["approx"] and far["er"] is False and far["note"] == "Critical access hospital"
     f = P.feature(far, "#000")
-    assert "Shown at its town: the exact spot is not known" in f["properties"]["lines"]
+    assert "Shown at its municipality: the exact spot is not known" in f["properties"]["lines"]
 
 
 # ---- the builder
@@ -286,3 +286,16 @@ def test_builder_readers(tmp_path):
     assert about["code"] == "US-MA" and {r["src"] for r in rows} == {"hrsa", "hifld-hospitals"} and about["sources"]["hifld-hospitals"]["as_of"] == "2022-03-01"
     index = json.loads((out / "index.json").read_text())
     assert index["files"][0]["file"] == "places-US-MA.json.gz" and index["files"][0]["phones"] == 2
+
+
+def test_malformed_uploads_answer_400_with_a_message(client):
+    def pf(**over):
+        return json.dumps(dict({"format": "meshfu-places", "version": 1, "fields": FIELDS, "places": PLACES[:1]}, **over)).encode()
+    big = ("name,kind,lat,lon,phone\n" + "x" * 200000 + ",police,42.3,-71.0,617-555-0100\n").encode()
+    bad_gz = gzip.compress(pf())[:40]
+    for body in (pf(version="abc"), pf(sources=[1]), big, bad_gz):
+        r = client.put("/api/structures/places", content=body, headers=H)
+        assert r.status_code == 400 and r.json()["detail"], (body[:30], r.text)
+    for body in (big, bad_gz):
+        r = client.put("/api/structures/list?name=x", content=body, headers=H)
+        assert r.status_code == 400 and r.json()["detail"], (body[:30], r.text)

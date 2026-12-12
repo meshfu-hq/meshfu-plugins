@@ -121,10 +121,8 @@ def _nice(step_deg):
 
 def _dm(v, pos, neg):
     h = pos if v >= 0 else neg
-    v = abs(v)
-    d = int(v)
-    m = (v - d) * 60
-    return "%d°%04.1f'%s" % (d, m, h) if abs(m - round(m)) > 0.05 else "%d°%02d'%s" % (d, round(m) % 60, h)
+    d, tenths = divmod(round(abs(v) * 600), 600)        # rounded whole, then split: 77.99999999999999 is 78°00', not 77°00'
+    return "%d°%02d'%s" % (d, tenths // 10, h) if tenths % 10 == 0 else "%d°%04.1f'%s" % (d, tenths / 10, h)
 
 
 # ---- contour lines (from the Contour lines plugin), drawn as on a topographic map
@@ -256,7 +254,7 @@ def draw_contours(img, got, project, metric, scale=24000):
         if x >= 0 and y >= 0 and x + t.width <= fw and y + t.height <= fh:
             img.alpha_composite(t, (x, y))
     if metric:
-        return ("Contour interval %d feet (%.1f m); heights in metres." % (interval, interval * 0.3048)) if interval else "Contour heights in metres."
+        return ("Contour interval %d feet (%.1f m); heights in meters." % (interval, interval * 0.3048)) if interval else "Contour heights in meters."
     return ("Contour interval %d feet." % interval) if interval else "Contour heights in feet."
 
 
@@ -309,7 +307,7 @@ def render(center, scale, tile, base, overlays=(), paper="letter", orient="portr
             o.putalpha(o.getchannel("A").point(lambda a: int(a * opacity)))
         mapimg.alpha_composite(o)
     if not got:
-        raise SheetError("No map tiles could be had for this area. Look at it on the map once while online, or download the area under Map layers.")
+        raise SheetError("No map tiles are available for this area. View it on the map once while online, or use Fetch area under Map layers.")
     cnote = ""
     if contours:
         nw_, se_ = from_px(wx0, wy0, z), from_px(wx1, wy1, z)
@@ -386,7 +384,7 @@ def render(center, scale, tile, base, overlays=(), paper="letter", orient="portr
         d.text((cx_, by + 6), t, fill=(40, 40, 40), font=f, anchor="lm")
     # notes: the centre's position, the grid, the map's source
     z_, band, e, n = utm(lat0, lon0)
-    notes = ["Centre %s, %s · UTM %d%s %d E %d N · MGRS %s" % (_dm(lat0, "N", "S"), _dm(lon0, "E", "W"), z_, band, e, n, mgrs(lat0, lon0)),
+    notes = ["Center %s, %s · UTM %d%s %d E %d N · MGRS %s" % (_dm(lat0, "N", "S"), _dm(lon0, "E", "W"), z_, band, e, n, mgrs(lat0, lon0)),
              "Grid: latitude and longitude, WGS 84. North is true north (no magnetic declination is given).",
              "Map data: %s. Made with MeshFu." % (attribution or "the map layer chosen in MeshFu")]
     for i, t in enumerate(notes):
@@ -427,8 +425,12 @@ def route_sheets(line, paper, orient, scale, overlap=0.06):
 
 
 def pdf(pages, path):
-    """The pages as one PDF at the page's resolution (so it prints at true scale)."""
-    if not pages:
+    """The pages as one PDF at the page's resolution (so it prints at true scale). `pages` may be a generator: each page
+    is added to the file as it comes, so a 40-sheet route does not hold 40 full-page pictures in memory."""
+    n = 0
+    for page in pages:
+        page.save(path, "PDF", resolution=DPI, append=n > 0)
+        n += 1
+    if not n:
         raise SheetError("Nothing to print.")
-    pages[0].save(path, "PDF", resolution=DPI, save_all=True, append_images=pages[1:])
     return path

@@ -140,7 +140,7 @@ def test_map_squares_keys_dark_and_removal(make):
     assert c.get("/api/layers/weather.%s/3/1/2" % sid, headers=H).content == PNG and len(c.svc.asked) == n + 1
     bad = c.post("/api/weather/sources", json={"name": "Broken", "kind": "wms", "url": "https://errors.example.org/wms", "layers": "x", "credit": "x"}, headers=H).json()
     r = c.get("/api/layers/weather.%s/2/1/1" % bad["id"], headers=H)
-    assert r.status_code == 404 and "Layer not known" in r.json()["detail"]
+    assert r.status_code == 404 and "other than a picture" in r.json()["detail"] and "Layer not known" not in r.json()["detail"]   # what it said is not echoed
     # changed: listed again under its new name, what was kept for it dropped; removed: its squares are not found
     assert c.put("/api/weather/sources/" + sid, json={"name": "Other name"}, headers=H).status_code == 200
     assert layer(c, sid)["name"] == "Other name" and not os.path.exists(path)
@@ -217,3 +217,51 @@ def test_times_frames_and_limits(make):
     lim.take("b.example.org", 2)
     with pytest.raises(C.WeatherError):
         lim.take("a.example.org", 2)
+
+
+def test_a_saved_key_goes_only_to_its_own_host(make):
+    c = make(["internet:fetch"])
+    sid = c.post("/api/weather/sources", json=XYZ, headers=H).json()["id"]
+    r = c.put("/api/weather/sources/" + sid, json={"url": "https://other.example.net/{z}/{x}/{y}.png?k={key}"}, headers=H)
+    assert r.status_code == 400 and "key" in r.json()["detail"]                       # another host: the key must be entered again
+    r = c.post("/api/weather/sources/test", json={"id": sid, "url": "https://other.example.net/{z}/{x}/{y}.png?k={key}"}, headers=H)
+    assert r.status_code == 400 and not any("other.example.net" in u for u in c.svc.asked)
+    assert c.ctx.sources.one(sid)["key"] and c.ctx.sources.one(sid)["host"] == "tiles.example.org"
+    out = c.put("/api/weather/sources/" + sid, json={"url": "https://other.example.net/{z}/{x}/{y}.png?k={key}", "key": "new"}, headers=H).json()
+    assert out["host"] == "other.example.net" and c.ctx.unseal(c.ctx.sources.one(sid)["key"]) == "new"
+    out = c.put("/api/weather/sources/" + sid, json={"url": "https://other.example.net/v2/{z}/{x}/{y}.png?k={key}"}, headers=H).json()
+    assert out["key_set"] is True                                                     # the same host keeps it
+
+
+def test_any_address_does_not_reach_this_machine_or_a_private_network(make):
+    c = make(["internet:fetch"])
+    for url in ("http://127.0.0.1:8080/{z}/{x}/{y}.png", "http://169.254.169.254/latest/{z}/{x}/{y}", "http://192.168.1.1/{z}/{x}/{y}.png",
+                "http://[::1]/{z}/{x}/{y}.png", "http://localhost/{z}/{x}/{y}.png", "http://100.64.0.1/{z}/{x}/{y}.png"):
+        r = c.post("/api/weather/sources/test", json={"name": "Inside", "kind": "xyz", "url": url, "credit": "x"}, headers=H)
+        assert r.status_code == 400 and "private network" in r.json()["detail"], (url, r.json())
+    assert c.svc.asked == []
+    C = sys.modules["meshfu_plugin_weather.custom"]
+    assert not C.internal_host("8.8.8.8") and C.internal_host("10.1.2.3") and C.internal_host("::ffff:127.0.0.1")
+
+
+def test_two_saves_at_once_keep_both(make):
+    import threading
+    c = make()
+    src = c.ctx.sources
+    real = src.all
+
+    def slow():
+        out = real()
+        time.sleep(0.2)
+        return out
+    src.all = slow
+    go = threading.Barrier(2)
+
+    def add(name):
+        go.wait()
+        src.add(dict(XYZ, name=name))
+    ts = [threading.Thread(target=add, args=(n,)) for n in ("One", "Two")]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    src.all = real
+    assert sorted(s["name"] for s in src.all()) == ["One", "Two"]

@@ -8,10 +8,11 @@
   <select id="age"><option value="1">Heard in the last hour</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option><option value="0">All</option></select>
   <select id="unit"><option value="km">Kilometers</option><option value="mi">Miles</option></select>
 </div>
-<table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table>
+<div class="scroll"><table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table></div>
 <p class="small soft">Click a column's heading to sort by it; click again to reverse. ★ marks the nodes starred in the map's node list.</p>
 <p class="soft" id="none"></p>
 <style>
+  .scroll { overflow-x: auto; max-width: 100%; } .scroll td, .scroll th { white-space: nowrap; }
   th button { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; white-space: nowrap; }
   th[aria-sort="ascending"] button::after { content: ' ▲'; font-size: 0.75em; }
   th[aria-sort="descending"] button::after { content: ' ▼'; font-size: 0.75em; }
@@ -62,7 +63,7 @@
       cell((d < 10 ? d.toFixed(2) : d < 100 ? d.toFixed(1) : Math.round(d)) + (mi ? ' mi' : ' km') + (n.exact ? '' : ' ≈'))
       cell(Math.round(b) + '° ' + WIND[Math.round(b / 22.5) % 16])
       cell(ago(n.heard))
-      cell(n.snr != null ? n.snr + ' dB' + (n.hops ? ', ' + n.hops + ' hop' + (n.hops > 1 ? 's' : '') : '') : n.hops != null ? n.hops + ' hops' : '')
+      cell(n.snr != null ? n.snr + ' dB' + (n.hops ? ', ' + n.hops + ' hop' + (n.hops > 1 ? 's' : '') : '') : n.hops != null ? (n.hops === 0 ? 'direct' : n.hops + ' hop' + (n.hops > 1 ? 's' : '')) : '')
       rows.append(tr)
     }
   }

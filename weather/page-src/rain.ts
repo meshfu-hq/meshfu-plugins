@@ -18,8 +18,9 @@ export async function checkRain(meshfu: any, at?: { lat: number; lon: number } |
   if (!rainOn(meshfu) || meshfu.dark()) return null
   const p = at || (await here())
   if (!p) return null
-  const s = await meshfu.api(`/api/weather/soon?lat=${p.lat.toFixed(3)}&lon=${p.lon.toFixed(3)}`).catch(() => null)
-  if (!s || s.wet_now || !s.starts) return s
+  // a failed request says why (the server's own message), so the pane does not blame the position
+  const s = await meshfu.api(`/api/weather/soon?lat=${p.lat.toFixed(3)}&lon=${p.lon.toFixed(3)}`).catch((e: any) => ({ error: e?.message || String(e) }))
+  if (!s || s.error || s.wet_now || !s.starts) return s
   const mins = Math.max(0, Math.round((s.starts - Date.now() / 1000) / 60))
   if (mins * 60 <= AHEAD && s.starts !== told) {
     told = s.starts

@@ -46,12 +46,17 @@ def tile_of(lat, lon):
 
 
 def tiles_around(lat, lon, km):
-    """The squares a circle of km around a point touches."""
+    """The squares a circle of km around a point touches: every square of the box around the circle (sampling a few
+    points skips whole squares once the circle is wider than a square, at 500 km and more)."""
     dlat, dlon = km / 111.0, km / (111.0 * max(0.05, math.cos(math.radians(lat))))
+    y0, y1 = int(math.floor(max(-89.9, lat - dlat) / 5.0)), int(math.floor(min(89.9, lat + dlat) / 5.0))
+    x0, x1 = int(math.floor((lon - dlon) / 5.0)), int(math.floor((lon + dlon) / 5.0))
+    if x1 - x0 >= 71:                                    # the circle goes all the way round
+        x0, x1 = -36, 35
     out = []
-    for la in (lat - dlat, lat, lat + dlat):
-        for lo in (lon - dlon, lon, lon + dlon):
-            t = tile_of(max(-89.9, min(89.9, la)), ((lo + 180) % 360) - 180)
+    for y in range(y0, y1 + 1):
+        for x in range(x0, x1 + 1):
+            t = tile_of(y * 5 + 2.5, ((x * 5 + 2.5 + 180) % 360) - 180)      # the square's middle, longitude wrapped
             if t not in out:
                 out.append(t)
     return out

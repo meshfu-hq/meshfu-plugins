@@ -29,7 +29,7 @@ export function here(ms = 8000): Promise<{ lat: number; lon: number } | null> {
 export const sendsPosition = () => { try { return localStorage.getItem('meshfu-safety-position') === '1' } catch { return false } }
 export const setSendsPosition = (on: boolean) => { try { localStorage.setItem('meshfu-safety-position', on ? '1' : '0') } catch {} }
 
-export const STATE: Record<string, string> = { ok: 'Safe', help: 'Needs help', pickup: 'Pick me up', none: 'No answer yet' }
+export const STATE: Record<string, string> = { ok: 'OK', help: 'Needs help', pickup: 'Pick me up', none: 'No answer yet' }
 export const HOW: Record<string, string> = { page: 'on the page', app: 'in an app', message: 'by message', marked: 'marked manually', code: 'on the page', 'by hand': 'manually' }
 
 // a datetime-local input's value for a time (seconds since 1970), in this browser's time zone
@@ -49,7 +49,7 @@ export function noticeWords(n: any): string {
     case 'duress': return `${who} may be in danger: their duress code was used.`
     case 'fence': return n.entered ? `${who} has entered ${n.area || '?'}.` : `${who} has left ${n.area || '?'}.`
     case 'battery': return `${who}'s radio is running low.`
-    case 'ok': return `${who} is safe.`
+    case 'ok': return `${who} is OK.`
     default: return n.text || ''
   }
 }

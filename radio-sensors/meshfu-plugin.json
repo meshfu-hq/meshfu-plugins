@@ -115,11 +115,11 @@
     },
     {
      "key": "tpms",
-     "label": "Tire pressure sensors",
+     "label": "Keep tire pressure sensors",
      "kind": "bool",
      "section": "Sensors",
      "default": false,
-     "hint": "Off: those heard are mostly cars driving by. On keeps them like any other sensor."
+     "hint": "Most heard are from passing cars. When enabled, they are kept like any other sensor."
     }
    ]
   }

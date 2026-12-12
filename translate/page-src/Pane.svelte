@@ -50,14 +50,14 @@
       <div class="card">
         <div class="row"><h3 class="grow">Add languages</h3>{#if offered.length > 1 && st.job?.state !== 'working'}<SortPick s={offerSort} />{/if}</div>
         <p class="small soft">Each language is two models, to and from English, of about 60 to 100 MB each, from the Argos Translate project. After that it works with no internet.</p>
-        {#if st.job?.state === 'working'}<p class="small">{st.job.total ? `Getting ${st.job.step}: ${Math.round((100 * st.job.done) / st.job.total)}% of ${mb(st.job.total)}` : `Getting ${st.job.step}…`}</p>
+        {#if st.job?.state === 'working'}<p class="small">{st.job.total ? `Fetching ${st.job.step}: ${Math.round((100 * st.job.done) / st.job.total)}% of ${mb(st.job.total)}` : `Fetching ${st.job.step}…`}</p>
         {:else}
           {#if st.job?.state === 'failed'}<p class="small bad">It did not finish: {st.job.error}</p>{/if}
           {#if st.job?.state === 'done' && st.job.got?.length}<p class="small ok">{st.job.got.length === 1 ? 'Added 1 model.' : `Added ${st.job.got.length} models.`}</p>{/if}
           <div class="langs">{#each offered as [code, name] (code)}<label><input type="checkbox" bind:checked={want[code]} /> {name}</label>{/each}</div>
-          <div class="row"><button class="primary" onclick={getThem} disabled={asking || !chosen.length || !st.can_fetch || st.dark || !st.engine}>{chosen.length > 1 ? `Get ${chosen.length} languages` : 'Get'}</button>
+          <div class="row"><button class="primary" onclick={getThem} disabled={asking || !chosen.length || !st.can_fetch || st.dark || !st.engine}>{chosen.length > 1 ? `Fetch ${chosen.length} languages` : 'Fetch'}</button>
             {#if !st.can_fetch}<span class="small bad">Translation needs permission to reach the internet first.</span> <button onclick={() => meshfu.open({ permissions: true })}>Allow it…</button>{/if}
-            {#if st.dark}<span class="small bad">MeshFu is dark, so nothing is downloaded.</span>{/if}</div>
+            {#if st.dark}<span class="small bad">MeshFu is dark, so nothing is fetched.</span>{/if}</div>
         {/if}
         <p class="small soft">{`With no internet, a model file (.argosmodel) can be added on the server with ${'meshfu translate add FILE'}, or in a translation data pack (Plugin manager, Data packs).`}</p>
       </div>
@@ -69,7 +69,7 @@
       <div class="row" style="margin-top:0.5em"><label class="row" style="margin:0">Into <select bind:value={to} style="width:auto">{#each st.languages as l}<option value={l}>{st.names[l] || l}</option>{/each}</select></label>
         <button class="primary" disabled={busy || !text.trim()}>{busy ? 'Translating…' : 'Translate'}</button></div>
       {#if out}
-        <p class="result">{#if out.text}{out.text}{:else if out.same}Already in {st.names[out.to] || out.to}.{:else}The language could not be determined with confidence (short messages are hard to identify), so it was left as it is.{/if}</p>
+        <p class="result">{#if out.text}{out.text}{:else if out.same}{`Already in ${st.names[out.to] || out.to}.`}{:else}The language could not be determined with confidence (short messages are hard to identify), so it was left as it is.{/if}</p>
         {#if out.text}<p class="small soft">Detected: {st.names[out.from] || out.from}</p>{/if}
       {/if}
     </form>

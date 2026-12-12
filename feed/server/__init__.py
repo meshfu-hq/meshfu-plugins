@@ -2,7 +2,8 @@
 
 MQTT   Every message, packet and node update is published to a broker you name, as JSON, under
        <prefix>/<radio>/message, <prefix>/<radio>/packet and <prefix>/<radio>/node/<node id>. Node-RED, Home
-       Assistant, Grafana (through MQTT or a database fed by Node-RED) and scripts read it from there. If you
+       Assistant, Grafana (through MQTT or a database fed by Node-RED) and scripts read it from there. Direct and
+       private-channel messages are left out, and node updates are not retained, unless an administrator chooses so. If you
        allow it, a tool can also send: publish {"radio": "...", "text": "...", "channel": 0} or {"radio", "text",
        "to": "<node id>"} to <prefix>/send. Sends go through MeshFu's limits for automatic messages.
 Harbor Scale (was Telemetry Harbor)
@@ -17,7 +18,8 @@ import asyncio, json, re, threading, time, urllib.parse
 
 from fastapi import Body, HTTPException
 
-DEFAULTS = {"mqtt": {"on": False, "host": "", "port": 1883, "tls": False, "user": "", "password": "", "prefix": "meshfu", "send": False,
+# private: also publish direct messages and private-channel messages; retain: keep node updates (with their positions) on the broker
+DEFAULTS = {"mqtt": {"on": False, "host": "", "port": 1883, "tls": False, "user": "", "password": "", "prefix": "meshfu", "send": False, "private": False, "retain": False,
                      "kinds": {"message": True, "packet": False, "node": True}},
             "harbor": {"on": False, "url": "", "key": "", "minutes": 5}}
 PREFIX = re.compile(r"^[A-Za-z0-9_-]{1,40}(/[A-Za-z0-9_-]{1,40}){0,3}$")
@@ -31,12 +33,20 @@ class FeedError(Exception):
 
 
 def granted(ctx, want):
-    """Whether one of the plugin's grants covers a scope (without raising, and without logging a refusal)."""
-    from meshfu.plugin_host import scopes as S
+    """Whether one of the plugin's grants covers a scope (without raising, and without logging a refusal). Read from
+    ctx.granted() alone: a plugin uses nothing of MeshFu but ctx."""
+    area, _, target = want.partition("@")
     try:
-        return S.find([S.Scope(g) for g in ctx.granted()], want) is not None
+        have = ctx.granted()
     except Exception:
         return False
+    for g in have:
+        g_area, _, g_target = str(g).split("?", 1)[0].partition("@")
+        if g_area != area:
+            continue
+        if g_target in ("", "all") or (target and target in [t.strip() for t in g_target.split(",")]):
+            return True
+    return False
 
 
 class Feed:
@@ -48,30 +58,36 @@ class Feed:
         self.count = {"published": 0, "received": 0, "pushed": 0}
         self._pushed_to = time.time()
         self._lock = threading.Lock()
+        # the one database connection is used from MeshFu's loop (every event), paho's thread and the routes' threads:
+        # one statement, or one read-change-save, at a time
+        self._db_lock = threading.RLock()
         self.running = False
         db = ctx.db()
-        db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)")
-        if not db.execute("SELECT 1 FROM kv WHERE key='conf'").fetchone():
-            old = None
-            try:
-                old = db.execute("SELECT value FROM adopted WHERE name='feed'").fetchone()
-            except Exception:
-                pass
-            if old:
-                db.execute("INSERT INTO kv (key, value) VALUES ('conf', ?)", (old[0],))
+        with self._db_lock:
+            db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)")
+            if not db.execute("SELECT 1 FROM kv WHERE key='conf'").fetchone():
+                old = None
+                try:
+                    old = db.execute("SELECT value FROM adopted WHERE name='feed'").fetchone()
+                except Exception:
+                    pass
+                if old:
+                    db.execute("INSERT INTO kv (key, value) VALUES ('conf', ?)", (old[0],))
         for kind in EVENT_SCOPE:
             ctx.on(kind, lambda radio, data, kind=kind: self._on_event(radio, kind, data))
 
     # ---- settings
     def conf(self):
-        row = self.ctx.db().execute("SELECT value FROM kv WHERE key='conf'").fetchone()
+        with self._db_lock:
+            row = self.ctx.db().execute("SELECT value FROM kv WHERE key='conf'").fetchone()
         saved = json.loads(row[0]) if row else {}
         out = {k: dict(v, **(saved.get(k) or {})) for k, v in DEFAULTS.items()}
         out["mqtt"]["kinds"] = dict(DEFAULTS["mqtt"]["kinds"], **(out["mqtt"].get("kinds") or {}))
         return out
 
     def _save(self, c):
-        self.ctx.db().execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
+        with self._db_lock:
+            self.ctx.db().execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
 
     def missing(self):
         """Abilities the chosen feeds need that an administrator has not allowed yet, in words."""
@@ -101,10 +117,16 @@ class Feed:
                 "positions": granted(self.ctx, "positions:read")}
 
     def set_conf(self, body):
+        with self._db_lock:                          # read, change and save as one step
+            self._set_conf(body)
+        self.restart()
+        return self.view()
+
+    def _set_conf(self, body):
         c = self.conf()
         if isinstance(body.get("mqtt"), dict):
             m, b = c["mqtt"], body["mqtt"]
-            for k in ("on", "tls", "send"):
+            for k in ("on", "tls", "send", "private", "retain"):
                 if k in b:
                     m[k] = bool(b[k])
             if "host" in b:
@@ -143,8 +165,6 @@ class Feed:
             if h["on"] and not (h["url"] and h["key"]):
                 raise FeedError("Give the harbor's address and its key.")
         self._save(c)
-        self.restart()
-        return self.view()
 
     # ---- life (started by MeshFu when on and not dark; stopped when dark or switched off)
     def start(self):
@@ -222,14 +242,29 @@ class Feed:
         m = self.conf()["mqtt"]
         if not m["kinds"].get(kind):
             return
+        if kind == "message" and not m["private"] and self._private(radio_id, data):
+            return                                   # direct and private-channel messages stay here unless an administrator chose otherwise
         body = {k: data[k] for k in KEEP if data.get(k) is not None}
         body["radio"] = radio_id
         topic = "%s/%s/%s" % (m["prefix"], radio_id, kind) + ("/" + str(data.get("node_id")).lstrip("!") if kind == "node" and data.get("node_id") else "")
         try:
-            c.publish(topic, json.dumps(body, default=str), qos=0, retain=(kind == "node"))
+            c.publish(topic, json.dumps(body, default=str), qos=0, retain=(kind == "node" and bool(m["retain"])))
             self.count["published"] += 1
         except Exception:
             pass
+
+    def _private(self, radio_id, data):
+        """A direct message, or one on a channel that is private or not known to be public."""
+        if data.get("peer") or data.get("channel") is None:
+            return True
+        try:
+            chans = self.ctx.channels(radio_id)
+        except Exception:
+            return True
+        if not chans:
+            return False                             # a radio with no channels of its own (APRS and the like): its traffic is public
+        ch = next((x for x in chans if x.get("index") == data.get("channel")), None)
+        return ch is None or bool(ch.get("private"))
 
     # ---- in
     def _on_mqtt(self, _client, _userdata, msg):
@@ -297,9 +332,9 @@ class Feed:
 
     async def _harbor_loop(self):
         while True:
-            h = self.conf()["harbor"]
-            await asyncio.sleep(60 * h["minutes"])
-            if h["on"] and not self.ctx.dark():
+            await asyncio.sleep(60 * self.conf()["harbor"]["minutes"])
+            h = self.conf()["harbor"]                 # read again after the wait: disabled meanwhile means nothing is pushed
+            if h["on"] and self.running and not self.ctx.dark():
                 try:
                     await self.push_now()
                 except FeedError:

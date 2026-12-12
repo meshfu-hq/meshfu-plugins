@@ -105,7 +105,7 @@ class Translate:
         get = get or _get
         os.makedirs(os.path.join(self.dir, "downloads"), exist_ok=True)
         index_path = os.path.join(self.dir, "downloads", "index.json")
-        get(INDEX, index_path, "Getting the list of models")
+        get(INDEX, index_path, "the list of models")
         with open(index_path, encoding="utf-8") as fh:
             index = json.load(fh)
         os.remove(index_path)

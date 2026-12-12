@@ -166,7 +166,7 @@
       <div class="qrs"><figure>{@html card.qr}<figcaption>1. Scan with the phone's camera: it opens MeshFu and joins the household.</figcaption></figure>
         {#if card.channel?.meshtastic_qr}<figure>{@html card.channel.meshtastic_qr}<figcaption>2. Scan in the Meshtastic app: it adds the household channel.</figcaption></figure>{/if}
         {#if card.channel?.meshcore_qr}<figure>{@html card.channel.meshcore_qr}<figcaption>Or in the MeshCore app.</figcaption></figure>{/if}</div>
-      <p class="small soft">Works once, until {stamp(card.until)}. A new card ends this one. The codes hold the household's key: hand the card only to its person.</p>
+      <p class="small soft"><span>Works once. Valid until:</span> {stamp(card.until)}</p><p class="small soft">A new card ends this one. The codes hold the household's key: hand the card only to its person.</p>
       <div><button class="primary" onclick={() => printJoin(card, words())}>Print the card</button></div>
     </div>
   {/if}
@@ -177,7 +177,7 @@
       <p>A private channel only your household's radios and phones can read. It is made with a random key; a person's card brings it to their phone.</p>
       <div><button class="primary" onclick={() => channel(false)}>Create channel</button></div>
     {:else}
-      <p>Channel: <b translate="no">{house.channel.name}</b></p><p class="small soft">Created {stamp(house.channel.made)}.</p>
+      <p>Channel: <b translate="no">{house.channel.name}</b></p><p class="small soft"><span>Created:</span> {stamp(house.channel.made)}</p>
       <label class="tick"><input type="checkbox" checked={house.channel.precision > 0} onchange={async (e) => { if (await attempt(() => api(`/api/household/households/${ed.id}`, 'PUT', { share_positions: e.currentTarget.checked }))) reload() }} /> Phones that add it share their exact position on it</label>
       <div class="row wrap"><button onclick={() => (showQr = !showQr)}>{showQr ? 'Hide the codes' : 'Show the codes to add it'}</button><button onclick={() => channel(true)}>Generate new key</button></div>
       {#if showQr}<div class="qrs"><figure>{@html house.channel.meshtastic_qr}<figcaption>Meshtastic app</figcaption></figure>{#if house.channel.meshcore_qr}<figure>{@html house.channel.meshcore_qr}<figcaption>MeshCore app</figcaption></figure>{/if}</div>{/if}
@@ -194,6 +194,8 @@
       </div>
       <div><button class="primary" disabled={!radio || busy} onclick={setUp}>Set up for the household</button></div>
     </div>
+  {:else if house.channel && v.radios_missing?.length === 1}
+    <p class="small soft">{v.radios_missing[0] === 'radios:read' ? 'To set up a radio here, an administrator must also grant this plugin the "radios:read" permission.' : 'To set up a radio here, an administrator must also grant this plugin the "radios:control" permission.'}</p>
   {/if}
 
   <div class="card">

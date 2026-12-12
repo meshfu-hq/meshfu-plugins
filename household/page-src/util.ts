@@ -35,7 +35,7 @@ export const KIND: Record<string, string> = { adult: 'Adult', child: 'Child', ol
 export const MEET: [string, string, string][] = [
   ['near', 'Near home', 'Right outside, for a sudden emergency such as a fire'],
   ['neighborhood', 'In the neighborhood', 'If you cannot get home or must leave the street'],
-  ['away', 'Out of the area', 'If you must leave the town'],
+  ['away', 'Out of the area', 'If you must leave the area'],
 ]
 export const OFFER: Record<string, string> = {
   medical: 'Nurse, doctor or first aid', generator: 'Generator', water: 'Drinking water', food: 'Food to share', shelter: 'A warm place to stay',

@@ -158,3 +158,72 @@ def test_readings_and_one_node(client):
     assert [r["id"] for r in auto.conf()["rules"]][-1] == ids[0]
     with pytest.raises(Exception):
         auto.add_rules([rule("Bad", {"type": "send"}, {"type": "alert", "text": "x"})])
+
+
+def rule_alerts(c):
+    return [a["text"] for a in c.get("/api/upkeep/alerts", headers=H).json() if a["kind"] == "rule"]
+
+
+def test_rest_per_node_burst_cap_and_rearm(client):
+    """A rule about every node rests per node: a second node's event inside the rest fires, the same node's does not;
+    the rule as a whole fires at most RULE_BURST times in its rest; a level jittering at the threshold is one event."""
+    from importlib import import_module
+    burst = import_module(type(client.auto).__module__).RULE_BURST
+    client.put("/api/automation", json={"rules": [rule("Low", {"type": "battery", "below": 20}, {"type": "alert", "text": "{node} low {battery}"}, rest_s=300)]}, headers=H)
+    heard(client, "!a", name="A", battery=15)
+    assert wait(lambda: len(rule_alerts(client)) == 1)
+    heard(client, "!b", name="B", battery=15)                               # inside the rest, another node: fires
+    assert wait(lambda: len(rule_alerts(client)) == 2), rule_alerts(client)
+    heard(client, "!a", name="A", battery=30)
+    heard(client, "!a", name="A", battery=10)                               # the same node again inside its rest: not again
+    time.sleep(0.4)
+    assert sorted(rule_alerts(client)) == ["A low 15%", "B low 15%"]
+    for i in range(burst + 3):                                              # many nodes at once: capped
+        heard(client, "!n%d" % i, name="N%d" % i, battery=5)
+    time.sleep(0.6)
+    assert len(rule_alerts(client)) == burst
+    # jitter at the threshold: 15 (fired), 21, 19 is one event even after the rest; back above by 3 points re-arms it
+    client.auto._fired, client.auto._burst = {}, {}
+    heard(client, "!b", name="B", battery=21)
+    heard(client, "!b", name="B", battery=19)
+    time.sleep(0.4)
+    assert len(rule_alerts(client)) == burst
+    heard(client, "!b", name="B", battery=23)
+    heard(client, "!b", name="B", battery=18)
+    assert wait(lambda: rule_alerts(client)[0] == "B low 18%"), rule_alerts(client)
+
+
+def test_area_band_own_radio_and_own_alerts(client):
+    v = client.put("/api/automation", json={"areas": [{"name": "Camp", "lat": 47.0, "lon": 8.0, "radius_m": 500}]}, headers=H).json()
+    area = v["areas"][0]["id"]
+    client.put("/api/automation", json={"rules": [rule("Left", {"type": "leave", "area": area}, {"type": "alert", "text": "{node} left"}),
+                                                  rule("Back", {"type": "enter", "area": area}, {"type": "alert", "text": "{node} back"}),
+                                                  rule("Ping", {"type": "message"}, {"type": "reply", "text": "pong"})]}, headers=H)
+    heard(client, "!t", name="T", lat=47.0, lon=8.0)                       # inside
+    heard(client, "!t", name="T", lat=47.0049, lon=8.0)                    # about 545 m: past the radius, inside the 50 m band: still inside
+    time.sleep(0.4)
+    assert rule_alerts(client) == []
+    heard(client, "!t", name="T", lat=47.006, lon=8.0)                     # about 667 m: left
+    assert wait(lambda: rule_alerts(client) == ["T left"]), rule_alerts(client)
+    # a message from another radio of this server is not answered
+    me = next(r for r in client.auto._radios() if r["id"] == client.rid).get("me")
+    assert me
+    heard(client, me, "ping")
+    time.sleep(0.4)
+    assert tx(client) == []
+    # an alert raised by one of these rules is not "the server raises an alert"
+    seen = []
+    client.auto._match, real = (lambda kind, *a, **k: seen.append(kind)), client.auto._match
+    client.auto._on_event(client.rid, "alert", {"key": "plugin|automation|rule|1.0", "title": "x", "text": "y"})
+    client.auto._on_event(client.rid, "alert", {"key": "radio|down", "title": "x", "text": "y"})
+    client.auto._match = real
+    assert seen == ["alert"]
+
+
+def test_add_rules_limit_message(client):
+    auto = client.auto
+    with auto._conf_lock:
+        auto.save({"rules": [rule("r%d" % i, {"type": "message"}, {"type": "alert", "text": "x"}) for i in range(38)]})
+    with pytest.raises(Exception) as e:
+        auto.add_rules([rule("a%d" % i, {"type": "message"}, {"type": "alert", "text": "x"}) for i in range(3)])
+    assert "at most 40 rules" in str(e.value) and "already 38" in str(e.value)

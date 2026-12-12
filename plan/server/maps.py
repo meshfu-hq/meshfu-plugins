@@ -144,15 +144,29 @@ def tile_xy(lat, lon, z):
     return max(0, min(n - 1, x)), max(0, min(n - 1, y))
 
 
-def tiles_for(bounds, minzoom, maxzoom):
-    """[(z, x, y)] covering bounds = [west, south, east, north]."""
+def tiles_count(bounds, minzoom, maxzoom, stop=None):
+    """How many tiles tiles_for would give, worked out without listing them (the whole world at zoom 15 is a billion);
+    counting ends as soon as it passes `stop`."""
     west, south, east, north = bounds
-    out = []
+    n = 0
     for z in range(minzoom, maxzoom + 1):
         x0, y0 = tile_xy(north, west, z)
         x1, y1 = tile_xy(south, east, z)
-        out += [(z, x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
-    return out
+        n += (x1 - x0 + 1) * (y1 - y0 + 1)
+        if stop is not None and n > stop:
+            break
+    return n
+
+
+def tiles_for(bounds, minzoom, maxzoom):
+    """(z, x, y) covering bounds = [west, south, east, north], one at a time (check tiles_count first)."""
+    west, south, east, north = bounds
+    for z in range(minzoom, maxzoom + 1):
+        x0, y0 = tile_xy(north, west, z)
+        x1, y1 = tile_xy(south, east, z)
+        for x in range(x0, x1 + 1):
+            for y in range(y0, y1 + 1):
+                yield (z, x, y)
 
 
 def gpx(route):
@@ -170,9 +184,10 @@ def kml(route):
             '<LineString><tessellate>1</tessellate><coordinates>%s</coordinates></LineString></Placemark></Document></kml>\n' % (escape(route["name"]), marks, escape(route["name"]), coords))
 
 
-def tak_package(name, files):
-    """A TAK data package (a zip with a manifest) holding the given {name in package: bytes or path}."""
-    buf = io.BytesIO()
+def tak_package(name, files, out=None):
+    """A TAK data package (a zip with a manifest) holding the given {name in package: bytes or path}: its bytes, or
+    written to the file `out` (an MBTiles export can be a gigabyte: not held in memory)."""
+    buf = out or io.BytesIO()
     uid = str(uuid.uuid4())
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         contents = "".join('<Content ignore="false" zipEntry="%s"/>' % escape(n) for n in files)
@@ -183,7 +198,7 @@ def tak_package(name, files):
                 z.writestr(n, src)
             else:
                 z.write(src, n)
-    return buf.getvalue()
+    return out if out else buf.getvalue()
 
 
 class Maps:
@@ -229,7 +244,7 @@ class Maps:
             return {"line": pts, "length_m": length, "ascend_m": 0, "descend_m": 0, "time_s": round(length / 1000 / DIRECT_KMH * 3600), "profile": [], "turns": turns, "legs": legs,
                     "surfaces": {"paved": 0, "unpaved": 0, "unknown": length}, "ways": [], "direct": True}
         if not self.cfg.router:
-            raise MapsError("No routing server is configured (MESHFU_ROUTER). The direct, off-road mode works without one.")
+            raise MapsError("No routing server is set up: add one in Settings, Server (MESHFU_ROUTER). The direct, off-road mode works without one.")
         lonlats = "|".join("%.6f,%.6f" % (p[0], p[1]) for p in pts)
         url = "%s/brouter?lonlats=%s&profile=%s&alternativeidx=%d&format=geojson" % (self.cfg.router, urllib.parse.quote(lonlats, safe=",|"), profile, max(0, min(int(alt or 0), 3)))
         if nogos:
@@ -240,7 +255,7 @@ class Maps:
         """The route a planner address describes (services/planner.py parse_hash), asked of the engine exactly as the planner asks:
         any profile the engine has, the alternative chosen, every kind of area to avoid."""
         if not self.cfg.router:
-            raise MapsError("No routing server is configured (MESHFU_ROUTER).")
+            raise MapsError("No routing server is set up: add one in Settings, Server (MESHFU_ROUTER).")
         if not 2 <= len(parsed.get("stops") or []) <= 200 or not parsed.get("profile"):
             raise MapsError("The planner has no route yet: set at least a start and an end.")
         query = urllib.parse.parse_qs(parsed.get("planner") or "")
@@ -310,7 +325,7 @@ class Maps:
 
     async def _printer(self, path, body=None):
         if not self.cfg.printer:
-            raise MapsError("No print service is configured (MULTIMESH_PRINTER).")
+            raise MapsError("No print service is set up: add one in Settings, Server (MESHFU_PRINTER).")
         raw = await self._get(self.cfg.printer + path, json.dumps(body).encode() if body is not None else None, timeout=60)
         out = json.loads(raw)
         if isinstance(out, dict) and out.get("error"):
@@ -382,20 +397,27 @@ class Maps:
             except Exception:
                 return None
 
+        def pages():                                 # one sheet at a time, each written to the PDF before the next is drawn
+            for i, c in enumerate(centres):
+                job.update(step="Drawing sheet %d of %d" % (i + 1, len(centres)) if len(centres) > 1 else "Drawing", done=i)
+                yield SH.render(c, spec["scale"], tile, spec["base"], spec["overlays"], spec["paper"], spec["orient"], title, spec["units"],
+                                spec["attribution"], line, stops, i + 1, len(centres), contours=spec["contours"])
+
         def run():
+            os.makedirs(self.cfg.export_dir, mode=0o700, exist_ok=True)
+            path = os.path.join(self.cfg.export_dir, job["file"])
+            part = path + ".part"                    # not listed (NAME_OK) until it is whole
             try:
-                pages = []
-                for i, c in enumerate(centres):
-                    job.update(step="Drawing sheet %d of %d" % (i + 1, len(centres)) if len(centres) > 1 else "Drawing", done=i)
-                    pages.append(SH.render(c, spec["scale"], tile, spec["base"], spec["overlays"], spec["paper"], spec["orient"], title, spec["units"],
-                                           spec["attribution"], line, stops, i + 1, len(centres), contours=spec["contours"]))
-                os.makedirs(self.cfg.export_dir, mode=0o700, exist_ok=True)
-                SH.pdf(pages, os.path.join(self.cfg.export_dir, job["file"]))
-                job.update(state="done", done=len(centres), result={"pages": len(pages)})
+                SH.pdf(pages(), part)
+                os.replace(part, path)
+                job.update(state="done", done=len(centres), result={"pages": len(centres)})
             except SH.SheetError as e:
                 job.update(state="failed", error=str(e), log=[str(e)])
             except Exception as e:                   # a damaged tile, a full disk: said, not hidden
                 job.update(state="failed", error=str(e)[:200] or e.__class__.__name__, log=[str(e)[:200]])
+            finally:
+                if os.path.exists(part):
+                    os.remove(part)
         threading.Thread(target=run, daemon=True).start()
         return {"job": jid, "engine": "builtin", "sheets": len(centres)}
 
@@ -429,7 +451,7 @@ class Maps:
     # ---- map segments
     def start_export(self, body):
         if not self.cfg.tiles:
-            raise MapsError("No map tile source is configured (MULTIMESH_TILES).")
+            raise MapsError("No map tile source is set up: add one in Settings, Server (MESHFU_TILES).")
         try:
             b = [float(v) for v in body["bounds"]]
             z0, z1 = int(body["minzoom"]), int(body["maxzoom"])
@@ -437,19 +459,22 @@ class Maps:
             raise MapsError("Provide bounds [west, south, east, north] and a zoom range.")
         if not (-180 <= b[0] < b[2] <= 180 and -85.06 <= b[1] < b[3] <= 85.06 and 0 <= z0 <= z1 <= 19):
             raise MapsError("The bounds or zoom levels are out of range.")
-        tiles = tiles_for(b, z0, z1)
-        if len(tiles) > MAX_TILES:
-            raise MapsError("That is %d tiles; the maximum per file is %d. Choose a smaller area or fewer zoom levels." % (len(tiles), MAX_TILES))
+        total = tiles_count(b, z0, z1, MAX_TILES)                 # counted, not listed: a big area at a deep zoom would fill the memory
+        if total > MAX_TILES:
+            raise MapsError("That is more than %s tiles. Choose less detail or a smaller area." % "{:,}".format(MAX_TILES))
         name = re.sub(r"[^A-Za-z0-9 _()-]", "", str(body.get("name") or "map export")).strip()[:60] or "map export"
         jid = uuid.uuid4().hex[:12]
-        self.jobs[jid] = {"state": "working", "done": 0, "total": len(tiles), "file": "%s %s z%d-%d.mbtiles" % (time.strftime("%Y-%m-%d %H%M%S"), name, z0, z1), "error": ""}
-        asyncio.get_running_loop().create_task(self._export(jid, name, b, z0, z1, tiles))
+        self.jobs[jid] = {"state": "working", "done": 0, "total": total, "file": "%s %s z%d-%d.mbtiles" % (time.strftime("%Y-%m-%d %H%M%S"), name, z0, z1), "error": ""}
+        asyncio.get_running_loop().create_task(self._export(jid, name, b, z0, z1, total))
         return dict(self.jobs[jid], id=jid)
 
-    async def _export(self, jid, name, bounds, z0, z1, tiles):
+    async def _export(self, jid, name, bounds, z0, z1, total):
         job = self.jobs[jid]
         os.makedirs(self.cfg.export_dir, mode=0o700, exist_ok=True)
-        path = os.path.join(self.cfg.export_dir, job["file"])
+        final = os.path.join(self.cfg.export_dir, job["file"])
+        path = final + ".part"                       # written under another name: not listed, fetched or deleted half-made
+        if os.path.exists(path):
+            os.remove(path)
         db = sqlite3.connect(path)
         try:
             db.executescript("CREATE TABLE metadata (name TEXT, value TEXT); CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);"
@@ -459,7 +484,7 @@ class Maps:
                          ("bounds", ",".join("%.6f" % x for x in bounds)), ("attribution", self.cfg.tiles_attribution), ("description", "Exported by MeshFu")):
                 db.execute("INSERT INTO metadata VALUES (?,?)", (k, str(v)))
             missing = 0
-            for z, x, y in tiles:
+            for z, x, y in tiles_for(bounds, z0, z1):
                 try:
                     try:
                         data, kind = await CTX.tile(z, x, y)                 # this server's own map (maps:use)
@@ -475,15 +500,16 @@ class Maps:
                 if job["done"] % 200 == 0:
                     db.commit()
             db.commit()
-            if missing == len(tiles):
+            if missing == total:
                 raise MapsError("The tile source returned no tiles.")
+            db.close()
+            os.replace(path, final)                  # whole now: listed from here on
             job.update(state="done", error="%d tiles were missing at the source." % missing if missing else "")
         except Exception as e:
             job.update(state="failed", error=str(e)[:200])
             db.close()
-            os.remove(path)
-            return
-        db.close()
+            if os.path.exists(path):
+                os.remove(path)
 
     def exports(self):
         d = self.cfg.export_dir

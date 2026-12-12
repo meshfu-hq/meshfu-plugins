@@ -29,7 +29,7 @@ export function register(meshfu: any) {
     for (const n of b.notices || []) {
       const id = 'n' + n.id
       now.add(id)
-      meshfu.bar.show(id, { text: (n.drill ? 'Drill. ' : '') + noticeWords(n), tone: n.kind === 'pickup' || n.kind === 'fence' ? 'warn' : 'bad', buttons: [{ id: 'open', label: 'Open' }, { id: 'seen', label: 'Seen' }] },
+      meshfu.bar.show(id, { text: (n.drill ? 'Drill. ' : '') + noticeWords(n) + (n.note ? ' ' + n.note : ''), tone: n.kind === 'pickup' || n.kind === 'fence' ? 'warn' : 'bad', buttons: [{ id: 'open', label: 'Open' }, { id: 'seen', label: 'Seen' }] },
         async (x: string) => {
           if (x === 'open') meshfu.open({ pane: true })
           try { await api('/api/safety/notices/seen', 'POST', { ids: [n.id] }) } catch {}

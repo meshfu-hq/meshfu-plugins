@@ -21,7 +21,7 @@
   {#if !admin}<p class="soft">Only administrators set up data feeds.</p>
   {:else if !v}<p class="soft">Loading…</p>
   {:else}
-    {#if v.missing?.length}<div class="card warn small"><strong>Permissions needed</strong> (Plugins › Data feed): {v.missing.join('; ')}. Those parts won't work until you allow them.</div>{/if}
+    {#if v.missing?.length}<div class="card warn small"><strong>{`Permissions needed (Plugins › Data feed): ${v.missing.join('; ')}.`}</strong> <span>Those parts won't work until you allow them.</span></div>{/if}
     <div class="card">
       <h3>MQTT (Node-RED, Home Assistant, Grafana, scripts)</h3>
       <p class="small">MeshFu publishes what it hears to your broker as JSON. Nothing is published until this is enabled, and nothing while MeshFu is dark.</p>
@@ -41,6 +41,11 @@
         <label class="row" style="margin:0"><input type="checkbox" bind:checked={m.kinds.node} style="width:auto" /> node updates ({v.positions ? 'position, ' : ''}battery)</label>
         <label class="row" style="margin:0"><input type="checkbox" bind:checked={m.kinds.packet} style="width:auto" /> every packet</label>
       </div>
+      <label class="row check small" style="margin-top:0.4em"><input type="checkbox" bind:checked={m.private} style="width:auto" /> Also publish direct messages and messages on private channels</label>
+      <p class="small soft" style="margin:0.1em 0 0 1.6em">When this is off, only messages on public channels are published. Earlier versions published direct and private-channel messages too. Enable it only if everyone who can read the broker may read them.</p>
+      <label class="row check small" style="margin-top:0.4em"><input type="checkbox" bind:checked={m.retain} style="width:auto" /> Keep the last node update on the broker (retained)</label>
+      <p class="small soft" style="margin:0.1em 0 0 1.6em">The broker then hands every node's last update, with its position if allowed, to anyone who subscribes later.</p>
+      {#if m.on && m.host && !m.tls}<p class="small soft" style="margin:0.4em 0 0">TLS is off: what is published crosses the network unencrypted.</p>{/if}
       <label class="row check small" style="margin-top:0.4em"><input type="checkbox" bind:checked={m.send} style="width:auto" /> Let tools send messages through MeshFu (they publish to <code translate="no">{m.prefix}/send</code>)</label>
       <div class="row" style="margin-top:0.6em"><button class="primary" onclick={saveMqtt}>Save</button><span class="small soft">{v.note.mqtt}{v.note.mqtt_in ? ' · ' + v.note.mqtt_in : ''} · {v.count.published} published, {v.count.received} send requests</span></div>
       <details class="small" style="margin-top:0.6em"><summary>Topics and an example for Node-RED</summary>

@@ -53,7 +53,7 @@
   {/if}
   {#if joined}
     <div class="card ask">
-      <h3>{joined.kind === 'group' ? 'You are in the group' : 'You are in the household'} <span translate="no">{joined.name}</span>.</h3>
+      <h3><span>{joined.kind === 'group' ? 'You joined the group:' : 'You joined the household:'}</span> <span translate="no">{joined.name}</span></h3>
       {#if joined.channel?.meshtastic_qr}<p>To hear it on your radio, scan this in the Meshtastic app (or the MeshCore app).</p>
         <div class="qrs"><figure>{@html joined.channel.meshtastic_qr}<figcaption>Meshtastic app</figcaption></figure>{#if joined.channel.meshcore_qr}<figure>{@html joined.channel.meshcore_qr}<figcaption>MeshCore app</figcaption></figure>{/if}</div>{/if}
       {#if hasSettings}<p>{joined.settings.lang && joined.settings.units ? "The card also sets this page's language and units." : joined.settings.lang ? "The card also sets this page's language." : "The card also sets this page's units."}</p>
@@ -87,7 +87,7 @@
     <span data-w="channelHead">Household channel</span><span data-w="channelSays">On the radio, the household talks on the channel</span>
     <span data-w="foot">Keep a copy on the fridge and one in each grab bag. Go over it together twice a year.</span><span data-w="cut">Cut along the dashed lines.</span>
     <span data-w="joinTitle">Card for</span><span data-w="joinStep">Join the household</span><span data-w="joinHow">Scan with the phone's camera: it opens MeshFu. Sign in, then open the card.</span>
-    <span data-w="until">Works once, until</span><span data-w="radioStep">Meshtastic app</span><span data-w="radioHow">In the app, scan this code to add the household channel.</span>
+    <span data-w="until">Works once. Valid until:</span><span data-w="radioStep">Meshtastic app</span><span data-w="radioHow">In the app, scan this code to add the household channel.</span>
     <span data-w="meshcoreStep">MeshCore app</span><span data-w="meshcoreHow">In the app, scan this code to add the household channel.</span>
     <span data-w="secret">These codes hold the household's key: keep the card safe, and ask for a new one if it is lost.</span>
   </div>

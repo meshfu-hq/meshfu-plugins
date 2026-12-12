@@ -223,7 +223,9 @@ class Coverage:
         legend, hops_of = [], {}
         if fields and mode == "hops":
             # hop 1 is what the origin reaches; a node standing in hop-k cover (and able to reach back) relays, and what it adds is hop k+1
-            start = [i for i, (nd, _f) in enumerate(fields) if origin and nd.get("id") == origin] or [0]
+            start = [i for i, (nd, _f) in enumerate(fields) if origin and nd.get("id") == origin] or ([] if origin else [0])
+            if not start:                               # never counted from another node under the origin's name
+                raise CoverageError("Hops cannot be counted from that node: it is not among the nodes used.")
             hop_no = {start[0]: 0}
             frontier, level = start, 0
             pts_lat = np.array([nd["lat"] for nd, _ in fields], dtype=np.float32)
@@ -262,7 +264,8 @@ class Coverage:
         png = io.BytesIO()
         img.save(png, "PNG", optimize=True)
         return {"image": "data:image/png;base64," + base64.b64encode(png.getvalue()).decode(), "corners": [[w, n], [e, n], [e, s], [w, s]], "nodes": len(fields), "unknown_hw": unknown,
-                "no_terrain": flat, "mode": mode, "legend": legend, "hops": hops_of, "t": time.time()}
+                "no_terrain": flat, "mode": mode, "legend": legend, "hops": hops_of, "t": time.time(),
+                "origin": fields[start[0]][0].get("id") if fields and mode == "hops" else None}
 
     def estimate(self, lat, lon, a, range_km=30.0, alt=None, size=320):
         """One node on its own: its cloud, its corners, and what was assumed."""

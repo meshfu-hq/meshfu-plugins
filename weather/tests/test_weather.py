@@ -112,3 +112,47 @@ def test_sunshine_for_other_plugins(client, monkeypatch):
     client.post("/api/dark", json={"on": True}, headers=H)
     with pytest.raises(client.W.WeatherError):
         client.W.CTX.weather.solar(10, 10)
+
+
+def test_wind_for_a_view_wider_than_the_world(client, monkeypatch):
+    def get(url, timeout=20):
+        client.asked.append(url)
+        n = len(url.split("latitude=")[1].split("&")[0].split(","))
+        return J.dumps([{"current": {"wind_speed_10m": 5.0, "wind_direction_10m": 270}}] * n).encode()
+    monkeypatch.setattr(client.W, "_get", get)
+    import asyncio
+    out = asyncio.run(client.W.CTX.weather.wind([-200, -80, 200, 80]))     # zoomed out to the whole world
+    assert out["type"] == "FeatureCollection" and 0 < len(out["features"]) <= 150
+    lons = [float(x) for x in client.asked[0].split("longitude=")[1].split("&")[0].split(",")]
+    assert min(lons) >= -180 and max(lons) <= 180
+
+
+def test_ended_warnings_are_not_kept_when_a_refresh_fails(client, monkeypatch):
+    w = client.W.CTX.weather
+    w.set_conf({"areas": ["VT"]})
+    soon, past = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600)), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+    feats = [{"properties": {"id": "a", "event": "Tornado Warning", "severity": "Extreme", "ends": past}}, {"properties": {"id": "b", "event": "Winter Storm Watch", "severity": "Moderate", "ends": soon}}]
+    monkeypatch.setattr(client.W, "_get", lambda url, timeout=20: J.dumps({"features": feats}).encode())
+    import asyncio
+    first = asyncio.run(w.alerts())
+    assert [a["id"] for a in first["alerts"]] == ["a", "b"] and first["failed"] == []
+
+    def down(url, timeout=20):
+        raise client.W.WeatherError("api.weather.gov answered 503")
+    monkeypatch.setattr(client.W, "_get", down)
+    t0 = w._alerts["VT"][0]
+    w._alerts["VT"] = (t0 - 3600, w._alerts["VT"][1])                    # the list is old, and the link is down
+    monkeypatch.setattr(client.W.time, "time", lambda: t0 + 120)          # the first warning has ended by now
+    out = asyncio.run(w.alerts())
+    assert [a["id"] for a in out["alerts"]] == ["b"] and out["failed"] == [{"area": "VT", "reason": "api.weather.gov answered 503", "since": t0 - 3600}]
+
+
+def test_answers_kept_do_not_pile_up(client):
+    w = client.W.CTX.weather
+    old = time.time() - 7200
+    w._alerts = {("point", i, i): (old, {}) for i in range(400)}
+    w._keep(("point", 1000, 1000), {})
+    assert len(w._alerts) == 1
+    w._alerts = {("point", i, i): (time.time(), {}) for i in range(400)}
+    w._keep(("point", 1000, 1000), {})
+    assert len(w._alerts) <= 301 and ("point", 1000, 1000) in w._alerts

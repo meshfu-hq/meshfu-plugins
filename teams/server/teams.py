@@ -8,10 +8,11 @@ incident to the next:
   ICS-205        the radio plan: a row for each channel of MeshFu's radios, and the channels of a handheld list
   ICS-213        general messages: written here, sent over the mesh as short lines (forms.py) and printed; received
                  the same way, with the reply
-  ICS-214        the activity log: kept by itself (status changes, check-ins, messages, casualties, emergency
-                 reports) with lines written by hand
+  ICS-214        the activity log: kept by itself (status changes, check-ins, messages, emergency reports, and that a
+                 patient was listed, without the tag, color or places) with lines written by hand
   triage         START tags: tag, color, where found, where taken. Private: only operators see them, nothing but
-                 the tag, color and places goes over the mesh, and they are deleted when the incident is closed
+                 the tag, color and places goes over the mesh, and they are deleted when the incident is closed (the
+                 log, which viewers read and which is kept, says only that a patient was listed, changed or sent)
 
 What comes over the mesh is read only on the radios and channels chosen in the settings (none to begin with).
 """
@@ -31,6 +32,12 @@ class TeamsError(Exception):
 
 def _text(x, n):
     return " ".join(str(x or "").split())[:n]
+
+
+def cell(v):
+    """A CSV cell a spreadsheet will not run as a formula (text from radios can start with = + - @)."""
+    v = "" if v is None else v
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
 
 
 class Teams:
@@ -159,13 +166,16 @@ class Teams:
         return self.incident(iid)
 
     def close(self, iid, who):
-        i = self.incident(iid)
-        if i["closed"]:
-            raise TeamsError("That incident is closed already.")
-        n = self._one("SELECT COUNT(*) AS n FROM patients WHERE incident_id=?", (i["id"],))["n"]
-        self.note("Incident closed" + ("; %d patient records deleted" % n if n else ""), who, i["id"])
-        self._run("DELETE FROM patients WHERE incident_id=?", (i["id"],))           # patient records are kept only for the incident
-        self._run("UPDATE incidents SET closed=? WHERE id=?", (time.time(), i["id"]))
+        with self.lock:                                   # one step: a patient saved at the same moment is not kept after the close
+            i = self.incident(iid)
+            if i["closed"]:
+                raise TeamsError("That incident is closed already.")
+            n = self._one("SELECT COUNT(*) AS n FROM patients WHERE incident_id=?", (i["id"],))["n"]
+            self.note("Incident closed" + ("; %d patient records deleted" % n if n else ""), who, i["id"])
+            self._run("DELETE FROM patients WHERE incident_id=?", (i["id"],))           # patient records are kept only for the incident
+            # lines an earlier version wrote with a patient's tag, color and places go with them
+            self._run("DELETE FROM log WHERE incident_id=? AND auto=1 AND text LIKE 'Patient %'", (i["id"],))
+            self._run("UPDATE incidents SET closed=? WHERE id=?", (time.time(), i["id"]))
         self._changed("incident")
         return self.incident(iid)
 
@@ -329,6 +339,7 @@ class Teams:
             f["approved"] = json.loads(f["approved"] or "{}")
             parts = json.loads(f.pop("parts") or "{}")
             f["missing"] = [n for n in range(1, (f["nparts"] or 1) + 1) if str(n) not in parts] if f["dir"] == "in" else []
+            f["sent_parts"] = (parts.get("sent") or []) if f["dir"] == "out" and f["state"] == "draft" else []
         return out
 
     def form(self, fid):
@@ -366,7 +377,22 @@ class Teams:
         if f["dir"] != "out":
             raise TeamsError("That message was received here: reply to it instead.")
         lines = self.lines_of(fid)
-        await self._send_lines(radio, channel, peer, lines)
+        # an outgoing message's parts column keeps which parts went, and where: a send that stopped partway (the rate,
+        # the radio) goes on with the missing parts to the same place instead of repeating the ones already on the air
+        target = [radio, None if peer else int(channel or 0), peer or None]
+        went = json.loads(f["parts"] or "{}")
+        done = set(went.get("sent") or []) if f["state"] == "draft" and went.get("to") == target and went.get("n") == len(lines) else set()
+
+        def mark(n):
+            done.add(n)
+            self._run("UPDATE forms SET parts=? WHERE id=?", (json.dumps({"to": target, "n": len(lines), "sent": sorted(done)}), f["id"]))
+        try:
+            await self._send_lines(radio, channel, peer, lines, skip=done, sent=mark)
+        except Exception:
+            if done:
+                self.note("ICS-213 #%d: %d of %d parts sent; Send again sends the rest" % (f["number"], len(done), len(lines)), who)
+                self._changed("forms")
+            raise
         self._run("UPDATE forms SET state='sent', sent=?, radio=?, channel=?, peer=? WHERE id=?", (time.time(), radio, channel if not peer else None, peer, f["id"]))
         self.note("ICS-213 #%d sent: %s%s" % (f["number"], f["subject"] or f["message"][:40], (" (%d parts)" % len(lines)) if len(lines) > 1 else ""), who)
         self._changed("forms")
@@ -392,16 +418,22 @@ class Teams:
         self._run("DELETE FROM forms WHERE id=?", (int(fid),))
         self._changed("forms")
 
-    async def _send_lines(self, radio, channel, peer, lines):
+    async def _send_lines(self, radio, channel, peer, lines, skip=(), sent=None):
         if not self.allowed("messages:send"):
             raise TeamsError("Allow this plugin to send messages first (its permissions).")
         if not radio:
             raise TeamsError("Choose a radio.")
-        for n, line in enumerate(lines):
-            if n:
+        first = True
+        for n, line in enumerate(lines, 1):
+            if n in skip:
+                continue
+            if not first:
                 import asyncio
                 await asyncio.sleep(3)
+            first = False
             await self.ctx.send(radio, line, channel=int(channel or 0), peer=peer or None)
+            if sent:
+                sent(n)
 
     # ---- triage
     def patients(self, iid):
@@ -415,6 +447,10 @@ class Teams:
         return p
 
     def save_patient(self, body, who, pid=None, via="page"):
+        with self.lock:                                   # not between close's check and its delete
+            return self._save_patient(body, who, pid, via)
+
+    def _save_patient(self, body, who, pid, via):
         i = self._need_current()
         old = self.patient(pid) if pid else None
         tag = str(body.get("tag") if "tag" in body else (old or {}).get("tag") or "").strip().upper()
@@ -444,15 +480,15 @@ class Teams:
         if old is None:
             pid = self._run("INSERT INTO patients (incident_id, tag, color, lat, lon, where_, dest, note, t, changed, via, by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                             (i["id"], tag, color, lat, lon, vals["where_"], vals["dest"], vals["note"], now, now, via, _text(who, 60)))
-            self.note("Patient %s: %s%s%s" % (tag, color.upper(), (", at " + vals["where_"]) if vals["where_"] else "", " (over the mesh)" if via == "mesh" else ""), who)
+            self.note("A patient was listed%s" % (" (over the mesh)" if via == "mesh" else ""), who)     # no tag, color or place: viewers read the log
         else:
             pid = old["id"]
             self._run("UPDATE patients SET tag=?, color=?, lat=?, lon=?, where_=?, dest=?, note=?, changed=? WHERE id=?",
                       (tag, color, lat, lon, vals["where_"], vals["dest"], vals["note"] if via == "page" else old["note"], now, pid))
             if color != old["color"]:
-                self.note("Patient %s: %s, was %s%s" % (tag, color.upper(), old["color"].upper(), " (over the mesh)" if via == "mesh" else ""), who)
+                self.note("A patient's triage color was changed%s" % (" (over the mesh)" if via == "mesh" else ""), who)
             if vals["dest"] and vals["dest"] != (old["dest"] or ""):
-                self.note("Patient %s taken to %s%s" % (tag, vals["dest"], " (over the mesh)" if via == "mesh" else ""), who)
+                self.note("A patient was taken away%s" % (" (over the mesh)" if via == "mesh" else ""), who)
         self._changed("patients")
         return self.patient(pid)
 
@@ -464,13 +500,13 @@ class Teams:
                 raise TeamsError("Triage tags go only on a private channel or to one node.")
         line = F.triage_line(p["tag"], p["color"], p["lat"], p["lon"], p["where_"], p["dest"])
         await self._send_lines(radio, channel, peer, [line])
-        self.note("Patient %s sent over the mesh" % p["tag"], who)
+        self.note("A patient record was sent over the mesh", who)
         return p
 
     def remove_patient(self, pid, who):
         p = self.patient(pid)
         self._run("DELETE FROM patients WHERE id=?", (p["id"],))
-        self.note("Patient %s removed from the list" % p["tag"], who)
+        self.note("A patient record was removed from the list", who)
         self._changed("patients")
 
     # ---- the ICS-205 rows offered
@@ -586,7 +622,7 @@ class Teams:
             return {"type": "FeatureCollection", "features": []}
         colors = {"red": "#dc2626", "yellow": "#eab308", "green": "#16a34a", "black": "#111827"}
         feats = [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [round(p["lon"], 6), round(p["lat"], 6)]},
-                  "properties": {"title": "Tag " + p["tag"], "lines": [p["color"].upper()] + (["Taken to " + p["dest"]] if p["dest"] else []),
+                  "properties": {"title": "Tag " + p["tag"], "lines": [p["color"].upper()],      # tag and color only, as the layer's name says
                                  "color": colors[p["color"]], "kind": "triage"}}
                  for p in self.patients(i["id"]) if p["lat"] is not None]
         return {"type": "FeatureCollection", "features": feats}

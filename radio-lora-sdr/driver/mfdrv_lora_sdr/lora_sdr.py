@@ -75,7 +75,8 @@ def frame_to_packet(frame, channels, rssi=None, snr=None):
         mp.rx_snr = float(snr)
     if isinstance(rssi, (int, float)):
         mp.rx_rssi = int(rssi)
-    pkt = envelope_to_packet(mqtt_pb2.ServiceEnvelope(packet=mp, channel_id="").SerializeToString(), channels)
+    # everything heard on the air is logged: a frame on none of our channels stays in the packet log as encrypted traffic
+    pkt = envelope_to_packet(mqtt_pb2.ServiceEnvelope(packet=mp, channel_id="").SerializeToString(), channels, keep_unknown=True)
     if pkt:
         pkt["viaMqtt"] = bool(flags & 0x10)             # heard on the air; the flag says whether it had come through a broker on its way
         if "decoded" in pkt:                            # which of our channels it was on: the one whose mark the frame carries
@@ -118,6 +119,7 @@ class LoraSdrDriver(Driver):
 
     def _listen(self):
         while self.alive:
+            s = sock = None
             try:
                 if self.kind == "udp":
                     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -165,6 +167,17 @@ class LoraSdrDriver(Driver):
                 if self.alive:
                     self.set_state("connecting", "The decoder's output is not reachable (%s). Trying again." % (str(e)[:100] or e.__class__.__name__))
                     time.sleep(5)
+            except Exception as e:              # anything else (a ZeroMQ error after a network change): said, and tried again, not a silent end
+                if self.alive:
+                    self.set_state("error", "Reading the decoder failed (%s). Trying again." % (str(e)[:100] or e.__class__.__name__))
+                    time.sleep(5)
+            finally:
+                for x in (s, sock):
+                    try:
+                        if x is not None:
+                            x.close()
+                    except Exception:
+                        pass
 
     def send_text(self, text, channel=0, peer=None, reply_to=None, emoji=False):
         raise RadioError("An SDR only listens. Nothing can be sent with it.")

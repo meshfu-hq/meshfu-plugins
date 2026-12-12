@@ -7,9 +7,10 @@
 <p id="in" style="margin:0.2em 0 0.6em"></p>
 <div class="row" style="margin-bottom:0.8em"><input id="q" class="grow" placeholder="Find a municipality by name" aria-label="Find a municipality by name"><select id="unit" style="width:auto"><option value="km">km</option><option value="mi">mi</option></select></div>
 <h3 id="title" style="font-size:1em"></h3>
-<table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table>
+<div class="scroll"><table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table></div>
 <p class="soft" id="none"></p>
 <style>
+  .scroll { overflow-x: auto; max-width: 100%; } .scroll th { white-space: nowrap; }
   th button { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; white-space: nowrap; }
   th[aria-sort="ascending"] button::after { content: ' ▲'; font-size: 0.75em; }
   th[aria-sort="descending"] button::after { content: ' ▼'; font-size: 0.75em; }
@@ -86,7 +87,7 @@
         say('An administrator can fetch the boundaries under Admin, Place names.', 'small soft'))
     }).catch(() => {})
     try {
-      if (q.length >= 2) list(await meshfu.places.find(q, here), 'Places matching “' + q + '”', 'No matching place names are stored on this server.')
+      if (q.length >= 2) list(await meshfu.places.find(q, here), 'Matching places', 'No matching place names are stored on this server.')
       else if (here) list(await meshfu.places.near({ lat: here.lat, lon: here.lon, limit: 25, km: 150 }), 'Nearest places', 'No place names are stored for this area. An administrator can add them (see Admin, Place names).')
       else list([], '', 'Enter a name to find a municipality.')
     } catch (e) { list([], '', e.message) }

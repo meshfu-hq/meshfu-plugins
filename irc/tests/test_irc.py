@@ -95,3 +95,75 @@ def test_wrong_passwords_are_limited_as_on_the_page(client):
         assert " 464 " in attempt("wrong")
     assert " 464 " in attempt("a long password")                   # locked for ten minutes, here and on the page
     assert client.post("/api/login", json={"name": "amy", "password": "a long password"}).status_code == 401
+
+
+def _talk(port, nick=None, pw=None):
+    import socket
+    c = socket.create_connection(("127.0.0.1", port), timeout=5); c.settimeout(0.5)
+    if nick:
+        c.sendall(("PASS %s\r\nNICK %s\r\nUSER %s 0 * :x\r\n" % (pw, nick, nick)).encode())
+    return c
+
+
+def _read(c, until, wait=6):
+    import socket, time as T
+    got, end = b"", T.time() + wait
+    while until.encode() not in got and T.time() < end:
+        try:
+            more = c.recv(65536)
+            if not more:
+                break
+            got += more
+        except socket.timeout:
+            pass
+    return got.decode("utf-8", "replace")
+
+
+def test_sessions_end_with_the_account_and_connections_are_limited(client):
+    import socket, sys
+    irc = client.app.state.phost.ctxs["irc"].irc
+    mod = sys.modules[type(irc).__module__]
+    old = (mod.RECHECK_S, mod.SIGN_IN_S, mod.PER_ADDRESS)
+    mod.RECHECK_S, mod.SIGN_IN_S, mod.PER_ADDRESS = 0.5, 1, 3
+    try:
+        client.post("/api/accounts", json={"name": "amy", "role": "operator", "password": "a long password"}, headers=H)
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+        client.put("/api/irc", json={"on": True, "port": port}, headers=H)
+        a = _talk(port, "amy", "a long password")
+        assert " 001 amy " in _read(a, " 376 ")
+        idle = _talk(port)                                                     # never signs in: closed after SIGN_IN_S
+        assert "Sign in within" in _read(idle, "Sign in within", 4)
+        held = [_talk(port) for _ in range(2)]                                 # with amy: three from this address
+        extra = _talk(port)
+        assert "Too many connections" in _read(extra, "Too many", 3)
+        for h in held + [idle, extra]:
+            h.close()
+        client.post("/api/accounts", json={"name": "ada", "role": "admin", "password": "the admin password"}, headers=H)    # one administrator must remain
+        aid = next(x["id"] for x in client.get("/api/accounts", headers=H).json() if x["name"] == "amy")
+        assert client.patch("/api/accounts/%s" % aid, json={"disabled": True}, headers=H).status_code == 200
+        assert "account was changed, disabled or removed" in _read(a, "removed", 6)
+        a.close()
+    finally:
+        mod.RECHECK_S, mod.SIGN_IN_S, mod.PER_ADDRESS = old
+        client.put("/api/irc", json={"on": False}, headers=H)
+
+
+def test_settings_from_several_threads(client):
+    import threading
+    irc = client.app.state.phost.ctxs["irc"].irc
+    irc._save({"on": False, "port": 7000})
+    errors = []
+
+    def many():
+        try:
+            for _ in range(300):
+                assert irc.conf()["port"] == 7000 and isinstance(irc.view()["people"], list)
+                irc._save({"on": False, "port": 7000})
+        except Exception as e:                      # noqa: BLE001 (any error here is the failure)
+            errors.append(repr(e))
+    threads = [threading.Thread(target=many) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []

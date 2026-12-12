@@ -107,7 +107,7 @@ def area_name(code):
 
 def in_areas(locations, wanted):
     """Whether an alert's locations reach one of the areas kept: the same code; a whole county kept and a part of it
-    named; a whole state, or the whole country, named."""
+    named; a whole state, or the whole country, named or kept (a code whose county part is 000 covers every county in it)."""
     if not wanted:
         return True
     for loc in locations:
@@ -117,6 +117,8 @@ def in_areas(locations, wanted):
             if (w[0] == "0" or loc[0] == "0") and loc[1:] == w[1:]:     # a whole county and a part of it
                 return True
             if loc[3:] == "000" and loc[1:3] == w[1:3]:     # the whole state is named
+                return True
+            if w[1:] == "00000" or (w[3:] == "000" and w[1:3] == loc[1:3]):     # the whole state (or country) is kept: every county in it
                 return True
     return False
 

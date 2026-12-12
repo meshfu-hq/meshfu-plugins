@@ -19,6 +19,7 @@ NWPS = "https://api.water.noaa.gov/nwps/v1/gauges"
 WSC = "https://api.weather.gc.ca/collections/hydrometric-realtime/items"
 FRESH = 600              # seconds a reading is kept before it is asked for again
 FLOOD_FRESH = 86400      # flood stages change rarely
+RETRY = 300              # seconds a service that failed is left alone before it is asked again
 MOST = 40                # gauges asked about at once
 UNITS = {"ft^3/s": "ft³/s", "m^3/s": "m³/s"}
 CATEGORY = {"no_flooding": "No flooding (NWS).", "action": "Action stage reached (NWS).", "minor": "Minor flooding (NWS).",
@@ -94,6 +95,7 @@ class Gauges:
         self.ctx, self.allowed = ctx, allowed           # allowed(host) -> bool
         self.lock = threading.Lock()
         self.readings, self.stages, self.busy = {}, {}, False
+        self.failed = {}                                # service -> when it last failed
 
     def can(self):
         return all(self.allowed(h) for h in HOSTS)
@@ -102,11 +104,13 @@ class Gauges:
         """The popup's lines for a gauge, from what is kept here."""
         now = now or time.time()
         g = ids(ref)
-        rd = {}
+        rd, fetched, failed = {}, False, False
         with self.lock:
             for k in ("usgs", "wsc", "nws"):
                 got = self.readings.get((k, g.get(k)))
+                failed = failed or (k in g and now - self.failed.get(k, 0) < RETRY)
                 if got:
+                    fetched = True                      # asked and answered, even when the answer held no reading
                     for f, v in got[1].items():
                         rd.setdefault(f, v)
             st = self.stages.get(g.get("nws"))
@@ -119,6 +123,10 @@ class Gauges:
                 out = ["MeshFu is dark, so no readings are fetched."]
             elif not self.can():
                 out = ["Readings come when Places may reach the gauge services (Plugin manager, Places, Permissions…)."]
+            elif fetched:
+                out = ["No current reading."]
+            elif failed:
+                out = ["The latest reading couldn't be fetched. MeshFu tries again in a few minutes."]
             else:
                 out = ["The latest reading is being fetched."]
         return out
@@ -135,6 +143,8 @@ class Gauges:
             want = {k: [] for k in ("usgs", "nws", "wsc")}
             for r in rows:
                 for k, v in ids(r.get("ref")).items():
+                    if now - self.failed.get(k, 0) < RETRY:   # a service that just failed: not asked at every map move
+                        continue
                     if stale((k, v)) and len(want[k]) < MOST:
                         want[k].append(v)
             if not any(want.values()):
@@ -149,15 +159,19 @@ class Gauges:
         return json.loads(body)
 
     def _fetch(self, want, view):
+        # each service on its own: one down doesn't keep the others' readings from coming
+        jobs = (("usgs", lambda: self._usgs(want["usgs"])), ("nws", lambda: self._nws(want["nws"], view)),
+                ("wsc", lambda: [self._wsc(sid) for sid in want["wsc"][:20]]))
         try:
-            if want["usgs"]:
-                self._usgs(want["usgs"])
-            if want["nws"]:
-                self._nws(want["nws"], view)
-            for sid in want["wsc"][:20]:
-                self._wsc(sid)
-        except Exception as e:                          # a service down or a refusal: said in the log, tried again later
-            log.warning("stream gauge readings: %s", str(e)[:160] or e.__class__.__name__)
+            for k, job in jobs:
+                if not want[k]:
+                    continue
+                try:
+                    job()
+                except Exception as e:                  # a service down or a refusal: said in the log, tried again after RETRY
+                    with self.lock:
+                        self.failed[k] = time.time()
+                    log.warning("stream gauge readings (%s): %s", k, str(e)[:160] or e.__class__.__name__)
         finally:
             with self.lock:
                 self.busy = False

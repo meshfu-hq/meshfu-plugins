@@ -163,3 +163,42 @@ def test_off_until_switched_on(tmp_path):
         rid = c.post("/api/radios", json={"protocol": "demo", "conn": "x", "options": {"period": 3600}}, headers=H).json()["id"]
         dm(c, rid, "!app", "invite")
         assert "games" not in c.app.state.phost.ctxs            # off: nothing of it runs
+
+
+def _bare():
+    import asyncio, sqlite3
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    sent, refuse = [], {"on": False}
+
+    async def send(radio, text, peer):
+        if refuse["on"]:
+            raise RuntimeError("Over the limit.")
+        sent.append(text)
+    return _G.Games(_G.Db(conn), send, lambda kind: None), sent, refuse, asyncio.run
+
+
+def test_a_refused_send_leaves_no_broken_game_or_invitation():
+    g, sent, refuse, run = _bare()
+    refuse["on"] = True
+    with pytest.raises(RuntimeError):
+        run(g.invite("tictactoe", "r1", "!B", "amy"))
+    assert g.list("tictactoe") == []                                              # no invitation shown as sent
+    refuse["on"] = False
+    gid = run(g.invite("tictactoe", "r1", "!B", "amy"))["id"]
+    g._heard_ttt("r1", "!B", "invite_accepted-O-X")
+    run(g.leave(gid, "tictactoe"))
+    refuse["on"] = True
+    with pytest.raises(RuntimeError):
+        run(g.again(gid, "tictactoe"))
+    assert [x["status"] for x in g.list("tictactoe")] == ["over"]                 # no empty "playing" game left behind
+
+
+def test_a_tictactoe_move_this_board_refuses_is_said():
+    g, sent, refuse, run = _bare()
+    gid = run(g.invite("tictactoe", "r1", "!B", "amy"))["id"]
+    g._heard_ttt("r1", "!B", "invite_accepted-O-X")                              # they are O, X (we) move first
+    run(g.move(gid, "tictactoe", "4"))
+    g._heard_ttt("r1", "!B", "O:4")                                               # the square we just took
+    r = next(x for x in g.list("tictactoe") if x["id"] == gid)
+    assert "out of step" in r["note"] and r["status"] == "playing"

@@ -100,11 +100,12 @@
       <dt>From</dt><dd translate="no">{cur.from_ || '—'}{#if cur.node_name} ({cur.node_name}){/if}</dd>
       <dt>Message</dt><dd class="msg" translate="no">{cur.message}</dd>
       {#if cur.approved?.name}<dt>Approved by</dt><dd translate="no">{cur.approved.name}{cur.approved.position ? ', ' + cur.approved.position : ''}</dd>{/if}
-      {#if cur.missing?.length}<dt>Not received yet</dt><dd>Parts {cur.missing.join(', ')} of {cur.nparts}</dd>{/if}
+      {#if cur.missing?.length}<dt>Not received yet</dt><dd>{`Parts ${cur.missing.join(', ')} of ${cur.nparts}`}</dd>{/if}
       {#if cur.reply}<dt>Reply</dt><dd translate="no">{cur.reply}{cur.reply_by ? ' (' + cur.reply_by + ')' : ''}</dd>{/if}
     </dl>
     {#if staff && live && cur.dir === 'out' && lines.length}
       <p class="small soft">{lines.length === 1 ? 'Goes over the mesh as one message.' : `Goes over the mesh as ${lines.length} messages.`}</p>
+      {#if cur.state === 'draft' && cur.sent_parts?.length}<p class="small soft">{`${cur.sent_parts.length} of ${lines.length} parts were sent before sending stopped. Sending again to the same radio and channel or node sends only the rest.`}</p>{/if}
       {#if !sending}<button class="primary" onclick={() => (sending = true)} disabled={!v.can.send}>{cur.state === 'sent' ? 'Send again…' : 'Send over the mesh…'}</button>
         {#if !v.can.send}<span class="small soft">Allow this plugin to send messages first (its permissions).</span>{/if}
       {:else}<SendTo radios={v.radios || []} {busy} go={send} cancel={() => (sending = false)} />{/if}

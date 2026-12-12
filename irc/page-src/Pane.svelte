@@ -20,7 +20,7 @@
   {:else if !v}<p class="soft">Loading…</p>
   {:else}
     <div class="card">
-      <label class="row check"><input type="checkbox" checked={v.conf.on} onchange={(e) => save({ on: e.currentTarget.checked, port })} style="width:auto" /> Allow chat apps to connect</label>
+      <label class="row check"><input type="checkbox" checked={v.conf.on} onchange={(e) => save({ on: e.currentTarget.checked, port })} style="width:auto" /> Enable the IRC gateway</label>
       <div class="row"><label class="row" style="margin:0">Port <input type="number" bind:value={port} style="width:7em" /></label><button onclick={() => save({ port })}>Save port</button><span class="small soft">{v.note}</span></div>
       <p class="small soft">The connection is not encrypted, so use it on a network you trust. People signed in now: {v.people.length ? v.people.join(', ') : 'none'}.</p>
     </div>

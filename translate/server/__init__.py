@@ -43,7 +43,7 @@ def setup(ctx):
         if not langs:
             raise HTTPException(400, "Choose at least one language.")
         if ctx.dark():
-            raise HTTPException(409, "MeshFu is dark, so nothing is downloaded.")
+            raise HTTPException(409, "MeshFu is dark, so nothing is fetched.")
         if not can_fetch():
             raise HTTPException(409, "Allow Translation to reach the internet first (Plugin manager, Translation, Permissions…).")
         with starting:

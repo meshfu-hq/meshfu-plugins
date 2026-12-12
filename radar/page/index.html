@@ -45,7 +45,12 @@
   c.onclick = (e) => { const r = c.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; const hit = spots.find((s) => Math.hypot(s.x - x, s.y - y) < 12); if (hit) meshfu.open({ node: hit.n }) }
   let t = null; const soon = () => { if (!t) t = setTimeout(() => { t = null; load() }, 1500) }
   // zoom with the wheel or with two fingers: one step of the range list at a time
-  function step(by) { const i = Math.max(0, Math.min(range.options.length - 1, (range.selectedIndex || (by < 0 ? range.options.length : 0)) + by)); if (i !== range.selectedIndex) { range.selectedIndex = i; draw() } }
+  // "Fit all" (first in the list) counts as one step wider than the widest range; the ends do not wrap round
+  function step(by) {
+    const top = range.options.length, rank = range.selectedIndex <= 0 ? top : range.selectedIndex
+    const next = Math.max(1, Math.min(top, rank + by)), i = next === top ? 0 : next
+    if (i !== range.selectedIndex) { range.selectedIndex = i; draw() }
+  }
   c.addEventListener('wheel', (e) => { e.preventDefault(); step(e.deltaY > 0 ? 1 : -1) }, { passive: false })
   let pinch = 0
   c.addEventListener('touchmove', (e) => {

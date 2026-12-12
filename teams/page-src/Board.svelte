@@ -67,7 +67,7 @@
         {/each}
       </tbody>
     </table>
-    <p class="small soft">A member who is deployed is overdue {v.overdue_min} minutes after their last check-in or change.</p>
+    <p class="small soft">{`A deployed member is overdue ${v.overdue_min} minutes after their last check-in or change.`}</p>
   {:else}<p class="soft">No one on the board yet.</p>{/if}
 </div>
 

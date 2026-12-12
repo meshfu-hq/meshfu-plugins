@@ -14,11 +14,14 @@ Uses only ctx (interface version 2): MeshFu opens the listening port (network:li
 passwords (signin:check: wrong passwords count towards the same limit as on the page); messages are sent in the
 name of the person who typed them (messages:send, per account).
 """
-import asyncio, json, re, time
+import asyncio, json, re, threading, time
 
 from fastapi import Body, HTTPException
 
 NAME = "meshfu"
+MAX_CLIENTS, PER_ADDRESS = 64, 8                   # connections at once, in all and from one address
+SIGN_IN_S, IDLE_S, RECHECK_S = 30, 600, 60          # to sign in; silence before a connection is closed; between checks of the account
+MAX_BUFFER = 1024 * 1024                            # what may wait to be sent to an app that does not read
 SAFE = re.compile(r"[^A-Za-z0-9_\-\[\]]")
 
 
@@ -38,36 +41,44 @@ class Irc:
         self.clients, self._server, self._loop = set(), None, None
         self.note, self.running = "", False
         self._nicks, self._nodes = {}, {}            # nick (lower) -> (radio, node id, nick) ; (radio, node id) -> nick
+        self._lock = threading.RLock()                # the one connection: the pane's route runs in another thread than the loop
         db = self.db = ctx.db()
-        db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)")
-        if not db.execute("SELECT 1 FROM kv WHERE key='conf'").fetchone():
-            try:
-                old = db.execute("SELECT value FROM adopted WHERE name='irc'").fetchone()
-            except Exception:
-                old = None
-            if old:
-                db.execute("INSERT INTO kv (key, value) VALUES ('conf', ?)", (old[0],))
+        with self._lock:
+            db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)")
+            if not db.execute("SELECT 1 FROM kv WHERE key='conf'").fetchone():
+                try:
+                    old = db.execute("SELECT value FROM adopted WHERE name='irc'").fetchone()
+                except Exception:
+                    old = None
+                if old:
+                    db.execute("INSERT INTO kv (key, value) VALUES ('conf', ?)", (old[0],))
         ctx.on("message", lambda radio, data: self._on_event(radio, "message", data))
 
     # ---- settings and life
     def conf(self):
-        row = self.db.execute("SELECT value FROM kv WHERE key='conf'").fetchone()
+        with self._lock:
+            row = self.db.execute("SELECT value FROM kv WHERE key='conf'").fetchone()
         return dict({"on": False, "port": 6667}, **(json.loads(row[0]) if row else {}))
 
+    def _save(self, c):
+        with self._lock:
+            self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
+
     def view(self):
-        return {"conf": self.conf(), "note": self.note, "people": sorted(c.nick for c in self.clients if c.nick and c.ready), "rooms": [r["room"] for r in self.rooms()]}
+        return {"conf": self.conf(), "note": self.note, "people": sorted(c.nick for c in list(self.clients) if c.nick and c.ready), "rooms": [r["room"] for r in self.rooms()]}
 
     async def configure(self, body):
-        c = self.conf()
-        if "on" in body:
-            c["on"] = bool(body["on"])
-        if "port" in body:
-            try:
-                c["port"] = int(body["port"])
-                assert 1024 <= c["port"] <= 65535
-            except (TypeError, ValueError, AssertionError):
-                raise ValueError("A port must be a number from 1024 to 65535.")
-        self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
+        with self._lock:                             # read, change and save as one step
+            c = self.conf()
+            if "on" in body:
+                c["on"] = bool(body["on"])
+            if "port" in body:
+                try:
+                    c["port"] = int(body["port"])
+                    assert 1024 <= c["port"] <= 65535
+                except (TypeError, ValueError, AssertionError):
+                    raise ValueError("A port must be a number from 1024 to 65535.")
+            self._save(c)
         await self.restart()
         return self.view()
 
@@ -162,7 +173,17 @@ class Irc:
 
     # ---- one connected app
     async def _client(self, reader, writer):
+        peer = writer.get_extra_info("peername")
+        addr = peer[0] if isinstance(peer, (tuple, list)) and peer else "?"
+        if len(self.clients) >= MAX_CLIENTS or sum(1 for x in list(self.clients) if x.addr == addr) >= PER_ADDRESS:
+            try:
+                writer.write(b"ERROR :Too many connections\r\n")
+                writer.close()
+            except Exception:
+                pass
+            return
         c = _Client(self, reader, writer)
+        c.addr = addr
         self.clients.add(c)
         try:
             await c.run()
@@ -177,11 +198,14 @@ class _Client:
     def __init__(self, irc, reader, writer):
         self.irc, self.reader, self.writer = irc, reader, writer
         self.nick, self.password, self.ready, self.role, self.joined, self.sent = "", "", False, "", set(), set()
-        self.account = ""
+        self.account, self.addr, self.checked = "", "", 0.0
         self.sending = {}                               # text -> when, for what this client is sending right now
 
     def say(self, line):
         try:
+            if self.writer.transport.get_write_buffer_size() > MAX_BUFFER:
+                self.writer.close()                     # an app that does not read: dropped, before what waits for it fills the memory
+                return
             self.writer.write((line[:480] + "\r\n").encode("utf-8", "replace"))
         except Exception:
             pass
@@ -189,9 +213,40 @@ class _Client:
     def num(self, code, text):
         self.say(":%s %s %s %s" % (NAME, code, self.nick or "*", text))
 
+    async def still_valid(self):
+        """Whether the account still exists, is enabled, has the same password and the same role: checked again every
+        minute and before each send, so a removed, disabled or changed account no longer reads or sends."""
+        self.checked = time.monotonic()
+        acc = await asyncio.get_running_loop().run_in_executor(None, self.irc.ctx.sign_in, self.account, self.password or "", "IRC account check")
+        if acc and acc["role"] == self.role:
+            return True
+        self.say("ERROR :Your MeshFu account was changed, disabled or removed. Sign in again.")
+        try:
+            await self.writer.drain()
+        except Exception:
+            pass
+        return False
+
     async def run(self):
+        opened = heard = time.monotonic()
         while True:
-            raw = await asyncio.wait_for(self.reader.readline(), 600)
+            now = time.monotonic()
+            if not self.ready:
+                wait = SIGN_IN_S - (now - opened)           # a connection that does not sign in soon is closed
+                if wait <= 0:
+                    self.say("ERROR :Sign in within %d seconds." % SIGN_IN_S)
+                    return
+            else:
+                if now - heard >= IDLE_S:
+                    return
+                if now - self.checked >= RECHECK_S and not await self.still_valid():
+                    return
+                wait = min(RECHECK_S, IDLE_S - (now - heard))
+            try:
+                raw = await asyncio.wait_for(self.reader.readline(), max(0.1, wait))
+            except asyncio.TimeoutError:
+                continue
+            heard = time.monotonic()
             if not raw:
                 return
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -214,7 +269,7 @@ class _Client:
         if not acc:
             self.num("464", ":Sign-in refused. Use your MeshFu name as the nickname and your MeshFu password as the server password.")
             return False
-        self.account = acc["name"]
+        self.account, self.checked = acc["name"], time.monotonic()
         self.nick, self.role, self.ready = acc["name"].replace(" ", "_"), acc["role"], True
         self.irc.ctx.audit("signed in over IRC", acc["name"])
         self.num("001", ":Welcome to the mesh through MeshFu, %s" % self.nick)
@@ -298,6 +353,9 @@ class _Client:
     async def _send(self, target, text):
         irc = self.irc
         if not text or text.startswith("\x01"):
+            return
+        if not await self.still_valid():
+            self.writer.close()
             return
         if self.role == "viewer":
             self.say(":%s NOTICE %s :This account can read but not send." % (NAME, self.nick))

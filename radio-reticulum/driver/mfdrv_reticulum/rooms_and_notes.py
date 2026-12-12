@@ -78,6 +78,48 @@ class RoomMap:
             return True
 
 
+class GroupMap:
+    """Loom group id -> the channel number it has in MeshFu (0, 1, 2... below ROOM_BASE), kept in groups.json in the
+    radio's folder. A group keeps its number when an older one is deleted (here or on Loom's own page), so the stored
+    history of each channel stays with its group. Numbered first in the order the groups were created, as before."""
+
+    def __init__(self, folder):
+        self.path = os.path.join(folder, "groups.json") if folder else None
+        self.lock = threading.Lock()
+        self.groups = {}
+        if self.path and os.path.isfile(self.path):
+            try:
+                with open(self.path, encoding="utf-8") as fh:
+                    self.groups = {str(k): int(v) for k, v in json.load(fh).items()}
+            except (ValueError, TypeError, AttributeError, OSError):
+                self.groups = {}
+
+    def number(self, ids):
+        """Group ids (oldest first) -> {id: index}; new groups get the next number never used before."""
+        with self.lock:
+            changed = False
+            for gid in ids:
+                if gid not in self.groups:
+                    used = set(self.groups.values())
+                    n = max(used | {-1}) + 1
+                    if n >= ROOM_BASE:                   # all numbers used once: the lowest one no group has now
+                        held = {self.groups[g] for g in ids if g in self.groups}
+                        n = next((i for i in range(ROOM_BASE) if i not in held), None)
+                        if n is None:
+                            continue                     # more groups than channels: this one is not a channel
+                        self.groups = {g: i for g, i in self.groups.items() if i != n}
+                    self.groups[gid] = n
+                    changed = True
+            if changed and self.path:
+                os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+                tmp = self.path + ".new"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(self.groups, fh)
+                os.replace(tmp, self.path)
+            return {g: self.groups[g] for g in ids if g in self.groups}
+
+
 def note_kind(name):
     """For a voice note's name: ("c2", mode, guessed) or ("ogg", None, False); None when it is not a voice note."""
     m = NOTE.fullmatch(str(name or ""))

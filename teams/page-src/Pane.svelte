@@ -63,7 +63,7 @@
       {#if v.incident}
         <div class="row wrap">
           <div class="grow"><strong class="big" translate="no">{v.incident.name}</strong>{#if v.incident.number}<span class="soft gap" translate="no">{v.incident.number}</span>{/if}
-            <div class="small soft"><span>Started {clock(v.incident.started)}</span>{#if v.incident.period_from || v.incident.period_to}<span class="gap" translate="no">· {fmtPeriod(v.incident.period_from)} – {fmtPeriod(v.incident.period_to)}</span>{/if}</div></div>
+            <div class="small soft"><span>{`Started ${clock(v.incident.started)}`}</span>{#if v.incident.period_from || v.incident.period_to}<span class="gap" translate="no">· {fmtPeriod(v.incident.period_from)} – {fmtPeriod(v.incident.period_to)}</span>{/if}</div></div>
           {#if staff}<button onclick={() => (period = { name: v.incident.name, number: v.incident.number || '', period_from: v.incident.period_from || '', period_to: v.incident.period_to || '' })}>Change…</button><button class="danger" onclick={close}>Close the incident…</button>{/if}
         </div>
         {#if period}

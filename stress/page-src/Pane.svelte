@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Network stress test plugin's pane: pick a radio and the nodes of a private channel, run the test, read the result.
   // (a plugin now: it reaches MeshFu only through `meshfu`, the page interface, version 2)
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy } from 'svelte'
   import { sorter } from '../../lib/sorting.svelte'
   import SortTh from '../../lib/SortTh.svelte'
   let { meshfu }: { meshfu: any } = $props()
@@ -33,7 +33,8 @@
   const probes = $derived(chosen.length * rounds), minutes = $derived(Math.ceil((probes * gap) / 60))
   const load = async () => { v = (await api('/api/stress').catch(() => null)) || v }
   onMount(async () => { load(); allRadios = await meshfu.get('radios').catch(() => []); if (v?.radio) forRadio(v.radio) })
-  meshfu.on('changed', () => load())
+  const off = meshfu.on('changed', () => load())             // taken away when the pane closes
+  onDestroy(() => { if (typeof off === 'function') off() })
   async function start() {
     if (!confirm(`Run the test?\n\nIt sends ${probes} probes on ${radio?.label}, one every ${gap} seconds (about ${minutes} minutes).${kind === 'message' ? ' Each probe is a direct message that the recipient will see.' : ' Route requests do not appear in anyone\'s chat.'}`)) return
     const out = await attempt(() => api('/api/stress', 'POST', { radio: rid, nodes: chosen, kind, rounds, gap_s: gap }))
@@ -76,7 +77,7 @@
         {#if chan !== '' && members && !members.length}<span class="soft">No node has been heard on this channel yet.</span>{/if}</div>
       <div class="nodes">{#each nodes as n (n.node_id)}<label class="tick"><input type="checkbox" bind:checked={picked[n.node_id]} /> <span translate="no">{nodeName(rid, n.node_id)}</span></label>{/each}</div>
       <p class="row"><button class="primary" onclick={start} disabled={!chosen.length || probes > 240 || meshfu.dark()}>Start test</button>
-        <span class="small" class:bad={probes > 240}>{probes} probes, about {minutes} min{probes > 240 ? '. The limit is 240: use fewer rounds or nodes.' : ''}</span></p>
+        <span class="small" class:bad={probes > 240}><span>{`${probes === 1 ? '1 probe' : probes + ' probes'}, about ${minutes} min.`}</span>{#if probes > 240} <span>The limit is 240 probes. Use fewer rounds or nodes.</span>{/if}</span></p>
     </div>
   {/if}
 
@@ -94,7 +95,7 @@
         <div><div class="big">{v.sent} / {v.total}</div><div class="small soft">Probes sent</div></div>
       </div>
       {#if v.note}<p class="small soft">{v.note}</p>{/if}
-      <table>
+      <div class="scroll"><table>
         <thead><tr><SortTh s={resultSort} key="node" /><SortTh s={resultSort} key="verdict" /><SortTh s={resultSort} key="answered" /><SortTh s={resultSort} key="rate" /><SortTh s={resultSort} key="median" /><SortTh s={resultSort} key="worst" /><SortTh s={resultSort} key="hops" /></tr></thead>
         <tbody>
           {#each resultSort.sort(v.nodes) as n (n.node_id)}
@@ -103,7 +104,7 @@
               <td>{n.median_s ?? '–'}{n.median_s != null ? ' s' : ''}</td><td>{n.worst_s ?? '–'}{n.worst_s != null ? ' s' : ''}</td><td>{n.hops ?? '–'}</td></tr>
           {/each}
         </tbody>
-      </table>
+      </table></div>
       <p class="small soft">Stable: at least 95% answered with a median under 20 s. Mostly stable: at least 80%. Unstable: at least 50%. A probe with no answer in 75 s counts as failed.</p>
     </div>
   {:else if !can}<p class="soft">No test has been run yet. Operators and administrators can run one.</p>{/if}
@@ -116,5 +117,6 @@
   .tick { display: inline-flex; gap: 0.3em; align-items: center; color: var(--ink); margin: 0; min-width: 0; } .tick input { width: auto; }
   .sum { gap: 2em; margin: 0.8em 0; } .big { font-size: 1.7em; font-weight: 600; }
   table { border-collapse: collapse; width: 100%; } table :global(th) { text-align: left; font-weight: normal; color: var(--soft); font-size: 0.85em; } td, table :global(th) { padding: 0.3em 0.8em 0.3em 0; border-bottom: 1px solid var(--line); }
+  .scroll { overflow-x: auto; min-width: 0; } td { white-space: nowrap; }
   .link { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
 </style>

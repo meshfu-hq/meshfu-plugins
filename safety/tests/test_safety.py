@@ -108,7 +108,10 @@ def test_duress_never_shows_on_the_senders_screen(client):
     with pytest.raises(Exception):
         s.set_profile(ANN, {"duress": "ok"})              # a word that answers sweeps can't be a code
     before = json.dumps(s.view(ANN)), json.dumps(s.bar(ANN))
-    heard(c, "!a1", "all quiet, a blue heron flew by", peer=True)
+    heard(c, "!a1", "all quiet, a blue heron flew by", peer=True)       # inside other text it is not the code
+    time.sleep(0.3)
+    assert not to(c, "!b1", "URGENT")
+    heard(c, "!a1", "OK blue heron", peer=True)           # an answer with the code
     assert wait(lambda: to(c, "!b1", "URGENT"))
     assert "Ann may be in danger" in to(c, "!b1", "URGENT")[0]
     assert not to(c, "!a1", "URGENT")
@@ -138,11 +141,17 @@ def test_duress_code_in_place_of_the_check_in_code(client):
     assert wait(lambda: to(c, "!b1", "URGENT"))
     assert len(to(c, "!b1", "I'm OK")) == 2
     assert "URGENT" not in json.dumps(s.view(ANN))
-    # sent from the page: a message holding the code is its owner's
+    # someone else's message never gives Ann's code: an administrator's address, or one MeshFu does not say is Ann's
     s.set_profile(ANN, {"ask_code": False})
     s._duress_t = {}
     before = len(to(c, "!b1", "URGENT"))
     assert c.post("/api/radios/%s/messages" % c.rid, json={"text": "see you at 9999 main st", "peer": "!zz"}, headers=H).status_code == 200
+    assert c.post("/api/radios/%s/messages" % c.rid, json={"text": "9999", "peer": "!zz"}, headers=H).status_code == 200
+    s._on_message(c.rid, {"id": 9001, "direction": "tx", "account": "bob", "text": "9999", "peer": "!zz"})
+    s._on_message(c.rid, {"id": 9002, "direction": "tx", "account": "ann", "text": "meet at 9999 main st", "peer": "!zz"})
+    time.sleep(0.4)
+    assert len(to(c, "!b1", "URGENT")) == before
+    s._on_message(c.rid, {"id": 9003, "direction": "tx", "account": "ann", "text": "OK 9999", "peer": "!zz"})    # written by Ann herself
     assert wait(lambda: len(to(c, "!b1", "URGENT")) == before + 1)
 
 
@@ -202,9 +211,11 @@ def test_drills_are_marked(client):
     assert s.view(ADMIN)["board"]["c:%d" % c.b]["drill"] is True
     # a duress code is never a drill
     s.set_profile(ANN, {"duress": "blue heron"})
-    s.status(ANN, "ok", drill=True, code="blue heron")
+    s.status(ANN, "ok", drill=True, code="blue heron", note="at the north gate")
     assert wait(lambda: to(c, "!b1", "URGENT"))
     assert not any(t.startswith("DRILL") and "URGENT" in t for _, _, t in tx(c))
+    mine = [n for n in s.notices(ANN) if n["mine"]]
+    assert mine and mine[0]["kind"] == "ok" and mine[0]["drill"] and mine[0]["note"] == "at the north gate"     # her screen as for any drill
 
 
 def test_monthly_practice(client):
@@ -298,3 +309,107 @@ def test_who_may_do_what(client):
     assert "setup" not in v and "nets" not in v and v["circles"][0]["members"] == []     # not in the circle: its name only
     assert c.post("/api/safety/status", json={"state": "ok", "circle": "home"}).json()["circle"] == "Household"
     assert c.put("/api/safety/me", json={"duress": "green apple"}).json()["has_duress"] is True
+
+
+def private_channel(c, slot=1):
+    import base64
+    rows = c.put("/api/radios/%s/channels/%d" % (c.rid, slot), json={"name": "Home", "key_b64": base64.b64encode(bytes(range(1, 17))).decode()}, headers=H).json()
+    assert any(r["index"] == slot and r["private"] for r in rows)
+    return {"radio": c.rid, "index": slot}
+
+
+def test_duress_never_on_a_channel_her_radio_is_on(client):
+    c, s = client, client.s
+    ch = private_channel(c)
+    s.setup({"circles": [{"id": "home", "name": "Household", "members": [c.a, c.b, c.cid], "channel": ch}]}, ADMIN)
+    s.set_profile(ANN, {"duress": "blue heron", "duress_circle": "home"})
+    s.status(BOB, "help")                                 # anything else still goes on the channel
+    assert wait(lambda: any(p is None and chn == 1 and "Bob NEEDS HELP" in t for p, chn, t in tx(c)))
+    heard(c, "!a1", "blue heron", peer=True)
+    assert wait(lambda: to(c, "!b1", "URGENT"))           # Bob is told by a direct message
+    time.sleep(0.3)
+    assert not [t for p, _, t in tx(c) if "URGENT" in t and p != "!b1"]     # not on the channel, not to Ann's radio
+    n = next(n for n in s.notices(ADMIN) if n["kind"] == "duress")
+    assert [x["to"] for x in n["sent"] if x["ok"]] == ["Bob"]
+
+
+def test_duress_by_direct_message_when_a_contact_has_two_nodes(client):
+    c, s = client, client.s
+    rid2 = c.post("/api/radios", json={"protocol": "demo", "conn": "y", "options": {"period": 3600}}, headers=H).json()["id"]
+    assert wait(lambda: (c.app.state.host.get(rid2).status or {}).get("state") == "connected")
+    # Bob's contact has two nodes: his own, and (heard through the second radio) the node id of Ann's handheld
+    c.portal.call(c.app.state.radios.record, rid2, {"t": time.time(), "dir": "rx", "src": "!a1", "dst": "^all", "kind": "nodeinfo", "facts": [{"fact": "node", "node_id": "!a1", "long_name": "Ann radio"}]})
+    c.patch("/api/people/%d" % c.b, json={"add": [{"radio": rid2, "node_id": "!a1"}]}, headers=H)
+    s.people(fresh=True)
+    s._nodes = {}
+    assert len(s.people()[c.b]["nodes"]) == 2 and s.best_node(c.b) == (rid2, "!a1")       # the one heard last
+    s.set_profile(ANN, {"duress": "blue heron", "duress_circle": "home"})
+    s.duress("ann")
+    assert wait(lambda: to(c, "!b1", "URGENT"))
+    time.sleep(0.3)
+    assert not to(c, "!a1", "URGENT") and len(to(c, "!b1", "URGENT")) == 1
+
+
+def test_duress_nobody_safe_to_tell(client):
+    c, s = client, client.s
+    ch = private_channel(c)
+    c.patch("/api/people/%d" % c.b, json={"remove": [{"radio": c.rid, "node_id": "!b1"}]}, headers=H)   # Bob has no radio of his own
+    s.setup({"circles": [{"id": "home", "name": "Household", "members": [c.a, c.b], "channel": ch}]}, ADMIN)
+    s.people(fresh=True)
+    s.set_profile(ANN, {"duress": "blue heron", "duress_circle": "home"})
+    before = len(tx(c))
+    s.duress("ann")
+    assert wait(lambda: any(n["kind"] == "duress" and n["sent"] for n in s.notices(ADMIN)))
+    time.sleep(0.3)
+    assert len(tx(c)) == before                           # nothing on the air
+    n = next(n for n in s.notices(ADMIN) if n["kind"] == "duress")
+    assert n["urgent"] and not any(x["ok"] for x in n["sent"]) and any("nobody could be told" in x["why"] for x in n["sent"])
+    assert any(x["kind"] == "duress" for x in s.bar(ADMIN)["notices"])        # administrators see it on the page
+    assert not any(x["kind"] == "duress" for x in s.notices(ANN))
+
+
+def test_urgent_messages_are_tried_again_and_drills_leave_room(client, monkeypatch):
+    c, s = client, client.s
+    from meshfu.plugin_host.scopes import RateLimited
+    real, refused = s.ctx.send, []
+
+    async def send(radio, text, channel=0, peer=None, account=None):
+        if "has not checked in" in text and not refused:
+            refused.append(text)
+            raise RateLimited(0.1)
+        return await real(radio, text, channel=channel, peer=peer)
+    monkeypatch.setattr(s.ctx, "send", send)
+    t = s.timer_add(ANN, {"due": time.time() + 120, "circle": "home"})
+    s.tick(now=t["due"] + 3600)
+    assert wait(lambda: to(c, "!b1", "has not checked in"))   # refused once for the rate, then sent
+    assert refused
+    # a drill sweep stops before it uses the part of the hour kept for urgent messages
+    for _ in range(46):
+        s._tokens("lora", take=1)
+    sw = s.sweep_start(ADMIN, "home", drill=True)
+    time.sleep(0.5)
+    assert not to(c, "!a1", "DRILL") and not to(c, "!b1", "DRILL")
+    s.set_profile(ANN, {"duress": "blue heron", "duress_circle": "home"})
+    s.duress("ann")
+    assert wait(lambda: to(c, "!b1", "URGENT"))           # urgent ones still go
+    assert s._sweep(sw["id"])["state"] == "open"
+
+
+def test_a_moved_check_in_is_not_overwritten_by_the_tick(client, monkeypatch):
+    s = client.s
+    t = s.timer_add(ANN, {"due": time.time() + 600, "circle": "home", "remind_min": 15, "grace_min": 0})
+    stale = s._rows("timers", "state='open'")             # what the tick read before the check-in was moved
+    later = time.time() + 7200
+    s.extend(ANN, t["id"], later)
+    rows = s._rows
+    monkeypatch.setattr(s, "_rows", lambda table, *a: stale if table == "timers" and a == ("state='open'",) else rows(table, *a))
+    s.tick(now=t["due"] + 60)
+    assert s._timer(t["id"])["state"] == "open" and s._timer(t["id"])["due"] == later
+
+
+def test_csv_exports_never_run_as_formulas(client):
+    s = client.s
+    n = s.net_open(ADMIN, {"name": "Net"})
+    s.net_log(ADMIN, n["id"], {"station": "=HYPERLINK(\"http://x\")", "name": "+1", "remarks": "@cmd"})
+    row = s.net_csv(n["id"]).splitlines()[2]
+    assert "'=HYPERLINK" in row and ",'+1," in row and "'@cmd" in row

@@ -23,9 +23,9 @@
    "settings": [
     {
      "key": "token",
-     "label": "Loom token (for a Loom elsewhere)",
+     "label": "Loom API token",
      "kind": "secret",
-     "hint": "Only for an address of the form loom:http://…: the token in that Loom's data folder."
+     "hint": "Needed only for a Loom on another machine (address loom:http://…). It is in the file api.token in that Loom's data folder."
     }
    ]
   }

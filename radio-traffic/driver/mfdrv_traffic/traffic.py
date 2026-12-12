@@ -299,6 +299,7 @@ class _Feed(Driver):
             try:
                 with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
                     doc = json.loads(r.read(16 * 1024 * 1024))
+                rows = rows_of(doc)
             except urllib.error.HTTPError as e:
                 if e.code == 429:                                 # too many requests: wait as long as it asks, at least twice the interval
                     try:
@@ -306,16 +307,32 @@ class _Feed(Driver):
                     except ValueError:
                         wait = 0
                     wait = min(3600, max(wait, every * 2))
-                    self.set_state("error", "%s asks MeshFu to slow down; next try in %d min." % (svc["name"], math.ceil(wait / 60)))
+                    self.set_state("error", "%s asked MeshFu to slow down. Trying again in %d min." % (svc["name"], math.ceil(wait / 60)))
                     self._sleep(wait)
                     continue
-                if e.code in (401, 403):
-                    raise RadioError("%s refused %s (HTTP %d)." % (svc["name"], "the key" if self.options.get("key") else "access without a key", e.code))
-                raise
+                if e.code in (401, 403):                          # a refused key stays refused: stop asking until the settings change (that restarts the source)
+                    self.set_state("error", "%s refused %s (HTTP %d). MeshFu stops asking until the radio's settings are changed." % (
+                        svc["name"], "the key" if self.options.get("key") else "access without a key", e.code))
+                    while self.alive:
+                        self._sleep(60)
+                    return
+                self._failed(svc, every, "HTTP %d" % e.code)
+                continue
+            except Exception as e:                                # down, timed out, an unreadable answer: never sooner than the service's interval, then longer
+                self._failed(svc, every, str(e)[:80] or e.__class__.__name__)
+                continue
+            self.fails = 0
             self.set_state("connected")
-            for row in rows_of(doc):
+            for row in rows:
                 self.tell(*row)
             self._sleep(every)
+
+    def _failed(self, svc, every, why):
+        """A failed request to an online service: wait the service's interval, doubled for each failure in a row, up to an hour."""
+        self.fails = getattr(self, "fails", 0) + 1
+        wait = min(3600, every * 2 ** (self.fails - 1))
+        self.set_state("error", "%s did not answer (%s). Trying again in %d min." % (svc["name"], why, math.ceil(wait / 60)))
+        self._sleep(wait)
 
     def _sleep(self, seconds):
         end = time.time() + seconds
@@ -427,10 +444,14 @@ class _Feed(Driver):
             return
         with socket.create_connection(self.addr, timeout=15) as s:
             s.settimeout(120)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)     # a quiet source is not an error (no aircraft at night); a dead link is found by keepalive
             self.set_state("connected")
             buf = b""
             while self.alive:
-                data = s.recv(4096)
+                try:
+                    data = s.recv(4096)
+                except socket.timeout:
+                    continue
                 if not data:
                     raise RadioError("The source closed the connection.")
                 buf += data
@@ -486,10 +507,11 @@ class AdsbDriver(_Feed):
                 a["speed_kn"] = _num(f[12])
             if f[13].strip():
                 a["track"] = _num(f[13])
-            if f[14].strip() and f[15].strip():
+            lat, lon = _num(f[14]), _num(f[15])
+            if lat is not None and lon is not None and abs(lat) <= 90 and abs(lon) <= 180:     # a garbled line is skipped, not the connection dropped
                 alt = _num(f[11])
                 extra = {k: a[k] for k in ("speed_kn", "track") if a.get(k) is not None}
-                self.tell(tid, a.get("name"), float(f[14]), float(f[15]), None if alt is None else round(alt * 0.3048), None, extra)
+                self.tell(tid, a.get("name"), lat, lon, None if alt is None else round(alt * 0.3048), None, extra)
             if len(seen) > 5000:
                 seen.clear()
 

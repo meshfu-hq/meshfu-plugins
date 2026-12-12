@@ -27,6 +27,12 @@ def test_positions_in_utm_and_mgrs():
     assert m.startswith("18S UJ ") and abs(int(m.split()[2]) - 23483) <= 6 and abs(int(m.split()[3]) - 6479) <= 6
 
 
+def test_grid_labels_round_degrees_and_minutes_together():
+    # a grid line meant for 78°W, reached by adding steps, is 77.99999999999999: it is labeled 78°00', not 77°00'
+    assert S._dm(-77.99999999999999, "E", "W") == "78°00'W" and S._dm(44.9999999, "N", "S") == "45°00'N"
+    assert S._dm(44.5, "N", "S") == "44°30'N" and S._dm(44.51, "N", "S") == "44°30.6'N" and S._dm(44.999, "N", "S") == "44°59.9'N"
+
+
 def test_a_sheet_at_true_scale():
     asked = []
     page = S.render((42.36, -71.06), 24000, lambda layer, z, x, y: asked.append((layer, z)) or png(), "base", overlays=[("hill", 0.6)],
@@ -82,6 +88,12 @@ def test_from_the_button_to_a_pdf(tmp_path, monkeypatch):
         assert started["sheets"] > 1
         j = finish(started)
         assert j["state"] == "done" and j["result"]["pages"] == started["sheets"] and "Across the bay" in j["file"]
+        import re
+        whole = c.get("/api/print/files/" + j["file"], headers=H).content                    # the pages, added one by one, make one PDF
+        assert [int(n) for n in re.findall(rb"/Count (\d+)", whole)][-1] == started["sheets"]
+        listed = [f for f in c.get("/api/exports", headers=H).json() if f["kind"] == "pdf"]      # listed in the page's Printed maps, with Delete
+        assert j["file"] in [f["file"] for f in listed]
+        assert c.delete("/api/exports/" + j["file"], headers=H).json() == {"ok": True}
 
 
 def _brown(img, box=None):
@@ -122,7 +134,7 @@ def test_contour_lines_on_a_sheet():
     img = Image.new("RGBA", (800, 800), (255, 255, 255, 255))
     proj = lambda lat, lon: ((lon + 71.12) / 0.12 * 800, (42.38 - lat) / 0.04 * 800)
     assert S.draw_contours(img.copy(), contours(), proj, False) == "Contour interval 20 feet."
-    assert S.draw_contours(img.copy(), contours(), proj, True) == "Contour interval 20 feet (6.1 m); heights in metres."
+    assert S.draw_contours(img.copy(), contours(), proj, True) == "Contour interval 20 feet (6.1 m); heights in meters."
     assert S.draw_contours(img.copy(), contours(), proj, False, 50000) == "Contour interval 40 feet."     # 1:50,000: every other line
     assert S.draw_contours(img.copy(), {"lines": [], "covered": False}, proj, False) == "Contour lines: none are kept on this server for this area."
     assert S.draw_contours(img.copy(), {"lines": [], "covered": True}, proj, False) == "Contour lines: none in this area."

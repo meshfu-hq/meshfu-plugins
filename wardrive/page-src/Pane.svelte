@@ -26,8 +26,8 @@
   async function load() { w = (await attempt(() => api('/api/wardrive'))) || w }
   onMount(load)
   const timer = setInterval(() => { if (w?.on) load() }, 10000)
-  meshfu.on('changed', () => load())
-  onDestroy(() => { clearInterval(timer) })
+  const off = meshfu.on('changed', () => load())             // taken away when the pane closes
+  onDestroy(() => { clearInterval(timer); if (typeof off === 'function') off() })
   async function flip() {
     const out = await attempt(() => api('/api/wardrive', 'POST', { on: !w.on, name }))
     if (out) { w = out; name = ''; say(out.on ? 'Session started.' : 'Session stopped.') }
@@ -59,7 +59,7 @@
           <button class="primary" onclick={flip}>{w.on ? 'Stop' : 'Start session'}</button>
         {/if}
       </div>
-      {#if w.on}<p class="small soft">Started {clock(w.since)}.{w.skipped ? ` ${w.skipped} packets were not logged because the server had no fresh position.` : ''}</p>{/if}
+      {#if w.on}<p class="small soft"><span>{`Started ${clock(w.since)}.`}</span>{#if w.skipped} <span>{w.skipped === 1 ? 'One packet was not logged because the server had no fresh position.' : `${w.skipped} packets were not logged because the server had no fresh position.`}</span>{/if}</p>{/if}
       {#if !w.has_position}<p class="bad small">This server has no fresh position, so nothing can be logged. Enable a position source (GPS, modem or a radio's GPS) under the location button on the top bar. A fixed location logs every packet at the same place.</p>{/if}
     </div>
     <div class="card">
@@ -67,7 +67,7 @@
       {#each sessSort.sort(w.sessions) as s (s.session)}
         <div class="row line">
           <div class="grow"><strong>{s.session}</strong>
-            <div class="small soft">{clock(s.first)} to {clock(s.last)} · {s.points.toLocaleString('en-US')} packets · {s.nodes} nodes · {dist(s.km * 1000)}{s.snr != null ? ` · average SNR ${s.snr} dB` : ''}</div></div>
+            <div class="small soft">{`${clock(s.first)} to ${clock(s.last)} · ${s.points === 1 ? '1 packet' : s.points.toLocaleString('en-US') + ' packets'} · ${s.nodes === 1 ? '1 node' : s.nodes + ' nodes'} · ${dist(s.km * 1000)}${s.snr != null ? ` · average SNR ${s.snr} dB` : ''}`}</div></div>
           <button onclick={() => show(s.session)}>Show on map</button>
           <a class="button" href={'/api/wardrive/points?format=csv&session=' + encodeURIComponent(s.session)} download={'wardrive-' + s.session.replace(/[^A-Za-z0-9_-]+/g, '_') + '.csv'}>CSV</a>
           <a class="button" href={'/api/wardrive/points?session=' + encodeURIComponent(s.session)} download={'wardrive-' + s.session.replace(/[^A-Za-z0-9_-]+/g, '_') + '.geojson'}>GeoJSON</a>
@@ -77,7 +77,7 @@
     </div>
     <div class="card">
       <h3>Coverage heatmap</h3>
-      <p class="small soft">Draws every logged point from all sessions as a heatmap on the map, weighted by signal quality. It can also be switched from "Layers" on the map.</p>
+      <p class="small soft">Draws every logged point from all sessions as a heatmap on the map, weighted by signal quality. It can also be shown or hidden under Layers on the map.</p>
       <label class="row check"><input type="checkbox" checked={heatOn} onchange={(e) => { heatOn = e.currentTarget.checked; meshfu.map.showHeat(heatOn ? 'coverage' : null) }} /> Show the coverage heatmap on the map</label>
       <p class="small"><button onclick={() => { meshfu.map.remove('session'); meshfu.map.uncontrol('session') }}>Clear the session shown on the map</button></p>
       <p class="small soft">Point colors on the map: green SNR 5 dB or better, light green 0 to 5, orange −7 to 0, red below −7.</p>

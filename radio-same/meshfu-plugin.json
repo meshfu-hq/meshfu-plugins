@@ -91,7 +91,7 @@
     },
     {
      "key": "ring",
-     "label": "Alerts that ring MeshFu's alert",
+     "label": "Alerts that sound the alarm",
      "kind": "choice",
      "section": "Alerts",
      "default": "watches",

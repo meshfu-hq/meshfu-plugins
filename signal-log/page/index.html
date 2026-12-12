@@ -4,9 +4,11 @@
 <!-- needs: nodes packets -->
 <h2>Signal log</h2>
 <div class="row small" style="margin-bottom:0.6em"><select id="radio" style="width:auto"></select><span class="soft grow" id="note"></span><button id="csv">Export CSV</button></div>
-<table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table>
+<div class="scroll"><table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table></div>
+<div id="csvbox" hidden><p class="small soft">If no file was saved, copy the text below into a file named signal-log.csv.</p><textarea id="csvtext" readonly rows="8" style="width:100%;box-sizing:border-box" aria-label="CSV text"></textarea></div>
 <p class="soft" id="none"></p>
 <style>
+  .scroll { overflow-x: auto; max-width: 100%; } .scroll td, .scroll th { white-space: nowrap; }
   th button { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; white-space: nowrap; }
   th[aria-sort="ascending"] button::after { content: ' ▲'; font-size: 0.75em; }
   th[aria-sort="descending"] button::after { content: ' ▼'; font-size: 0.75em; }
@@ -73,9 +75,13 @@
     log = pk; draw()
   }
   $('csv').onclick = () => {
-    const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"'
+    // a text starting with = + - @ (or a tab or a return) would run as a formula in a spreadsheet: node names come from strangers
+    const q = (v) => { let s = String(v ?? ''); if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"' }
     const text = 'time,node,name,snr_db,rssi_dbm,hops,kind\n' + log.filter((p) => p.dir === 'rx' && p.snr != null).map((p) => [new Date(p.t * 1000).toISOString(), p.src, names[p.src] || '', p.snr, p.rssi, p.hops, p.kind].map(q).join(',')).join('\n') + '\n'
+    if (meshfu.download) return meshfu.download('signal-log.csv', text, 'text/csv')
+    // a locked frame may not be allowed to save a file: the text is shown as well, to copy
     const a = document.createElement('a'); a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(text); a.download = 'signal-log.csv'; a.click()
+    $('csvtext').value = text; $('csvbox').hidden = false
   }
   Promise.all([meshfu.radios(), meshfu.store.get('sort', null)]).then(([rs, s]) => {
     if (s && COLS.some((c) => c[0] === s.key) && ['ascending', 'descending'].includes(s.dir)) sort = s

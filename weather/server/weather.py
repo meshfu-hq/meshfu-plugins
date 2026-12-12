@@ -109,8 +109,10 @@ class Weather:
         """Wind now over the area shown, as arrows: GeoJSON lines pointing the way the wind blows, colored by speed.
         The area is rounded outward to whole steps, so what is asked for is a coarse grid, never an exact place."""
         w, s_, e, n = [float(b) for b in bounds]
+        if e - w >= 360:                                     # zoomed out past the whole world (the map gives -200..200): the world once
+            w, e = -180.0, 180.0
         span = max(e - w, n - s_, 0.01)
-        step = next(st for st in (0.1, 0.25, 0.5, 1, 2, 5, 10, 20) if span / st <= 9)
+        step = next((st for st in (0.1, 0.25, 0.5, 1, 2, 5, 10, 20) if span / st <= 9), 40)
         import math
         w, s_, e, n = math.floor(w / step) * step, max(-85, math.floor(s_ / step) * step), math.ceil(e / step) * step, min(85, math.ceil(n / step) * step)
         key = ("wind", round(w, 3), round(s_, 3), round(e, 3), round(n, 3))
@@ -140,8 +142,21 @@ class Weather:
             feats.append({"type": "Feature", "properties": {"color": color, "ms": sp, "from": di, "gust": c.get("wind_gusts_10m"), "temp_c": c.get("temperature_2m")},
                           "geometry": {"type": "MultiLineString", "coordinates": [[tail, tip], [barb(math.radians(150)), tip, barb(math.radians(-150))]]}})
         out = {"type": "FeatureCollection", "features": feats}
-        self._alerts[key] = (time.time(), out)
+        self._keep(key, out)
         return out
+
+    def _keep(self, key, out):
+        """Keep an answer. Answers older than the longest keep time (an hour) are dropped once there are many, so
+        places and views asked for once do not pile up for as long as the server runs."""
+        now = time.time()
+        if len(self._alerts) > 300:
+            areas = set(self.conf()["areas"])
+            kept = {k: v for k, v in list(self._alerts.items()) if k in areas or now - v[0] < 3600}
+            if len(kept) > 300:                              # still too many within the hour: the oldest go
+                for k in sorted((k for k in kept if k not in areas), key=lambda k: kept[k][0])[:len(kept) - 200]:
+                    del kept[k]
+            self._alerts = kept
+        self._alerts[key] = (now, out)
 
     async def point(self, lat, lon):
         """Weather now and for the next two days at a point, rounded to a tenth of a degree (about 10 km) before it is asked for."""
@@ -152,7 +167,7 @@ class Weather:
             return hit[1]
         if self.conf()["forecast"] == "nws":
             out = await self._point_nws(lat, lon)
-            self._alerts[key] = (time.time(), out)
+            self._keep(key, out)
             return out
         url = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s&current=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,"
                "wind_speed_10m,wind_direction_10m,wind_gusts_10m&hourly=temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m,weather_code"
@@ -162,7 +177,7 @@ class Weather:
         except Exception as e:
             raise WeatherError("The forecast could not be fetched: %s" % e)
         out = {"lat": lat, "lon": lon, "current": d.get("current"), "hourly": d.get("hourly"), "daily": d.get("daily"), "zone": d.get("timezone"), "t": time.time(), "source": "Open-Meteo"}
-        self._alerts[key] = (time.time(), out)
+        self._keep(key, out)
         return out
 
     async def soon(self, lat, lon):
@@ -188,7 +203,7 @@ class Weather:
         wet = [s for s in steps if (s["mm"] or 0) >= WET_MM]
         out = {"lat": lat, "lon": lon, "t": now, "steps": steps, "wet_now": bool(steps) and (steps[0]["mm"] or 0) >= WET_MM,
                "starts": wet[0]["t"] if wet else None, "most_mm": max([s["mm"] or 0 for s in steps] or [0]), "source": "Open-Meteo"}
-        self._alerts[key] = (now, out)
+        self._keep(key, out)
         return out
 
     def solar(self, lat, lon):
@@ -209,7 +224,7 @@ class Weather:
             raise WeatherError("The forecast could not be fetched: %s" % (str(e)[:120]))
         out = {"lat": lat, "lon": lon, "zone": d.get("timezone"), "source": "Open-Meteo", "t": time.time(),
                "days": [{"date": dt, "mj_m2": mj, "sunrise": rise, "sunset": set_} for dt, mj, rise, set_ in zip(day["time"], day["shortwave_radiation_sum"], day.get("sunrise") or [], day.get("sunset") or [])]}
-        self._alerts[key] = (time.time(), out)
+        self._keep(key, out)
         return out
 
     SKY = {0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast", 45: "Fog", 48: "Freezing fog", 51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle",
@@ -256,7 +271,7 @@ class Weather:
                              "humidity": col("relative_humidity_2m", i)})
             zone, source = d.get("timezone"), "Open-Meteo"
         out = {"lat": lat, "lon": lon, "zone": zone, "source": source, "t": time.time(), "hours": rows}
-        self._alerts[key] = (time.time(), out)
+        self._keep(key, out)
         return out
 
     async def _point_nws(self, lat, lon):
@@ -310,12 +325,12 @@ class Weather:
             if f.get("geometry"):
                 feats.append({"type": "Feature", "geometry": f["geometry"], "properties": {"name": p.get("IncidentName"), "acres": p.get("IncidentSize"), "contained": p.get("PercentContained"), "color": "#ea580c"}})
         out = {"type": "FeatureCollection", "features": feats}
-        self._alerts["fires"] = (time.time(), out)
+        self._keep("fires", out)
         return out
 
     async def alerts(self):
         """The warnings in force for the chosen areas (US National Weather Service), worst first."""
-        out, problems, now = [], [], time.time()
+        out, problems, failed, now = [], [], [], time.time()
         for area in self.conf()["areas"]:
             hit = self._alerts.get(area)
             if not hit or now - hit[0] > KEEP_S:
@@ -330,8 +345,22 @@ class Weather:
                     hit = self._alerts[area] = (now, rows)
                 except Exception as e:
                     problems.append("%s: %s" % (area, e))
-                    hit = hit or (0, [])
+                    failed.append({"area": area, "reason": str(e), "since": hit[0] if hit else None})
+                    # the last list is shown, without the warnings that have ended since it was fetched
+                    hit = (hit[0], [r for r in hit[1] if not _ended(r.get("ends"), now)]) if hit else (0, [])
             out += hit[1]
         order = {"Extreme": 0, "Severe": 1, "Moderate": 2, "Minor": 3}
         out.sort(key=lambda a: order.get(a["severity"], 4))
-        return {"alerts": out, "problems": problems, "t": now}
+        return {"alerts": out, "problems": problems, "failed": failed, "t": now}
+
+
+def _ended(iso, now):
+    """Whether a warning's end time (ISO 8601, as the National Weather Service gives it) is past. No time: not ended."""
+    if not iso:
+        return False
+    try:
+        import datetime as dt
+        d = dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        return (d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)).timestamp() < now
+    except ValueError:
+        return False

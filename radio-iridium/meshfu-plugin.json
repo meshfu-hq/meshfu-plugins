@@ -28,7 +28,7 @@
      "min": 0,
      "max": 1440,
      "default": 0,
-     "hint": "0: only when you check by hand. Each check costs airtime with some plans."
+     "hint": "0: only when you check manually. Each check uses one credit when a satellite answers. The shortest interval is 5 minutes."
     }
    ]
   }

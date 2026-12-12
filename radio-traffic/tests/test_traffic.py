@@ -125,12 +125,10 @@ def test_meshcom_a_call_sign_switches_sending_on():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
     node = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); node.bind(("127.0.0.1", 0)); node.settimeout(5)
     events = []
-    d = M.MeshComDriver("meshcom:udp:%d" % port, lambda ev, data=None: events.append((ev, data)), {"call": "w1aw-7", "node_port": node.getsockname()[1]})
+    d = M.MeshComDriver("meshcom:udp:%d" % port, lambda ev, data=None: events.append((ev, data)), {"call": "w1aw-7", "node": "127.0.0.1", "node_port": node.getsockname()[1]})
     d.start()
     try:
         assert "direct" in d.capabilities and d.me["id"] == "W1AW-7"
-        with pytest.raises(RadioError):
-            d.send_text("before the node has spoken")                       # its address is not known yet
         node.sendto(json.dumps({"type": "msg", "src": "AB1CDE-7", "dst": "W1AW-7", "msg": "for you"}).encode(), ("127.0.0.1", port))
         end = time.time() + 5
         while time.time() < end and not facts(events, "message"):
@@ -339,3 +337,76 @@ def test_a_ship_says_where_it_is_going():
     n = len(said)
     d.tell(*T.ship_rows({"ships": [{"mmsi": 244000000, "lat": 51.9, "lon": 4.1, "shipname": "TEST", "destination": "ROTTERDAM"}]})[0])
     assert not any(f.get("voyage") for p in said[n:] for f in p["facts"])              # said once, not at every sighting
+
+
+def test_failures_wait_at_least_the_services_interval_and_a_refused_key_stops_the_asking(monkeypatch):
+    import urllib.error, io
+    d = _online(T.AdsbDriver, "adsb:online:adsb.lol")                              # no key: at most once in 180 s
+    d.set_position(42.36, -71.06)
+    d.alive, asked, slept, states = True, [], [], []
+    answers = [urllib.error.HTTPError("u", 503, "Unavailable", {}, io.BytesIO(b"")), urllib.error.URLError("timed out"), ValueError("not JSON")]
+    def fail(req, timeout=0):
+        asked.append(req)
+        raise answers[len(asked) - 1]
+    monkeypatch.setattr(T.urllib.request, "urlopen", fail)
+    def nap(s):
+        slept.append(s)
+        d.alive = len(slept) < 3
+    monkeypatch.setattr(d, "_sleep", nap)
+    monkeypatch.setattr(d, "set_state", lambda st, err="": states.append((st, err)))
+    d.online(T.aircraft_rows)
+    assert slept == [180, 360, 720] and len(asked) == 3 and all(st == "error" for st, _ in states)    # never sooner than allowed, then longer
+    d = _online(T.AdsbDriver, "adsb:online:adsb.lol", key="k", tier="free")
+    d.set_position(42.36, -71.06)
+    d.alive, asked, slept, states = True, [], [], []
+    def refuse(req, timeout=0):
+        asked.append(req)
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(b""))
+    monkeypatch.setattr(T.urllib.request, "urlopen", refuse)
+    def nap2(s):
+        slept.append(s)
+        d.alive = len(slept) < 5
+    monkeypatch.setattr(d, "_sleep", nap2)
+    monkeypatch.setattr(d, "set_state", lambda st, err="": states.append((st, err)))
+    d.online(T.aircraft_rows)
+    assert len(asked) == 1 and len(slept) == 5 and states[-1][0] == "error" and "refused the key" in states[-1][1] and "stops asking" in states[-1][1]
+
+
+class _QuietSocket:
+    """A TCP connection whose read timeout is a tenth of a second instead of two minutes."""
+    def __init__(self, s):
+        self.s = s
+    def settimeout(self, t):
+        self.s.settimeout(0.1)
+    def __getattr__(self, name):
+        return getattr(self.s, name)
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        self.s.close()
+
+
+def test_a_quiet_source_is_not_an_error_and_a_garbled_line_is_skipped(monkeypatch):
+    srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+    def serve():
+        c, _ = srv.accept()
+        time.sleep(0.6)                                                             # quiet for several read timeouts
+        c.sendall(b"MSG,3,1,1,ABC123,1,,,,,,35000,,,37.5x,-122.1,,,,,,0\n")         # a garbled latitude
+        c.sendall(b"MSG,3,1,1,ABC123,1,,,,,,35000,,,37.5,-122.1,,,,,,0\n")
+        time.sleep(2); c.close()
+    threading.Thread(target=serve, daemon=True).start()
+    real = socket.create_connection
+    monkeypatch.setattr(T.socket, "create_connection", lambda addr, timeout=None: _QuietSocket(real(addr, timeout)))
+    ev = []
+    d = T.AdsbDriver("adsb:sbs:127.0.0.1:%d" % srv.getsockname()[1], lambda kind, data=None: ev.append((kind, data)), {})
+    d.kind, d.addr = d.parse(d.conn)
+    d.alive, d.last, d.named = True, {}, {}
+    t = threading.Thread(target=lambda: d.read(), daemon=True)
+    t.start()
+    end = time.time() + 5
+    while time.time() < end and not facts(ev, "position"):
+        time.sleep(0.05)
+    d.alive = False
+    srv.close()
+    assert [(p["lat"], p["lon"]) for p in facts(ev, "position")] == [(37.5, -122.1)]
+    assert not [x for k, x in ev if k == "status" and x["state"] == "error"]

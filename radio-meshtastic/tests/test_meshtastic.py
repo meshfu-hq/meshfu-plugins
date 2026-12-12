@@ -139,9 +139,19 @@ def test_the_meshfu_channel_is_offered_never_in_slot_0_and_shares_no_position(mo
     out = d.set_channel(1, "MeshFu", b64)
     one = next(c for c in out if c["index"] == 1)
     assert one["used"] and one["name"] == "MeshFu" and one["key_b64"] == b64 and one["precision"] == 0 and not one["private"]
-    # any other new channel keeps the usual default
+    # any other new channel shares no position either until the person chooses a precision (options that turn something on start off)
     out = d.set_channel(2, "Team", base64.b64encode(b"\x07" * 16).decode())
-    assert next(c for c in out if c["index"] == 2)["precision"] == MD.MeshtasticDriver.DEFAULT_PRECISION
+    assert next(c for c in out if c["index"] == 2)["precision"] == 0
+    # a channel already in use keeps what it is set to when edited without a precision
+    node.channels[2].settings.module_settings.position_precision = 13
+    out = d.set_channel(2, "Team", base64.b64encode(b"\x07" * 16).decode())
+    assert next(c for c in out if c["index"] == 2)["precision"] == 13
+
+
+def test_the_time_zone_hint_says_what_it_is_for_and_its_format():
+    from mfdrv_meshtastic import meshtastic_settings as S
+    h = S.HINTS["device.tzdef"]
+    assert "clock on the radio's screen" in h and "EST5EDT,M3.2.0,M11.1.0" in h
 
 
 # ---- contact links: the QR code the phone apps show for "Share contact" (https://meshtastic.org/v/#...)
@@ -243,7 +253,7 @@ def test_sends_keep_to_the_radios_own_pace(monkeypatch):
     d._pace("waypoint")
     with pytest.raises(RadioError) as e:
         d._pace("waypoint")
-    assert str(e.value) == "The radio takes one waypoint every 10 seconds. Try again in 11 seconds."
+    assert str(e.value) == "The radio accepts one waypoint every 10 seconds. Try again in 11 seconds."
     clock[0] += 10.6
     d._pace("waypoint")                                                                 # and again once the time has passed
     d._pace("trace")

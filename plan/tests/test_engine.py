@@ -20,6 +20,11 @@ def test_squares_for_an_area():
     assert E.tiles_around(42.5, -72.5, 10) == ["W75_N40.rd5"]
     assert len(E.tiles_around(45.0, -75.0, 250)) == 4
     assert all(t.endswith(".rd5") for t in E.tiles_around(0.1, 179.9, 100))     # across the date line
+    # wider than a square: every square in between is there, not only the ones under nine sample points
+    wide = set(E.tiles_around(44.5, -75.1, 500))
+    assert {"W75_N40.rd5", "W75_N45.rd5", "W85_N40.rd5", "W70_N45.rd5"} <= wide
+    assert {"W75_N45.rd5", "W80_N45.rd5", "W70_N45.rd5", "W65_N45.rd5"} <= set(E.tiles_around(44.5, -72.5, 1000))
+    assert {"W180_N0.rd5", "E175_N0.rd5"} <= set(E.tiles_around(0.1, 179.9, 100))
 
 
 def _zip(path, files):

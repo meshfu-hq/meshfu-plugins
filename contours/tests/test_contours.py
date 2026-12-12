@@ -176,3 +176,45 @@ def test_datasets_from_the_catalog_and_the_frozen_list(tmp_path):
     with pytest.raises(S.ContourError):
         co.offered(fresh=True)
     assert [r["code"] for r in co.offered()] == ["us-vt"]                 # a failure is not kept: the last good list still is
+
+
+def test_a_fetch_that_cannot_read_the_list_ends_as_failed(client):
+    """The list of datasets can't be read when the fetch starts (no internet): the job says failed, it does not stay at
+    "downloading" (which would keep the button disabled and refuse every later fetch)."""
+    import time
+    co = client.app.state.phost.ctxs["contours"].contours
+
+    def no_list(fresh=False):
+        raise OSError("network is unreachable")
+    co.offered = no_list
+    assert client.post("/api/contours/get", json={"code": "us-vt"}, headers=H).status_code == 200
+    end = time.time() + 5
+    while client.get("/api/contours", headers=H).json()["job"]["step"] == "downloading" and time.time() < end:
+        time.sleep(0.05)
+    job = client.get("/api/contours", headers=H).json()["job"]
+    assert job["step"] == "failed" and "unreachable" in job["error"]
+    assert client.post("/api/contours/get", json={"code": "us-vt"}, headers=H).status_code == 200      # not refused as "still being fetched"
+
+
+def test_damaged_files_and_archives_in_use(client, tmp_path):
+    f = tmp_path / "us-vt-contours.pmtiles"
+    pmtiles(str(f), {(13, 2434, 2963): b"vt-tile", (13, 2440, 2963): b"border-tile"})
+    whole = f.read_bytes()
+    r = client.put("/api/contours/file?code=us-vt", content=whole[:-4], headers=H)                     # a copy cut short
+    assert r.status_code == 400 and "incomplete" in r.json()["detail"]
+    assert client.put("/api/contours/file?code=../x", content=whole, headers=H).status_code == 400     # the code is checked before the body is kept
+    assert client.put("/api/contours/file?code=us-vt", content=whole, headers=H).status_code == 200
+    co = client.app.state.phost.ctxs["contours"].contours
+    vt = co.open["us-vt"]
+    g = tmp_path / "us-nh-contours.pmtiles"
+    pmtiles(str(g), {(13, 2445, 2963): b"nh-tile"}, bounds=(-72.6, 42.6, -70.6, 45.4))
+    assert client.put("/api/contours/file?code=us-nh", content=g.read_bytes(), headers=H).status_code == 200
+    assert co.open["us-vt"] is vt and os.fstat(vt.fd)                     # an unchanged file keeps its open archive: reads under way go on
+    # a damaged archive sorting first does not stop the states after it from answering
+    class Broken:
+        bounds, tcomp = [-180.0, -85.0, 180.0, 85.0], 1
+
+        def tile(self, z, x, y):
+            raise IndexError("index out of range")
+    co.open = {"aa-x": Broken(), **co.open}
+    assert client.get("/api/layers/contours.lines/13/2434/2963", headers=H).content == b"vt-tile"

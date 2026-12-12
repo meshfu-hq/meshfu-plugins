@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Games plugin's pane: tic-tac-toe, checkers and chess against another node. It reaches MeshFu only through
   // `meshfu`, the page interface (version 2).
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy } from 'svelte'
   import { sorter } from '../../lib/sorting.svelte'
   import SortPick from '../../lib/SortPick.svelte'
   let { meshfu }: { meshfu: any } = $props()
@@ -15,8 +15,9 @@
   const nameOf = (radio: string, id: string) => { const n = (nodesBy[radio] || []).find((x: any) => x.node_id === id); return n?.nickname || n?.long_name || n?.short_name || id }
   const nodeName = nameOf
   async function nodesFor(radio: string) { if (radio && !nodesBy[radio]) nodesBy[radio] = await meshfu.get('nodes', { radio }).catch(() => []) }
+  const off = meshfu.on('changed', () => { tick++ })          // taken away when the pane closes
+  onDestroy(() => { if (typeof off === 'function') off() })
   onMount(async () => {
-    meshfu.on('changed', () => { tick++ })
     offered = (await api('/api/games').catch(() => ({ kinds: [] }))).kinds
     if (offered.length) kind = offered[0] as any
     allRadios = await meshfu.get('radios').catch(() => [])
@@ -121,7 +122,7 @@
     {:else}
       <h3><button class="nl" translate="no" onclick={() => meshfu.open({ node: { radio: g.radio_id, id: g.peer } })}>{nameOf(g.radio_id, g.peer)}</button> <span class="small soft">· {allRadios.find((r: any) => r.id === g.radio_id)?.label || g.radio_id}{#if g.side} · <span>{`you play ${SIDE[kind][g.side]}`}</span>{/if}</span></h3>
       {#if g.status === 'invited_in'}
-        <p>{who(g)} invites you to a game.</p>
+        <p>{`${who(g)} invites you to a game.`}</p>
         {#if can}<div class="row wrap">
           {#if kind === 'chess'}<button class="primary" disabled={busy} onclick={() => act(g.id, 'accept', { side: 'w' })}>Accept as White</button><button disabled={busy} onclick={() => act(g.id, 'accept', { side: 'b' })}>Accept as Black</button>
           {:else if kind === 'checkers'}<button class="primary" disabled={busy} onclick={() => act(g.id, 'accept', { side: 'b' })}>Accept as Dark (moves first)</button><button disabled={busy} onclick={() => act(g.id, 'accept', { side: 'w' })}>Accept as Light</button>
@@ -134,7 +135,7 @@
         <p class="state" aria-live="polite">
           {#if g.status === 'over'}<strong>{outcome(g) || 'Finished.'}</strong>
           {:else if g.my_turn}<strong>Your move.</strong>{#if g.check} You are in check.{/if}
-          {:else}Waiting for {who(g)}.{#if g.check} They are in check.{/if}{/if}
+          {:else}<span>{`Waiting for ${who(g)}.`}</span>{#if g.check} <span>They are in check.</span>{/if}{/if}
           {#if g.note}<span class="soft"> {g.note}</span>{/if}
         </p>
         <div class="board {kind}" style="--n:{size}" role="grid" aria-label="Board">

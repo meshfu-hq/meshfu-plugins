@@ -16,7 +16,7 @@
  ],
  "protocols": {
   "email": {
-   "name": "Email (a mailbox)",
+   "name": "Email (IMAP/SMTP mailbox)",
    "prefix": "em",
    "module": "mfdrv_email.email_driver",
    "class": "EmailDriver",
@@ -70,7 +70,7 @@
      "label": "Mailbox password",
      "kind": "secret",
      "section": "Sending",
-     "hint": "An app password where the provider offers one. Kept sealed on this server."
+     "hint": "Use an app password if your provider offers one. Stored encrypted on this server."
     },
     {
      "key": "imap_host",

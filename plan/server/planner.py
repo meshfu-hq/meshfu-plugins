@@ -23,6 +23,7 @@ import asyncio, gzip, json, mimetypes, os, re, urllib.error, urllib.parse, urlli
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ /\-]*$")
 DEFAULT_PROFILES = ["trekking", "hiking-mountain", "fastbike", "shortest", "car-fast", "car-eco", "moped", "river"]
 RASTER = ("xyz", "wms", "mbtiles", "pmtiles", "geotiff", "raster")
+PRINTS = re.compile(r"api/(route-print|print)")              # what makes the print worker draw a map (operators only)
 HASH_KEYS = ("lonlats", "profile", "alternativeidx", "nogos", "polylines", "polygons", "pois", "straight")
 
 
@@ -165,13 +166,13 @@ class Planner:
                     return r.status, r.headers.get("Content-Type") or "application/octet-stream", body
             except urllib.error.HTTPError as e:
                 return e.code, e.headers.get("Content-Type") or "text/plain", e.read(1024 ** 2)
-            except (OSError, ValueError) as e:
+            except Exception as e:                  # MeshFu's routed connection says "could not connect" as a RuntimeError, not an OSError
                 raise PlannerError("The server behind the planner did not answer (%s)." % (str(e)[:80] or e.__class__.__name__), 502)
         return await asyncio.get_running_loop().run_in_executor(None, job)
 
     async def route(self, path, query, data=None, content_type=None):
         if not self.cfg.router:
-            raise PlannerError("No routing server is configured (MESHFU_ROUTER).", 503)
+            raise PlannerError("No routing server is set up: add one in Settings, Server (MESHFU_ROUTER).", 503)
         if not re.fullmatch(r"brouter(/[A-Za-z0-9_\-]{1,40}){0,2}", path or ""):
             raise PlannerError("Not found.", 404)
         return await self._pass("%s/%s%s" % (self.cfg.router.rstrip("/"), path, ("?" + query) if query else ""), data, content_type)
@@ -190,7 +191,7 @@ class Planner:
     async def printer(self, path, data=None, content_type=None):
         """The planner's own "print this route" button, passed to the map print worker."""
         if not self.cfg.printer:
-            raise PlannerError("No print service is configured on this server (MESHFU_PRINTER).", 503)
+            raise PlannerError("No print service is set up: add one in Settings, Server (MESHFU_PRINTER).", 503)
         if not re.fullmatch(r"api/(route-plan|route-print|print)|api/job/[A-Za-z0-9_\-]{1,64}|maps/[A-Za-z0-9][A-Za-z0-9._ \-]{0,120}\.pdf", path or ""):
             raise PlannerError("Not found.", 404)
         return await self._pass("%s/%s" % (self.cfg.printer.rstrip("/"), urllib.parse.quote(path)), data, content_type, timeout=120)

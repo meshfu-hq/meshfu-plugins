@@ -30,7 +30,7 @@
     const now = f.t || Date.now() / 1000
     if (trip.last) {
       const m = meshfu.distance(trip.last, f), dt = now - trip.last.t
-      if (m < 15) return                               // standing still, or the position only wandering
+      if (m < 15) { trip.last.t = now; return }        // standing still (or the position only wandering): the stop is not moving time
       if (dt > 0 && dt < 900 && m / dt < 70) { trip.m += m; trip.s += dt }      // a jump or a long gap is not counted
     }
     trip.last = { lat: f.lat, lon: f.lon, t: now }

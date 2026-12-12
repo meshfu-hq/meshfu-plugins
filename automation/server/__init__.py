@@ -19,8 +19,8 @@ What keeps this from becoming a nuisance on the air:
     feature (MECP reports, bulletin board commands, game moves);
   - an answer to a message goes to its sender directly, never back onto a channel;
   - a message may only be sent to a private channel or to one node, never onto an open channel;
-  - each rule rests at least a minute after it fired (longer if set), and everything sent goes through the radio's
-    airtime gate as automatic traffic;
+  - each rule rests at least a minute after it fired (longer if set); a rule about nodes rests for each node and fires
+    at most 5 times within its rest in all; everything sent goes through the radio's airtime gate as automatic traffic;
   - while MeshFu is dark nothing is sent and nothing is notified.
 
 A text may hold variables, {node} or <node>, from the one list every message MeshFu fills in uses (the core's
@@ -34,7 +34,7 @@ automation.areas, automation.add_area, automation.add_rules, automation.addresse
 Uses only ctx (interface version 2): what it hears and does follows its grants; notifications reach outside through
 connections MeshFu opens and checks (ctx.routed, network:connect); addresses are sealed for this plugin alone.
 """
-import asyncio, json, math, re, secrets, time
+import asyncio, json, math, re, secrets, threading, time
 
 from fastapi import Body, HTTPException
 
@@ -43,6 +43,9 @@ ONE_NODE = ("enter", "leave", "battery", "reading")       # rules that may watch
 THEN = ("reply", "send", "alert", "notify")
 DEFAULTS = {"rules": [], "areas": [], "notify": []}
 MAX_RULES, MAX_AREAS, MAX_NOTIFY, MIN_REST_S, READ_EVERY_S = 40, 30, 8, 60, 60
+PER_NODE = ("new_node", "enter", "leave", "battery", "reading")   # rules about a node rest per node: each node's own event fires once
+RULE_BURST = 5          # and a rule about every node fires at most this many times within its rest, whatever the number of nodes
+BATTERY_REARM, READING_REARM, AREA_BAND = 3, 0.05, (20, 0.10)  # a value must get this far back (points; share of the value) before it counts again; an area is left only beyond the radius + max(20 m, 10 %)
 NOT_OURS = re.compile(r"^(MECP/|BB( |$)|CHESS |CHECKERS |invite(_accepted|_rejected)?\b|left_game$|playAgain|[XO]:[0-8]$)", re.I)
 
 
@@ -67,7 +70,8 @@ class Automation:
     def __init__(self, ctx, notifier=None):
         self.ctx, self._notifier = ctx, notifier
         self._loop, self._fired, self._inside, self._known, self._battery = None, {}, {}, None, {}
-        self._readings, self._read_since, self._reader = {}, 0.0, None
+        self._readings, self._read_since, self._reader, self._burst = {}, 0.0, None, {}
+        self._conf_lock = threading.RLock()         # rules, areas and addresses are one stored value: changes from page requests and other plugins take turns
         self.log = []                               # the last things done: [{t, rule, what}]
         self.running = False
         db = self.db = ctx.db()
@@ -113,7 +117,8 @@ class Automation:
 
     # ---- settings
     def conf(self):
-        row = self.db.execute("SELECT value FROM kv WHERE key='conf'").fetchone()
+        with self._conf_lock:
+            row = self.db.execute("SELECT value FROM kv WHERE key='conf'").fetchone()
         c = dict(DEFAULTS, **(json.loads(row[0]) if row else {}))
         return {"rules": list(c["rules"]), "areas": list(c["areas"]), "notify": list(c["notify"])}
 
@@ -207,6 +212,10 @@ class Automation:
 
     def save(self, body):
         """Take the whole of rules, areas or notification addresses, whichever are given."""
+        with self._conf_lock:
+            return self._save(body)
+
+    def _save(self, body):
         c = self.conf()
         if "areas" in body:
             areas = []
@@ -268,6 +277,8 @@ class Automation:
             elif kind == "node" and radio_id:
                 self._node(radio_id, data, new)
             elif kind == "alert":
+                if str(data.get("key") or "").startswith("plugin|automation|"):
+                    return                                  # an alert one of these rules raised is not the server's: a rule would notify of another rule's alert
                 self._match("alert", data.get("radio"), {"node": "", "id": data.get("node_id") or "", "text": "%s: %s" % (data.get("title"), data.get("text"))}, alert=True)
         except Exception:
             pass
@@ -280,6 +291,8 @@ class Automation:
         text = (m.get("text") or "").strip()
         if m.get("direction") != "rx" or m.get("emoji") or m.get("relay") or not text or NOT_OURS.match(text) or not m.get("from_id"):
             return
+        if m["from_id"] in {r.get("me") for r in self._radios() if r.get("me")}:
+            return                                      # sent by another radio of this server: two radios on one mesh would answer each other
         self._match("message", radio_id, {"node": m.get("from_name") or self._name(radio_id, m["from_id"]), "id": m["from_id"], "text": text}, message=m)
 
     def _node(self, radio_id, n, new=False):
@@ -291,14 +304,19 @@ class Automation:
             self._match("new_node", radio_id, facts)
         b = n.get("battery")
         if b is not None:
-            before = self._battery.get(key)
-            self._battery[key] = b
             for r in self._rules("battery", radio_id, nid):
-                if b <= r["when"]["below"] and (before is None or before > r["when"]["below"]):
-                    self._fire(r, radio_id, dict(facts, battery="%d%%" % round(b)))
+                k, below = (r["id"],) + key, r["when"]["below"]
+                if b <= below:                          # low: said once, until the level is back a few points above (a level going 20, 21, 20... is one event)
+                    if not self._battery.get(k):
+                        self._battery[k] = True
+                        self._fire(r, radio_id, dict(facts, battery="%d%%" % round(b)))
+                elif b >= below + BATTERY_REARM:
+                    self._battery[k] = False
         if n.get("lat") is not None and n.get("lon") is not None:
             for a in self.conf()["areas"]:
-                inside, was = meters(n["lat"], n["lon"], a["lat"], a["lon"]) <= a["radius_m"], self._inside.get((key, a["id"]))
+                d, was = meters(n["lat"], n["lon"], a["lat"], a["lon"]), self._inside.get((key, a["id"]))
+                # a position wandering across the edge is not coming and going: between the radius and the band past it, nothing changes
+                inside = True if d <= a["radius_m"] else False if (was is None or d > a["radius_m"] + max(AREA_BAND[0], AREA_BAND[1] * a["radius_m"])) else was
                 self._inside[(key, a["id"])] = inside
                 if was is None or was == inside:
                     continue                            # the first position only says where it is; a change is the event
@@ -333,11 +351,16 @@ class Automation:
                 w = r["when"]
                 if row["key"] != w["key"] or (w.get("radio") and w["radio"] != row["radio_id"]) or (w.get("node") and w["node"] != row["node_id"]):
                     continue
+                m = abs(w["value"]) * READING_REARM     # back by this much before a new crossing counts (a reading going 25.1, 24.9, 25.1... is one event)
                 past = (lambda v: v < w["value"]) if w["op"] == "below" else (lambda v: v > w["value"])
+                back = (lambda v: v >= w["value"] + m) if w["op"] == "below" else (lambda v: v <= w["value"] - m)
                 k = (r["id"], row["radio_id"], row["node_id"])
-                before = self._readings.get(k)
-                self._readings[k] = row["value"]
-                if past(row["value"]) and (before is None or not past(before)):
+                was = self._readings.get(k)
+                if back(row["value"]):
+                    self._readings[k] = False
+                elif past(row["value"]):
+                    self._readings[k] = True
+                if past(row["value"]) and not was:
                     if row["radio_id"] not in names:
                         try:
                             names[row["radio_id"]] = {n["node_id"]: n for n in self.ctx.nodes(row["radio_id"])}
@@ -354,21 +377,23 @@ class Automation:
 
     def add_area(self, name, lat, lon, radius_m):
         """Add one area; returns it (with its identifier)."""
-        c = self.conf()
-        if len(c["areas"]) >= MAX_AREAS:
-            raise AutomationError("There are already %d areas, the most there may be." % MAX_AREAS)
-        before = {a["id"] for a in c["areas"]}
-        out = self.save({"areas": c["areas"] + [{"name": name, "lat": lat, "lon": lon, "radius_m": radius_m}]})
+        with self._conf_lock:
+            c = self.conf()
+            if len(c["areas"]) >= MAX_AREAS:
+                raise AutomationError("There are already %d areas, the most there may be." % MAX_AREAS)
+            before = {a["id"] for a in c["areas"]}
+            out = self.save({"areas": c["areas"] + [{"name": name, "lat": lat, "lon": lon, "radius_m": radius_m}]})
         return next(a for a in out["areas"] if a["id"] not in before)
 
     def add_rules(self, rules, by=""):
         """Add rules made ready by another plugin (each checked as one made on the page); returns their identifiers."""
-        c = self.conf()
-        made = [self._rule(dict(r, id=""), c["areas"], c["notify"]) for r in (rules or [])[:10]]
-        if len(c["rules"]) + len(made) > MAX_RULES:
-            raise AutomationError("There are already %d rules, the most there may be." % len(c["rules"]))
-        c["rules"] += made
-        self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
+        with self._conf_lock:
+            c = self.conf()
+            made = [self._rule(dict(r, id=""), c["areas"], c["notify"]) for r in (rules or [])[:10]]
+            if len(c["rules"]) + len(made) > MAX_RULES:
+                raise AutomationError("There may be at most %d rules, and there are already %d." % (MAX_RULES, len(c["rules"])))
+            c["rules"] += made
+            self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
         self.ctx.audit("automation rules added: " + ", ".join(r["name"] for r in made), by or None)
         return [r["id"] for r in made]
 
@@ -400,10 +425,21 @@ class Automation:
     def _fire(self, r, radio_id, facts, message=None):
         if r["when"].get("who") == "ours" and r["when"]["type"] != "message" and not facts.get("ours", True):
             return
-        now = time.time()
-        if now - self._fired.get(r["id"], 0) < max(MIN_REST_S, r["rest_s"]):
+        now, rest = time.time(), max(MIN_REST_S, r["rest_s"])
+        # a rule about nodes rests per node, so a second node's event inside the rest is not lost while the same node
+        # cannot set it off again; on top, the rule as a whole fires at most RULE_BURST times within its rest (a rule
+        # about every node cannot burst when many nodes move at once). Message and alert rules rest as a whole.
+        per_node = r["when"]["type"] in PER_NODE and facts.get("id")
+        key = (r["id"], radio_id, facts["id"]) if per_node else r["id"]
+        if now - self._fired.get(key, 0) < rest:
             return
-        self._fired[r["id"]] = now
+        recent = [t for t in self._burst.get(r["id"], ()) if now - t < rest]
+        if len(recent) >= (RULE_BURST if per_node else 1):
+            self._burst[r["id"]] = recent
+            return
+        self._fired[key], self._burst[r["id"]] = now, recent + [now]
+        if len(self._fired) > 5000:                     # forget rests long over (one entry per rule and node)
+            self._fired = {k: t for k, t in self._fired.items() if now - t < 86400}
         words = {k: v for k, v in dict(facts, time=time.strftime("%H:%M")).items() if k != "ours" and v not in (None, "")}
         template, mid = r["then"]["text"], (message or {}).get("id")
         try:

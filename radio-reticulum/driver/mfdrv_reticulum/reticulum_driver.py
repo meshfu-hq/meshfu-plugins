@@ -4,8 +4,8 @@ MeshFu does not load Reticulum itself. Each Reticulum radio is a Loom, which thi
 or reaches where it already runs, and speaks to over Loom's HTTP API and its live events.
 
 Written:
-  loom:                  MeshFu starts a Loom for this radio. It finds other nodes on the local network and, unless
-                         switched off in its settings, joins the public Reticulum network.
+  loom:                  MeshFu starts a Loom for this radio. It finds other nodes on the local network; it joins the
+                         public Reticulum network only when that is enabled in its settings (off for a new radio).
   rns:HOST:PORT          MeshFu starts a Loom for this radio, linked to the Reticulum node at HOST:PORT (rnsd, a
                          RadioHead) and nothing else. Radios added before Loom are written this way and keep working.
   loom:http://HOST:PORT  A Loom running elsewhere (on its own, or on a RadioHead). Options: {"token": its API token}.
@@ -67,12 +67,17 @@ class ReticulumDriver(Driver):
     extras = ("files", "file", "forget_file", "send_file", "page_nodes", "page_ask", "propagation", "set_propagation", "sync", "loom_status", "loom_endpoint", "rnx_command", "contact_location", "voice_status", "voice_call", "voice_answer", "voice_hangup", "voice_mute",
               "voicemail_list", "voicemail_delete", "voicemail_audio", "file_audio", "rooms_status", "rooms_servers", "rooms_connect", "rooms_leave", "rooms_move", "rooms_talk", "rooms_mode", "rooms_mute", "rooms_say")
     MAX_FILE = 512 * 1024                        # one file sent or kept through MeshFu (it crosses the pipe to the server in one line)
+    INLINE = 600 * 1024                          # most bytes handed back in an answer itself: an answer line over 1 MiB (the driver
+                                                 # host's limit) would end this driver; larger ones are handed over as a file (_hand_over)
+    HANDOVER_KEEP_S = 600                        # a handed-over file the server did not take away is removed after this long
 
     # ---- starting ------------------------------------------------------------------------------------------------
     def start(self):
         self.kind, target = parse_conn(self.conn)
         self.proc, self.alias, self.names, self.asked = None, {}, {}, set()
-        self.groups = []                    # Loom's groups, oldest first: MeshFu's channels for this radio
+        self.groups = []                    # Loom's groups, oldest first: MeshFu's channels for this radio (each with its "index")
+        self.group_map = RN.GroupMap(self.options.get("dir"))
+        self.copies, self.copy_lock = {}, threading.Lock()     # a group message's copies (one per member): {first hash: {"states": {hash: state}, "said"}}
         self.chat_rooms, self.room_sent = [], []       # rooms (Relay Chat) joined: channels from RN.ROOM_BASE up
         self.room_lock = threading.Lock()
         self.room_map = RN.RoomMap(self.options.get("dir"))
@@ -80,7 +85,7 @@ class ReticulumDriver(Driver):
         if self.kind == "remote":
             self.url, self.token = target, str(self.options.get("token") or "")
             if not self.token:
-                raise RadioError("Give the token of the Loom at %s (in its data folder, file api.token, or: meshfu-loom token)." % target)
+                raise RadioError("Enter the API token of the Loom at %s. It is in the file api.token in that Loom's data folder, or run: meshfu-loom token" % target)
         else:
             self.dir = self.options.get("dir")
             if not self.dir:
@@ -88,17 +93,20 @@ class ReticulumDriver(Driver):
             self.link = target
             self._launch()
         self.set_state("connecting")
-        hello = self._wait_for_api(60)
-        if not hello:
+        # the driver host allows a start 30 s: a Loom of ours still starting (a slow machine, its first run) is left to come
+        # up, and the live events below connect to it then; a Loom elsewhere that does not answer is an error
+        hello = self._wait_for_api(22)                      # (each try up to 3 s more)
+        if hello:
+            self._learn_me()
+        elif self.kind != "managed" or self.proc is None or self.proc.poll() is not None:
             raise RadioError("MeshFu Loom did not answer%s." % ("" if self.kind == "managed" else " at " + self.url))
-        self._learn_me()
         threading.Thread(target=self._events, daemon=True, name="loom-events").start()
 
     def _launch(self):
         try:
             import meshfu_loom  # noqa: F401  (only to say plainly when it is missing)
         except ImportError:
-            raise RadioError("MeshFu Loom is not installed beside MeshFu (pip install meshfu-loom, or the reticulum extra).")
+            raise RadioError("MeshFu Loom is not installed with MeshFu (pip install meshfu-loom, or the reticulum extra).")
         data = os.path.join(self.dir, "loom")
         first = not os.path.isfile(os.path.join(data, "settings.json"))
         os.makedirs(data, mode=0o700, exist_ok=True)
@@ -136,7 +144,8 @@ class ReticulumDriver(Driver):
             init.update(public=False, interfaces=[{"name": "Reticulum node", "type": "TCPClientInterface", "target_host": host,
                                                    "target_port": port, "origin": "managed"}])
         else:
-            init.update(public=True, interfaces=[{"name": "Local network", "type": "AutoInterface", "origin": "managed"}])
+            # the public network only when the person enables it (settings, Network): every option that turns something on starts off
+            init.update(public=False, interfaces=[{"name": "Local network", "type": "AutoInterface", "origin": "managed"}])
         old_id = os.path.join(self.dir, "identity")
         if os.path.isfile(old_id):                          # Loom takes it over, so the address stays the same
             with open(old_id, "rb") as fh:
@@ -257,6 +266,10 @@ class ReticulumDriver(Driver):
         elif ev == "message" and d:
             if d.get("replaces"):
                 self.alias[d["hash"]] = self.alias.get(d["replaces"], d["replaces"])
+                with self.copy_lock:                 # a copy sent again: the new one stands for the old one
+                    copies = self.copies.get(self.alias[d["hash"]])
+                    if copies is not None and d["replaces"] in copies["states"]:
+                        copies["states"][d["hash"]] = copies["states"].pop(d["replaces"])
             if d.get("dir") == "in":
                 self._incoming(d)
             else:
@@ -291,9 +304,13 @@ class ReticulumDriver(Driver):
             # a Sideband-format location from a peer: on MeshFu's map like any node's position
             fact = {"fact": "position", "node_id": d["address"], "lat": d["lat"], "lon": d["lon"], "alt": d.get("alt"),
                     "precision": 32, "source": "telemetry"}
-            facts = [{"fact": "node", "node_id": d["address"], "long_name": d.get("name") or self.names.get(d["address"])}, fact]
-            if d.get("battery") is not None:
-                facts.append({"fact": "telemetry", "node_id": d["address"], "battery_level": d["battery"]})
+            node = {"fact": "node", "node_id": d["address"], "long_name": d.get("name") or self.names.get(d["address"])}
+            facts = [node, fact]
+            if isinstance(d.get("battery"), (int, float)) and not isinstance(d["battery"], bool):
+                # as the Meshtastic driver gives telemetry: on the node, and as a reading (the store knows no "telemetry" fact,
+                # and an unknown one drops the whole packet, node and position too)
+                node["battery"] = d["battery"]
+                facts.append({"fact": "metric", "node_id": d["address"], "values": {"battery": d["battery"]}})
             self.emit("packet", {"t": time.time(), "dir": "rx", "src": d["address"], "dst": self.me.get("id"), "kind": "position", "facts": facts})
             if d["address"] in self.asked:
                 self.asked.discard(d["address"])
@@ -313,6 +330,13 @@ class ReticulumDriver(Driver):
             reply_to, emoji = d.get("reply_to"), False
         msg = {"fact": "message", "direction": "rx", "peer": peer, "from_id": peer, "from_name": self.names.get(peer), "text": text,
                "reply_to": reply_to, "emoji": emoji}
+        if d.get("grp") and channel is None:
+            # for a group this node does not have (left, or not kept by Loom): not a direct message, where a reply would go
+            # to that person alone; logged with no chat
+            self.emit("log", {"level": "info", "text": "Reticulum: a message from %s for a group this node does not have was not shown." % (self.names.get(peer) or peer[:8])})
+            self.emit("packet", {"t": time.time(), "dir": "rx", "src": peer, "dst": "^all", "channel": None, "kind": "text", "packet_id": d["hash"],
+                                 "facts": [{"fact": "node", "node_id": peer}]})
+            return
         if channel is not None:                                  # a group message: on the group's channel, not a direct one
             msg.update(peer=None, channel=channel)
         self.emit("packet", {"t": time.time(), "dir": "rx", "src": peer, "dst": self.me.get("id") if channel is None else "^all",
@@ -320,8 +344,25 @@ class ReticulumDriver(Driver):
 
     def _ack(self, h, state):
         ack = STATE_ACK.get(state)
-        if ack:
-            self.emit("packet", {"t": time.time(), "dir": "rx", "kind": "ack", "facts": [{"fact": "ack", "packet_id": self.alias.get(h, h), "ack": ack}]})
+        if not ack:
+            return
+        pid = self.alias.get(h, h)
+        with self.copy_lock:
+            copies = self.copies.get(pid)
+            if copies is not None:                   # a group message: delivered when any member has it, failed only when all copies failed
+                copies["states"][h] = state
+                states = list(copies["states"].values())
+                best = next((s for s in ("delivered", "stored") if s in states), None)
+                if best:
+                    ack = STATE_ACK[best]
+                elif all(s in ("failed", "rejected", "cancelled") for s in states):
+                    ack = STATE_ACK[states[0]]
+                else:
+                    return                           # some copies still on their way: nothing to say yet
+                if copies["said"] == ack:
+                    return
+                copies["said"] = ack
+        self.emit("packet", {"t": time.time(), "dir": "rx", "kind": "ack", "facts": [{"fact": "ack", "packet_id": pid, "ack": ack}]})
 
     # ---- rooms (Relay Chat, through Loom's Rooms plugin), as MeshFu's channels: open to anyone on the hub, so never bridged
     def _load_rooms(self):
@@ -440,21 +481,27 @@ class ReticulumDriver(Driver):
     # ---- groups, as MeshFu's channels: private (each copy is encrypted to one member), so they can be bridged
     def _load_groups(self):
         try:
-            self.groups = sorted(self._api("GET", "/api/groups")["groups"], key=lambda g: g.get("created_t") or 0)
+            groups = sorted(self._api("GET", "/api/groups")["groups"], key=lambda g: g.get("created_t") or 0)
         except RadioError:
-            pass
+            return self.groups
+        # numbers that stay: deleting a group must not move the later groups (and their history) to other channels
+        at = self.group_map.number([g["id"] for g in groups])
+        self.groups = [dict(g, index=at[g["id"]]) for g in groups if g["id"] in at]
         return self.groups
 
     def _group_index(self, gid):
-        for i, g in enumerate(self.groups if any(g["id"] == gid for g in self.groups) else self._load_groups()):
+        for g in self.groups if any(g["id"] == gid for g in self.groups) else self._load_groups():
             if g["id"] == gid:
-                return i
+                return g["index"]
         return None
 
+    def _group_at(self, index):
+        return next((g for g in self._load_groups() if index is not None and g["index"] == int(index)), None)
+
     def channels(self):
-        groups = [{"index": i, "used": True, "name": g["name"][:31], "title": "Group of %d" % len(g["members"]), "primary": False,
+        groups = [{"index": g["index"], "used": True, "name": g["name"][:31], "title": "Group of %d" % len(g["members"]), "primary": False,
                    "private": True, "key_b64": "", "fp": fingerprint(bytes.fromhex(g["id"])), "precision": g.get("loc_share") or 0}
-                  for i, g in enumerate(self._load_groups())]
+                  for g in self._load_groups()]
         rooms = [{"index": r["index"], "used": True, "name": ("#" + r["room"])[:31], "title": "Room on %s" % (r["hub_name"] or r["hub"][:8]),
                   "primary": False, "private": False, "key_b64": "", "fp": fingerprint(("rrc:" + r["key"]).encode()), "precision": 0, "room": True}
                  for r in self._load_rooms()]
@@ -465,10 +512,10 @@ class ReticulumDriver(Driver):
         themselves are made on the node page, with their members."""
         if int(index) >= RN.ROOM_BASE:
             raise RadioError("Rooms are joined and left on the node page (Rooms). Leave one here by clearing its channel.")
-        groups = self._load_groups()
-        if precision is None or not 0 <= int(index) < len(groups) or name != groups[int(index)]["name"][:31]:
-            raise RadioError("Reticulum groups are made on the node page (Messages, New group), with their members.")
-        self._api("PUT", "/api/groups/" + groups[int(index)]["id"], {"location": int(precision) if int(precision) in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32) else 0})
+        g = self._group_at(index)
+        if precision is None or not g or name != g["name"][:31]:
+            raise RadioError("Reticulum groups are created on the node page (Messages, New group), with their members.")
+        self._api("PUT", "/api/groups/" + g["id"], {"location": int(precision) if int(precision) in (10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32) else 0})
         return self.channels()
 
     def clear_channel(self, index):
@@ -477,22 +524,27 @@ class ReticulumDriver(Driver):
             self._api("POST", "/api/plugins/rooms/part", {"hub": r["hub"], "room": r["room"]})
             self._load_rooms()
             return self.channels()
-        groups = self._load_groups()
-        if not 0 <= int(index) < len(groups):
+        g = self._group_at(index)
+        if not g:
             raise RadioError("No group in that slot.")
-        self._api("DELETE", "/api/groups/" + groups[int(index)]["id"])
+        self._api("DELETE", "/api/groups/" + g["id"])
         return self.channels()
 
     def _send_group(self, index, text, reply_to=None):
-        groups = self._load_groups()
-        if index is None or not 0 <= int(index) < len(groups):
-            raise RadioError("No Reticulum group in that slot. Send to a single peer, or make a group on the node page.")
-        r = self._api("POST", "/api/groups/%s/messages" % groups[int(index)]["id"], {"text": text, "reply_to": reply_to or None})
+        g = self._group_at(index)
+        if not g:
+            raise RadioError("No Reticulum group in that slot. Send to a single peer, or create a group on the node page.")
+        r = self._api("POST", "/api/groups/%s/messages" % g["id"], {"text": text, "reply_to": reply_to or None})
         hashes = [m["hash"] for m in r["messages"]]
         if not hashes:
             raise RadioError("Nobody in that group can be reached (all blocked).")
         for h in hashes[1:]:
-            self.alias[h] = hashes[0]                # MeshFu follows the first copy's delivery
+            self.alias[h] = hashes[0]                # every copy's state lands on the one message MeshFu keeps...
+        if len(hashes) > 1:
+            with self.copy_lock:                     # ...worked out from all copies together (see _ack)
+                self.copies[hashes[0]] = {"states": {h: None for h in hashes}, "said": None}
+                while len(self.copies) > 300:
+                    self.copies.pop(next(iter(self.copies)))
         return {"packet_id": hashes[0], "from_id": self.me.get("id"), "from_name": self.me.get("name")}
 
     def _send(self, body):
@@ -539,12 +591,39 @@ class ReticulumDriver(Driver):
     def files(self):
         return [f for f in self._api("GET", "/api/files")["files"] if not f["id"].startswith("o")]     # received, not copies of ones sent
 
-    def file(self, file_id):
+    def _file_bytes(self, file_id):
         raw = self._api("GET", "/api/files/" + urllib.parse.quote(str(file_id)), raw=True)
         name = next((f["name"] for f in self._api("GET", "/api/files")["files"] if f["id"] == file_id), "file")
         if len(raw) > self.MAX_FILE * 4:
-            raise RadioError("That file is too large to pass through MeshFu; open it on the node's own page.")
-        return {"name": name, "data_b64": base64.b64encode(raw).decode()}
+            raise RadioError("That file is too large to pass through MeshFu. Open it on the node's own page.")
+        return name, raw
+
+    def _hand_over(self, data, **meta):
+        """Bytes for the server: in the answer (data_b64) when small, otherwise as a private file in this radio's own folder
+        ({"path", "size"}), which the server reads and removes. Never one answer line over the host's limit."""
+        if len(data) <= self.INLINE:
+            return dict(meta, data_b64=base64.b64encode(data).decode())
+        folder = self.options.get("dir")
+        if not folder:
+            raise RadioError("That is too large to pass through MeshFu. Open it on the node's own page.")
+        out = os.path.join(folder, "handover")
+        os.makedirs(out, mode=0o700, exist_ok=True)
+        now = time.time()
+        for n in os.listdir(out):                                # left over from earlier (the server did not take them)
+            try:
+                if now - os.path.getmtime(os.path.join(out, n)) > self.HANDOVER_KEEP_S:
+                    os.remove(os.path.join(out, n))
+            except OSError:
+                pass
+        path = os.path.join(out, secrets.token_hex(12))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        return dict(meta, path=path, size=len(data))
+
+    def file(self, file_id):
+        name, raw = self._file_bytes(file_id)
+        return self._hand_over(raw, name=name)
 
     def forget_file(self, file_id):
         self._api("DELETE", "/api/files/" + urllib.parse.quote(str(file_id)))
@@ -557,19 +636,19 @@ class ReticulumDriver(Driver):
             if not re.fullmatch(r"[0-9a-f]{16,64}", str(packet_id)):
                 raise RadioError("Not a Reticulum message.")
             file_id = "%s-%d" % (str(packet_id)[:16], int(index))
-        f = self.file(str(file_id or ""))
-        kind = RN.note_kind(f["name"])
+        name, raw = self._file_bytes(str(file_id or ""))
+        kind = RN.note_kind(name)
         if not kind:
             raise RadioError("That file is not a voice note.")
         if kind[0] == "ogg":
-            return {"type": "audio/ogg", "data_b64": f["data_b64"], "name": f["name"], "guessed": False}
+            return self._hand_over(raw, type="audio/ogg", name=name, guessed=False)
         try:
-            wav = RN.codec2_wav(base64.b64decode(f["data_b64"]), kind[1])
+            wav = RN.codec2_wav(raw, kind[1])
         except ValueError:
             raise RadioError("This voice note uses Codec2 at %s, which cannot be played here. Download it instead." % kind[1])
         except ImportError:
-            raise RadioError("Codec2 is not installed beside MeshFu, so voice notes can only be downloaded.")
-        return {"type": "audio/wav", "data_b64": base64.b64encode(wav).decode(), "name": f["name"].rsplit(".", 1)[0] + ".wav", "guessed": kind[2]}
+            raise RadioError("Codec2 is not installed with MeshFu, so voice notes can only be downloaded.")
+        return self._hand_over(wav, type="audio/wav", name=name.rsplit(".", 1)[0] + ".wav", guessed=kind[2])
 
     # ---- pages (Loom's pages plugin) -------------------------------------------------------------------------------
     def page_nodes(self):
@@ -788,7 +867,7 @@ class ReticulumDriver(Driver):
             raise RadioError("Invalid Reticulum address.")
         self._api("POST", "/api/telemetry/request", {"peer": node_id})
         self.asked.add(node_id)
-        return {"asked": True, "text": "Asked; Sideband answers people it allows to see its location."}
+        return {"asked": True, "text": "Position requested. Sideband answers only people it allows to see its location."}
 
     def import_contact(self, text):
         row = self._api("POST", "/api/peers", {"uri": text})
@@ -809,7 +888,7 @@ class ReticulumDriver(Driver):
             return self._api(method, "/api/plugins/voice/" + path, body, timeout=30)
         except RadioError as e:
             if "Not Found" in str(e) or "404" in str(e):
-                raise RadioError("Calls need Loom's Voice plugin. Turn it on in Loom, under Plugins.")
+                raise RadioError("Calls require Loom's Voice plugin. Enable it in Loom, under Plugins.")
             raise
 
     def voice_status(self):
@@ -844,11 +923,11 @@ class ReticulumDriver(Driver):
         return self._voice("DELETE", "voicemail/" + mid)
 
     def voicemail_audio(self, mid):
-        """For MeshFu's server only: the message's WAV, base64."""
+        """For MeshFu's server only: the message's WAV, base64; a long one as {"path", "size"} (see _hand_over)."""
         if not re.match(r"^[0-9]{10,13}-[0-9a-f]{8}$", str(mid)):
             raise RadioError("Message not found.")
-        import base64
-        return base64.b64encode(self._api("GET", "/api/plugins/voice/voicemail/%s/audio" % mid, raw=True)).decode()
+        out = self._hand_over(self._api("GET", "/api/plugins/voice/voicemail/%s/audio" % mid, raw=True))
+        return out["data_b64"] if "data_b64" in out else out
 
     # voice rooms (Partyline servers, through the Voice plugin; the sound uses the same relay as calls)
     def rooms_status(self):

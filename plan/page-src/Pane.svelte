@@ -85,7 +85,7 @@
             <button class="primary" onclick={getPlanner} disabled={working() || !!eng?.missing?.length || eng?.dark}>{working() ? 'Installing…' : 'Get the route planner'}</button></div>
           {#if eng?.missing?.length}<div class="small bad">Plan and print needs these first:<ul>{#each eng.missing as m}<li>{m}</li>{/each}</ul></div>
             <div class="row"><button onclick={allow}>Allow them…</button><span class="small soft">In the Plugin manager: Plan and print, Permissions…</span></div>{/if}
-          {#if eng?.dark}<p class="small bad">MeshFu is dark, so nothing is downloaded.</p>{/if}
+          {#if eng?.dark}<p class="small bad">MeshFu is dark, so nothing is fetched.</p>{/if}
           {#if eng?.job && eng.job.step !== 'done'}<p class="small {eng.job.step === 'failed' ? 'bad' : ''}">{eng.job.step === 'failed' ? 'It did not finish: ' + eng.job.error : eng.job.step + (eng.job.total ? ` ${Math.round((100 * eng.job.done) / eng.job.total)}% of ${mb(eng.job.total)}` : eng.job.done ? ` ${mb(eng.job.done)}` : '…')}</p>{/if}
           <p class="small soft">{eng?.credit || ''}. The programs are fixed versions, each checked before it is used.</p>
         {:else}<p class="small soft">An administrator can set it up with one press, here.</p>{/if}
@@ -96,7 +96,7 @@
       {#if admin && eng?.installed}
         <details class="small soft" style="margin:0 0 0.4em"><summary>Routing data on this server: {eng.segments.map((x: any) => x.name.replace('.rd5', '')).join(', ')} ({mb(eng.segments.reduce((a: number, x: any) => a + x.bytes, 0))})</summary>
           <div class="row" style="margin-top:0.3em"><label>Add the area around the home base to <select bind:value={km} style="width:auto"><option value={100}>100 km</option><option value={250}>250 km</option><option value={500}>500 km</option><option value={1000}>1,000 km</option></select></label>
-            <button onclick={moreArea} disabled={working()}>{working() ? 'Downloading…' : 'Add'}</button></div>
+            <button onclick={moreArea} disabled={working()}>{working() ? 'Fetching…' : 'Add'}</button></div>
           {#if eng?.job && eng.job.step !== 'done'}<p class="{eng.job.step === 'failed' ? 'bad' : ''}">{eng.job.step === 'failed' ? 'It did not finish: ' + eng.job.error : eng.job.step + (eng.job.total ? ` ${Math.round((100 * eng.job.done) / eng.job.total)}%` : '…')}</p>{/if}
           <p>{eng.credit}.</p></details>
       {/if}

@@ -36,7 +36,8 @@ def test_messages_contacts_and_the_receive_log():
     c = channel_packet({"channel_idx": 3, "text": "Alice: on my way: now", "path_len": 1}, CONTACTS)
     s.record_packet("mc1", c)
     m = s.messages("mc1", channel=3)[0]
-    assert (m["text"], m["from_name"], m["from_id"], m["hops"]) == ("on my way: now", "Alice", KEY, 1)
+    # the name at the start is what the sender wrote: shown as that name, never credited to Alice's key
+    assert (m["text"], m["from_name"], m["from_id"], m["hops"]) == ("on my way: now", "Alice", None, 1) and c["src"] is None
     assert channel_packet({"text": "no name here"}, CONTACTS)["facts"][0]["from_name"] is None
 
     r = rf_packet({"payload": "0a0b0c", "snr": -3.5, "rssi": -101, "recv_time": 5, "route_type": 1, "path": "x" * 500})
@@ -211,3 +212,31 @@ def test_a_missing_contact_on_a_radio_that_adds_contacts_by_hand():
     with pytest.raises(RadioError) as e:
         d.send_text("hello", peer="ab" * 32)
     assert str(e.value) == NO_CONTACT_MANUAL and "manually" in str(e.value)
+
+
+def test_a_repeaters_reply_to_a_command_reaches_the_command_tool():
+    import time
+    from mfdrv_meshcore import meshcore_driver as M
+    d = _driver()
+    d.me = {"id": "me"}
+    d.mc.contacts = CONTACTS
+    out = []
+    d.emit = lambda kind, data: out.append((kind, data))
+    assert d.remote_command(KEY, "ver") == "Command sent. Waiting for the reply."
+    d._on_direct({"pubkey_prefix": KEY[:12], "txt_type": 1, "text": "v1.12.0"})
+    tools = [x for k, x in out if k == "tool"]
+    assert [(t["tool"], t["node_id"], t["ok"], t["text"]) for t in tools] == [("command", KEY, True, "v1.12.0")]
+    pk = [x for k, x in out if k == "packet"]
+    assert pk and not [f for f in pk[0]["facts"] if f["fact"] == "message"]          # not shown as chat
+    d._on_direct({"pubkey_prefix": KEY[:12], "txt_type": 0, "text": "hello"})          # an ordinary message still is
+    assert [f["text"] for k, x in out if k == "packet" for f in x["facts"] if f["fact"] == "message"] == ["hello"]
+    # no reply at all: the tool is told, not left waiting
+    out.clear()
+    was, M.COMMAND_WAIT_S = M.COMMAND_WAIT_S, 0.05
+    try:
+        d.remote_command(KEY, "ver")
+        time.sleep(0.3)
+    finally:
+        M.COMMAND_WAIT_S = was
+    tools = [x for k, x in out if k == "tool"]
+    assert len(tools) == 1 and tools[0]["ok"] is False and tools[0]["node_id"] == KEY

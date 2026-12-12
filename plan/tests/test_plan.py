@@ -46,7 +46,11 @@ def client(tmp_path, monkeypatch):
 
 def test_tile_sums_and_files():
     assert tile_xy(0, 0, 1) == (1, 1) and tile_xy(85, -180, 2) == (0, 0)
-    assert len(tiles_for([8.0, 47.0, 8.1, 47.1], 10, 12)) >= 3
+    assert len(list(tiles_for([8.0, 47.0, 8.1, 47.1], 10, 12))) >= 3
+    for box, z0, z1 in (([8.0, 47.0, 8.1, 47.1], 10, 12), ([-1, -1, 1, 1], 0, 9)):
+        assert _M.tiles_count(box, z0, z1) == len(list(tiles_for(box, z0, z1)))
+    # the whole world, zooms 10 to 15: counted (and stopped at the limit) without listing a billion tiles
+    assert 20000 < _M.tiles_count([-180, -85, 180, 85], 10, 15, 20000) < 2 * 10 ** 6
     r = {"name": "A & B", "line": [[8.0, 47.0], [8.1, 47.1]], "stops": [[8.0, 47.0, "Start <1>"], [8.1, 47.1]]}
     assert "A &amp; B" in gpx(r) and 'lat="47.000000" lon="8.000000"' in gpx(r) and "Start &lt;1&gt;" in gpx(r) and "Stop 2" in kml(r)
     z = zipfile.ZipFile(io.BytesIO(tak_package("pack", {"route.kml": b"x"})))
@@ -73,6 +77,8 @@ def test_plan_save_print_and_cut_a_segment(client):
     assert client.post("/api/print/files/%s/paper" % job["file"], json={"printer": "no such printer"}, headers=H).status_code == 400
 
     assert client.post("/api/exports", json={"bounds": [8, 47, 9, 48], "minzoom": 0, "maxzoom": 16}, headers=H).status_code == 400      # far too many tiles
+    big = client.post("/api/exports", json={"bounds": [-180, -85, 180, 85], "minzoom": 10, "maxzoom": 15}, headers=H)       # refused before any list is made
+    assert big.status_code == 400 and big.json()["detail"] == "That is more than 20,000 tiles. Choose less detail or a smaller area."
     j = client.post("/api/exports", json={"bounds": [8.0, 47.0, 8.05, 47.05], "minzoom": 11, "maxzoom": 13, "name": "Hut area"}, headers=H).json()
     end = time.time() + 10
     while client.get("/api/exports/jobs/%s" % j["id"], headers=H).json()["state"] == "working" and time.time() < end:
@@ -90,10 +96,15 @@ def test_plan_save_print_and_cut_a_segment(client):
     assert raw[:15] == b"SQLite format 3"
     pack = zipfile.ZipFile(io.BytesIO(client.get("/api/exports/%s?package=tak" % files[0]["file"], headers=H).content))
     assert files[0]["file"] in pack.namelist()
+    import os
+    left = [n for root, _d, names in os.walk(client.maps.cfg.export_dir + "/..") for n in names if n.endswith(".part")]
+    assert not left                                                              # the export was renamed when whole, the TAK zip removed once sent
     rid = client.post("/api/radios", json={"protocol": "demo", "conn": "x", "options": {"period": 3600}}, headers=H).json()["id"]
     end = time.time() + 10
     while client.get("/api/radios", headers=H).json()[0]["status"]["state"] != "connected" and time.time() < end:
         time.sleep(0.05)
+    wr = client.get("/api/plan/about", headers=H).json()["waypoint_radios"]          # each radio comes with its channels, for "Share stops as waypoints on…"
+    assert wr and wr[0]["id"] == rid and wr[0]["channels"] and all(isinstance(c["index"], int) and (c["name"] or c["title"]) for c in wr[0]["channels"])
     assert client.post("/api/routes/%d/send" % r["id"], json={"radio": rid, "channel": 1, "gap": 0.01}, headers=H).json() == {"stops": 2, "more": 0}
     end = time.time() + 5
     while len(client.get("/api/waypoints", headers=H).json()) < 2 and time.time() < end:
@@ -138,3 +149,23 @@ def test_services_changed_in_settings_reach_plan_at_once(tmp_path):
         time.sleep(1.1)
         a = c.get("/api/plan/about", headers=H).json()
         assert not a["router"] and not a["printer"]
+
+
+def test_without_optional_grants_nothing_is_refused_quietly(tmp_path):
+    """places:read and radios:control not allowed: place search answers nothing without filling the audit log with
+    refusals, and sending waypoints is refused at once instead of failing unseen; a viewer can't print through the planner."""
+    cfg = Config(data_dir=str(tmp_path), demo=True, token="tok", printer="http://127.0.0.1:9")
+    with TestClient(create_app(cfg)) as c0:
+        assert c0.put("/api/plugins/v2/plan", json={"enabled": True, "optional": ["network:connect@local"]}, headers=H).json()["enabled"]
+    with TestClient(create_app(cfg)) as c:
+        assert c.get("/plan/geocode/search?q=Montpelier", headers=H).json() == [] and c.get("/plan/geocode/reverse?lat=44.26&lon=-72.58", headers=H).json() == {"error": "Unable to geocode"}
+        assert not [a for a in c.get("/api/audit", headers=H).json() if a["what"] == "permission denied" and "places:read" in (a["detail"] or "")]
+        rid = c.post("/api/radios", json={"protocol": "demo", "conn": "x", "options": {"period": 3600}}, headers=H).json()["id"]
+        route = c.post("/api/routes", json={"name": "R", "line": [[8.0, 47.0], [8.1, 47.1]], "stops": [[8.0, 47.0], [8.1, 47.1]]}, headers=H).json()
+        assert c.post("/api/routes/%d/send" % route["id"], json={"radio": rid}, headers=H).status_code == 403
+        c.post("/api/accounts", json={"name": "vic", "role": "viewer", "password": "viewer pass"}, headers=H)
+        assert c.post("/api/login", json={"name": "vic", "password": "viewer pass"}).status_code == 200
+        for path in ("api/print", "api/route-print"):
+            assert c.post("/plan/print/" + path, json={"lat": 47, "lon": 8}).status_code == 403
+        assert c.post("/api/print", json={"lat": 47, "lon": 8}).status_code == 403
+        assert c.get("/plan/print/api/job/123").status_code != 403                      # following a job stays open to viewers

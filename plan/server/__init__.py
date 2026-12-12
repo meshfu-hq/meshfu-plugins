@@ -1,10 +1,11 @@
 """Plan and print: route planning (BRouter, served from here), saved routes and their guidance, paper maps through the
 map print worker, offline map exports. Uses only ctx (interface version 2). Offers its routes and exports to other
 plugins and to MeshFu (services plan.routes, plan.route, plan.route_files, plan.exports, plan.export_path)."""
-import asyncio, json, os, re, threading, time, types
+import asyncio, json, os, re, threading, time, types, uuid
 
 from fastapi import Body, HTTPException, Request, Response
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from . import engine as E
 from . import maps as M
@@ -104,9 +105,13 @@ def setup(ctx):
                 pass
     maps = M.Maps(conf, Db(ctx.db()))
 
-    class Places:
+    allowed = lambda scope: any(g == scope or g.startswith(scope + "@") or g.startswith(scope + "?") for g in ctx.granted())
+
+    class Places:                                                  # places:read is optional: not asked when not allowed, so the audit log is not filled with refusals
         @staticmethod
         def search(q, limit=8):
+            if not allowed("places:read"):
+                return []
             try:
                 return ctx.places(q, limit)
             except Exception:
@@ -114,12 +119,12 @@ def setup(ctx):
 
         @staticmethod
         def near(lat, lon):
+            if not allowed("places:read"):
+                return None
             try:
                 return ctx.place_near(lat, lon)
             except Exception:
                 return None
-
-    allowed = lambda scope: any(g == scope or g.startswith(scope + "@") or g.startswith(scope + "?") for g in ctx.granted())
 
     def home():
         if not allowed("location:read"):                            # not asked for, so the audit log is not filled with refusals
@@ -162,9 +167,20 @@ def setup(ctx):
     def about(who=viewer):
         """What this server can do for planning and printing (a route engine, a print worker, map tiles, printers), the
         radios that take waypoints, and this server's position (if allowed)."""
-        radios = [{"id": r["id"], "label": r.get("label") or r["id"]} for r in ctx.radios() if "send_waypoint" in (r.get("extras") or []) and r.get("state") == "connected"]
+        radios = [{"id": r["id"], "label": r.get("label") or r["id"], "channels": radio_channels(r["id"])} for r in ctx.radios() if "send_waypoint" in (r.get("extras") or []) and r.get("state") == "connected"]
         return dict(maps.about(), tiles_url="/api/layers/server/{z}/{x}/{y}" if conf.tiles else "", tiles_attribution=conf.tiles_attribution, waypoint_radios=radios, here=home(),
                     base_maps=base_maps(), overlay_maps=overlay_maps(), contours=contour_choice())
+
+    def radio_channels(radio_id):
+        """The channels the page offers for sending waypoints (radios:read, required): as last read from the radio; the
+        primary channel alone when none have been read yet, so the radio can still be chosen."""
+        try:
+            rows = ctx.channels(radio_id) or []
+        except Exception:
+            rows = []
+        out = [{"index": int(c["index"]), "name": str(c.get("name") or "")[:40], "title": str(c.get("title") or "Channel %d" % int(c["index"]))[:60]}
+               for c in rows if isinstance(c, dict) and c.get("index") is not None]
+        return out or [{"index": 0, "name": "", "title": "Primary channel"}]
 
     def base_maps():
         """The base maps the page's map can show: this server's tile server if it has one, then the picture base maps
@@ -258,11 +274,16 @@ def setup(ctx):
                 try:
                     await ctx.call(radio_id, "send_waypoint", name=name, lat=s[1], lon=s[0], description=r["name"][:90], icon="🚩" if i in (0, len(stops) - 1) else "📍",
                                    expire_hours=float(body.get("hours") or 48), channel=int(body.get("channel") or 0))
-                except Exception:
+                except Exception as e:                  # the page was answered already: the failure is logged, audited and said on the page
+                    ctx.log.warning("route %s: waypoint %d of %d not sent: %s", route_id, i + 1, len(stops), e)
+                    ctx.emit("send_failed", {"route": route_id, "sent": i, "stops": len(stops), "error": str(e)[:200] or e.__class__.__name__})
+                    ctx.audit("route waypoints stopped after %d of %d on %s: %s" % (i, len(stops), radio_id, str(e)[:120] or e.__class__.__name__), who["name"])
                     break
                 await asyncio.sleep(float(body.get("gap") or 4))
         if not any(x["id"] == radio_id for x in ctx.radios()):
             raise HTTPException(404, "Radio not found.")
+        if not any(g.split("?")[0] in ("radios:control", "radios:control@all", "radios:control@" + radio_id) for g in ctx.granted()):
+            raise HTTPException(403, "Plan and print may not send to this radio. An administrator can allow it in the Plugin manager.")
         asyncio.get_running_loop().create_task(go())
         return {"stops": len(stops), "more": max(0, len(r["stops"]) - len(stops))}
 
@@ -333,9 +354,15 @@ def setup(ctx):
     @ctx.router.get("/api/exports/{name}")
     def export_get(name: str, package: str = "", who=viewer):
         path = job(lambda: maps.export_path(name))
-        if package == "tak":
-            return Response(M.tak_package(name.rsplit(".", 1)[0], {name: path}), media_type="application/zip",
-                            headers={"Content-Disposition": 'attachment; filename="%s-tak.zip"' % name.rsplit(".", 1)[0]})
+        if package == "tak":                       # zipped to a file of its own, sent, then removed (not built in memory)
+            tmp = os.path.join(ctx.data_dir, "tak-%s.zip.part" % uuid.uuid4().hex[:12])
+            try:
+                M.tak_package(name.rsplit(".", 1)[0], {name: path}, tmp)
+            except Exception:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                raise HTTPException(500, "The TAK package could not be made.")
+            return FileResponse(tmp, media_type="application/zip", filename="%s-tak.zip" % name.rsplit(".", 1)[0], background=BackgroundTask(os.remove, tmp))
         return FileResponse(path, filename=name)
 
     @ctx.router.delete("/api/exports/{name}")
@@ -396,9 +423,9 @@ def setup(ctx):
 
     def ready_to_fetch():
         if ctx.dark():
-            raise HTTPException(409, "MeshFu is dark, so nothing is downloaded.")
+            raise HTTPException(409, "MeshFu is dark, so nothing is fetched.")
         if busy():
-            raise HTTPException(409, "Something is still being downloaded.")
+            raise HTTPException(409, "Something is still being fetched.")
         need = missing()
         if need:
             raise HTTPException(409, "Allow these for Plan and print first (Plugin manager): " + "; ".join(need) + ".")
@@ -498,6 +525,8 @@ def setup(ctx):
 
     @ctx.router.api_route("/plan/print/{path:path}", methods=["GET", "POST"])
     async def planner_print(path: str, request: Request, who=viewer):
+        if P.PRINTS.fullmatch(path or "") and who.get("role") not in ("operator", "admin"):       # as /api/print: making a print is for operators
+            raise HTTPException(403, "This requires the operator role. You are signed in as %s." % who.get("role"))
         data = await request.body() if request.method == "POST" else None
         return answer(await pjob(lambda: planner.printer(path, data, request.headers.get("content-type"))))
 

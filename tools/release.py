@@ -132,6 +132,21 @@ def vendor(reqs, site, machine, core, work, pip):
     return any(f.endswith(".so") for _r, _d, fs in os.walk(site) for f in fs)
 
 
+def packed_files(path):
+    """The file list (name: SHA-256) a plugin file was signed over, or None when it cannot be read."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            return json.loads(z.read("SIGNATURES").decode())["files"]
+    except Exception:
+        return None
+
+
+def reusable(files, staged):
+    """Of plugin files another machine's run made, the one signed over exactly the files staged now (None if none is)."""
+    return next((f for f in files if packed_files(f) == staged), None)
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -179,10 +194,14 @@ def main():
                     json.dump(man, fh, indent=2, ensure_ascii=False)
             name = "%s-%s-%s.mfp" % (m["id"], m["version"], machine)
             # a plugin for every machine type is the same file in each machine's list: when another machine's run made
-            # it already, that very file is taken (a release holds one file of that name, checked by its SHA-256)
+            # it already, that very file is taken (a release holds one file of that name, checked by its SHA-256). Only
+            # when it holds exactly what was staged now: a file made earlier from older sources is never shipped again
             other = [f for f in glob.glob(os.path.join(a.out, "*", name)) if os.path.dirname(f) != out] if machine == "any" else []
-            if other:
-                shutil.copyfile(other[0], os.path.join(out, name))
+            same = reusable(other, P.file_hashes(stage))
+            if other and not same:
+                log("%s: the copy in %s was made from other sources; this one is new, so make that machine's again" % (name, os.path.dirname(other[0])))
+            if same:
+                shutil.copyfile(same, os.path.join(out, name))
             else:
                 P.sign_folder(stage, key)
                 P.pack(stage, os.path.join(out, name))

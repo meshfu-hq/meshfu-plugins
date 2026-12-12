@@ -18,7 +18,7 @@ radio drivers" downloads that pack, checks its sha256, unpacks it into the data 
 self-test (the model list, and reading and writing CHIRP's sample images) and only then uses it. The pack before is
 kept, so the update can be undone. Without a pack, the CHIRP installed with MeshFu is used.
 """
-import csv, hashlib, io, json, os, re, secrets, shutil, subprocess, sys, tarfile, threading, time
+import csv, hashlib, io, json, math, os, queue, re, secrets, shutil, subprocess, sys, tarfile, threading, time
 
 CSV_FORMAT = ["Location", "Name", "Frequency", "Duplex", "Offset", "Tone", "rToneFreq", "cToneFreq", "DtcsCode", "DtcsPolarity",
               "RxDtcsCode", "CrossMode", "Mode", "TStep", "Skip", "Power", "Comment", "URCALL", "RPT1CALL", "RPT2CALL", "DVCODE"]
@@ -46,8 +46,18 @@ MAX_PACK = 60 * 1024 * 1024
 WORKER = os.path.join(HERE, "handhelds_worker.py")
 
 
+BACKUP_NAME = re.compile(r"\d{8}-\d{6}-[A-Za-z0-9_.-]+\.img")          # a saved copy of a radio (the hidden working files are not)
+
+
 class HandheldError(Exception):
     pass
+
+
+def _write_json(path, data):
+    tmp = "%s.%s.new" % (path, secrets.token_hex(4))           # a name of its own: two writers never share one temporary file
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
 
 
 # ---- the channel library: common US frequencies, as blocks to add to a list ------------------------------------
@@ -102,6 +112,8 @@ def _num(v, what, lo=None, hi=None):
         x = float(str(v).strip())
     except ValueError:
         raise HandheldError("%s must be a number, not %r." % (what, v))
+    if not math.isfinite(x):                                    # float() takes "nan" and "inf"; CHIRP would fail on them later
+        raise HandheldError("%s must be a number, not %r." % (what, v))
     if (lo is not None and x < lo) or (hi is not None and x > hi):
         raise HandheldError("%s must be between %s and %s." % (what, lo, hi))
     return x
@@ -129,7 +141,10 @@ def clean_row(row, n=None):
                 raise HandheldError("%s Hz is not a standard CTCSS tone" % t)
             r[k] = ("%.1f" % t)
         for k in ("DtcsCode", "RxDtcsCode"):
-            c = int(r[k] or "23")
+            try:
+                c = int(r[k] or "23")
+            except ValueError:                                  # not the channel number's message, below
+                raise HandheldError("%s is not a DCS code" % r[k])
             if c not in DTCS_CODES:
                 raise HandheldError("%s is not a DCS code" % r[k])
             r[k] = "%03d" % c
@@ -164,8 +179,12 @@ def parse_csv(text):
         raise HandheldError("This is not a CHIRP CSV file: the first line must name the columns, with at least Location and Frequency.")
     rows = []
     for i, raw in enumerate(reader, 2):
-        if not str(raw.get("Frequency") or "").strip() or float(str(raw.get("Frequency")).strip() or 0) == 0:
-            continue
+        f = str(raw.get("Frequency") or "").strip()
+        try:
+            if not f or float(f) == 0:
+                continue                                        # an empty memory
+        except ValueError:
+            raise HandheldError("Line %d: the frequency (MHz) must be a number, not %r." % (i, f))
         rows.append(clean_row(raw, i))
     return check_rows(rows)
 
@@ -200,6 +219,7 @@ class Handhelds:
         self.dir = folder or ""
         self.fetch = fetch
         self.lock = threading.Lock()
+        self.files = threading.RLock()          # index.json and library.json: read, changed and written by one request at a time
         self.job = None
         self._models = None
 
@@ -217,9 +237,7 @@ class Handhelds:
 
     def _save_index(self, idx):
         os.makedirs(self._p("lists"), exist_ok=True)
-        tmp = self._p("lists", "index.json.new")
-        json.dump(idx, open(tmp, "w"), indent=1)
-        os.replace(tmp, self._p("lists", "index.json"))
+        _write_json(self._p("lists", "index.json"), idx)
 
     def lists(self):
         idx = self._index()
@@ -233,6 +251,10 @@ class Handhelds:
             raise HandheldError("This list belongs to %s. Ask them, or an operator, to change it." % (self._index().get(lid, {}).get("owner") or "someone else"))
 
     def reorder(self, ids):
+        with self.files:
+            return self._reorder(ids)
+
+    def _reorder(self, ids):
         idx = self._index()
         ids = [i for i in ids if i in idx]
         rest = [x["id"] for x in self.lists() if x["id"] not in ids]
@@ -252,6 +274,10 @@ class Handhelds:
         if not name:
             raise HandheldError("Enter a list name.")
         rows = check_rows([clean_row(r, i + 1) for i, r in enumerate(rows or [])])
+        with self.files:
+            return self._save(lid, name, rows, who)
+
+    def _save(self, lid, name, rows, who):
         idx = self._index()
         if lid is None:
             lid = secrets.token_hex(6)
@@ -264,9 +290,10 @@ class Handhelds:
             old = sorted(f for f in os.listdir(self._p("lists", ".history")) if f.startswith(lid + "-"))
             for f in old[:-KEEP_HISTORY]:
                 os.remove(self._p("lists", ".history", f))
-        with open(path + ".new", "w", encoding="utf-8", newline="") as f:
+        tmp = "%s.%s.new" % (path, secrets.token_hex(4))
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
             f.write(to_csv(rows))
-        os.replace(path + ".new", path)
+        os.replace(tmp, path)
         old = idx.get(lid, {})
         idx[lid] = {"name": name, "channels": len(rows), "updated": time.time(), "by": who, "owner": old.get("owner", who),
                     "order": old.get("order", max([x.get("order", 0) for x in idx.values()] + [-1]) + 1)}
@@ -281,6 +308,10 @@ class Handhelds:
         return d["name"], to_csv(d["rows"])
 
     def delete(self, lid):
+        with self.files:
+            return self._delete(lid)
+
+    def _delete(self, lid):
         idx = self._index()
         if lid not in idx:
             raise HandheldError("List not found.")
@@ -306,26 +337,26 @@ class Handhelds:
         name = " ".join(str(name or d["name"]).split())[:80]
         if not d["rows"]:
             raise HandheldError("The list has no channels.")
-        try:
-            own = json.load(open(self._p("library.json")))
-        except (OSError, ValueError):
-            own = []
-        block = {"id": "own-" + secrets.token_hex(4), "name": name, "note": " ".join(str(note or "").split())[:300] or "Added on this server by %s." % who,
-                 "rows": d["rows"], "by": who, "t": time.time()}
-        own.append(block)
-        json.dump(own, open(self._p("library.json") + ".new", "w"), indent=1)
-        os.replace(self._p("library.json") + ".new", self._p("library.json"))
+        with self.files:
+            try:
+                own = json.load(open(self._p("library.json")))
+            except (OSError, ValueError):
+                own = []
+            block = {"id": "own-" + secrets.token_hex(4), "name": name, "note": " ".join(str(note or "").split())[:300] or "Added on this server by %s." % who,
+                     "rows": d["rows"], "by": who, "t": time.time()}
+            own.append(block)
+            _write_json(self._p("library.json"), own)
         return self.library()
 
     def remove_block(self, bid):
-        try:
-            own = json.load(open(self._p("library.json")))
-        except (OSError, ValueError):
-            own = []
-        if not any(b["id"] == bid for b in own):
-            raise HandheldError("Only blocks added on this server can be removed.")
-        json.dump([b for b in own if b["id"] != bid], open(self._p("library.json") + ".new", "w"), indent=1)
-        os.replace(self._p("library.json") + ".new", self._p("library.json"))
+        with self.files:
+            try:
+                own = json.load(open(self._p("library.json")))
+            except (OSError, ValueError):
+                own = []
+            if not any(b["id"] == bid for b in own):
+                raise HandheldError("Only blocks added on this server can be removed.")
+            _write_json(self._p("library.json"), [b for b in own if b["id"] != bid])
         return self.library()
 
     # ---- the worker ------------------------------------------------------------------------------
@@ -337,8 +368,22 @@ class Handhelds:
         p = subprocess.Popen([sys.executable, "-I", WORKER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         p.stdin.write(json.dumps(job))
         p.stdin.close()
-        done, err, end = None, None, time.time() + timeout
-        for line in p.stdout:
+        # the worker's lines are read in a thread of their own, so the time limit holds even when a radio (or CHIRP on
+        # the port) hangs and the worker prints nothing at all
+        lines, end = queue.Queue(), time.time() + timeout
+        threading.Thread(target=lambda: ([lines.put(x) for x in p.stdout], lines.put(None)), daemon=True).start()
+        done, err = None, None
+        while True:
+            try:
+                line = lines.get(timeout=max(0.01, end - time.time()))
+            except queue.Empty:
+                line = False
+            if line is False or time.time() > end:
+                p.kill()
+                p.wait(timeout=10)
+                raise HandheldError("The radio did not finish in %d seconds." % timeout)
+            if line is None:
+                break
             try:
                 msg = json.loads(line)
             except ValueError:
@@ -346,9 +391,6 @@ class Handhelds:
             if "progress" in msg and progress:
                 progress(msg["progress"], msg.get("msg", ""))
             done, err = msg.get("done", done), msg.get("error", err)
-            if time.time() > end:
-                p.kill()
-                raise HandheldError("The radio did not finish in %d seconds." % timeout)
         p.wait(timeout=10)
         if err:
             raise HandheldError(err)
@@ -517,11 +559,21 @@ class Handhelds:
 
     def _note_backup(self, path, model, what):
         json.dump({"model": model, "what": what}, open(path + ".json", "w"))
-        files = sorted(f for f in os.listdir(self._p("backups")) if f.endswith(".img"))
+        # only real saved copies count and rotate: the hidden working files (.save-, .open-, .read-, .write-) sort
+        # first and would be removed while still in use, a "Save as radio image" result before the page fetched it
+        names = os.listdir(self._p("backups"))
+        files = sorted(f for f in names if BACKUP_NAME.fullmatch(f))
         for f in files[:-KEEP_BACKUPS]:
             for x in (f, f + ".json"):
                 if os.path.exists(self._p("backups", x)):
                     os.remove(self._p("backups", x))
+        for f in names:                                     # working files left behind (a job cut off) go after an hour
+            if f.startswith(".") and not BACKUP_NAME.fullmatch(f):
+                try:
+                    if time.time() - os.path.getmtime(self._p("backups", f)) > 3600:
+                        os.remove(self._p("backups", f))
+                except OSError:
+                    pass
 
     def _backup_model(self, name):
         try:
@@ -544,7 +596,7 @@ class Handhelds:
         return out
 
     def backup_path(self, name):
-        if not re.fullmatch(r"\d{8}-\d{6}-[A-Za-z0-9_.-]+\.img", str(name)) or not os.path.isfile(self._p("backups", name)):
+        if not BACKUP_NAME.fullmatch(str(name)) or not os.path.isfile(self._p("backups", name)):
             raise HandheldError("Backup not found.")
         return self._p("backups", name)
 
@@ -580,19 +632,26 @@ class Handhelds:
         def work(progress):
             out_csv = self._p("backups", ".open-%s.csv" % secrets.token_hex(4))
             try:
-                out = self._run({"job": "read", "model": "", "port": "image:" + tmp, "backup": "", "csv": out_csv}, progress)
-                text = open(out_csv, encoding="utf-8").read()
+                try:
+                    out = self._run({"job": "read", "model": "", "port": "image:" + tmp, "backup": "", "csv": out_csv}, progress)
+                    text = open(out_csv, encoding="utf-8").read()
+                finally:
+                    if os.path.exists(out_csv):
+                        os.remove(out_csv)
+                model = self._model(out["model"])
+                kept = self._backup_path(model)
+                shutil.move(tmp, kept)
             finally:
-                for f in (out_csv,):
-                    if os.path.exists(f):
-                        os.remove(f)
-            model = self._model(out["model"])
-            kept = self._backup_path(model)
-            shutil.move(tmp, kept)
+                if os.path.exists(tmp):                     # an image that could not be read is not kept
+                    os.remove(tmp)
             self._note_backup(kept, model, "opened from the file \"%s\"" % name)
             made = self.import_csv(name, text, who) if out["channels"] else self.save(None, name, [], who)
             return {"list": made["id"], "channels": out["channels"], "model": model, "backup": os.path.basename(kept)}
-        return self._start("read", work)
+        try:
+            return self._start("read", work)
+        except HandheldError:
+            os.remove(tmp)                                  # another job is running: nothing was started
+            raise
 
     def save_image(self, lid, backup, who=""):
         """The list written into a copy of a saved radio image (as CHIRP's Save): a .img for that model."""
@@ -623,6 +682,8 @@ class Handhelds:
         return self._start("write", work)
 
     def restore(self, name, port, image_out=None):
+        if not port and not image_out:                      # never a guess: the whole image goes to the port chosen for it
+            raise HandheldError("Choose the serial port the radio is on.")
         path = self.backup_path(name)
         model = self._model(self._backup_model(name))
 

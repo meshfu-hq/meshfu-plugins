@@ -247,3 +247,78 @@ def test_open_an_image_the_model_read_from_the_file(tmp_path):
     assert any(b["file"] == st["result"]["backup"] for b in h.backups())                 # the image is kept with the saved copies
     with pytest.raises(HandheldError):
         h.open_image("x", b"")
+
+
+def test_saved_copies_rotate_without_the_working_files(tmp_path):
+    h = Handhelds(str(tmp_path))
+    b = tmp_path / "backups"
+    b.mkdir()
+    for i in range(HH.KEEP_BACKUPS + 1):
+        (b / ("20260101-0000%02d-Baofeng_UV-5R.img" % i)).write_bytes(b"x")
+    (b / ".save-1a2b3c4d.img").write_bytes(b"result")                  # a Save as radio image result the page has not fetched yet
+    old = b / ".open-00000000.img"
+    old.write_bytes(b"left over")
+    os.utime(old, (time.time() - 7200, time.time() - 7200))
+    newest = h._backup_path("Baofeng_UV-5R")
+    open(newest, "wb").write(b"x")
+    h._note_backup(newest, "Baofeng_UV-5R", "test")
+    assert (b / ".save-1a2b3c4d.img").exists() and not old.exists()
+    assert len([f for f in os.listdir(b) if HH.BACKUP_NAME.fullmatch(f)]) == HH.KEEP_BACKUPS
+    assert os.path.exists(newest)
+
+
+def test_worker_time_limit_holds_when_it_prints_nothing(tmp_path, monkeypatch):
+    silent = tmp_path / "silent.py"
+    silent.write_text("import time\ntime.sleep(60)\n")
+    monkeypatch.setattr(HH, "WORKER", str(silent))
+    monkeypatch.delenv("MESHFU_CHIRP_PACK", raising=False)
+    t0 = time.time()
+    with pytest.raises(HandheldError, match="did not finish in 1 seconds"):
+        Handhelds(str(tmp_path))._run({"job": "models"}, timeout=1)
+    assert time.time() - t0 < 10
+
+
+def test_lists_saved_at_once_all_stay_in_the_index(tmp_path):
+    import threading
+    h, errors = Handhelds(str(tmp_path)), []
+
+    def one(i):
+        try:
+            h.save(None, "List %d" % i, [{"Location": 1, "Frequency": "146.52"}], "u")
+        except Exception as e:
+            errors.append(e)
+    ts = [threading.Thread(target=one, args=(i,)) for i in range(12)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert errors == [] and sorted(x["name"] for x in h.lists()) == sorted("List %d" % i for i in range(12))
+    assert not [f for f in os.listdir(tmp_path / "lists") if f.endswith(".new")]
+
+
+def test_csv_bad_numbers_are_named(tmp_path):
+    head = "Location,Name,Frequency,Offset,DtcsCode\n"
+    with pytest.raises(HandheldError, match="Line 2: the frequency"):
+        parse_csv(head + "1,A,abc,0,023\n")
+    with pytest.raises(HandheldError, match="Channel 1: the frequency"):
+        parse_csv(head + "1,A,nan,0,023\n")
+    with pytest.raises(HandheldError, match="Channel 1: the offset"):
+        parse_csv(head + "1,A,146.52,inf,023\n")
+    with pytest.raises(HandheldError, match="Channel 1: abc is not a DCS code"):
+        parse_csv(head + "1,A,146.52,0,abc\n")
+
+
+def test_opened_image_not_left_behind_and_write_back_needs_a_port(tmp_path, monkeypatch):
+    h = Handhelds(str(tmp_path))
+    h.job = {"state": "running"}
+    with pytest.raises(HandheldError, match="being programmed"):
+        h.open_image("x", b"\0" * 100)
+    assert not [f for f in os.listdir(tmp_path / "backups") if f.startswith(".open-")]
+    h.job = None
+    monkeypatch.setattr(h, "_run", lambda *a, **k: (_ for _ in ()).throw(HandheldError("Unknown radio image.")))
+    h.open_image("x", b"\0" * 100)
+    for _ in range(100):
+        if h.status()["state"] != "running":
+            break
+        time.sleep(0.05)
+    assert h.status()["state"] == "failed" and not [f for f in os.listdir(tmp_path / "backups") if f.startswith(".open-")]
+    with pytest.raises(HandheldError, match="Choose the serial port"):
+        h.restore("20260101-000000-Baofeng_UV-5R.img", "")

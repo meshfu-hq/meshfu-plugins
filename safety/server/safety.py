@@ -8,10 +8,13 @@
                and (OK) checks in an open check-in.
   check-ins    "I will check in by 4 pm", with a trip plan (what, where, with whom). Missed by more than the grace time:
                the chosen circle is told once, with the last known position; a late check-in is told too.
-  duress code  each account's own phrase or PIN, kept only as a keyed hash. Used in a message from the person's node or
-               sent from the page, or given in place of their check-in code: their screen shows what it always shows,
-               while the circle they chose is told quietly, with the position. Never a page alert, never in the audit
-               log, never shown to the account it belongs to. Never treated as a drill.
+  duress code  each account's own phrase or PIN, kept only as a keyed hash. Counts as a whole message, or as an answer
+               ("OK" and the code), from one of the person's nodes or sent by that account itself (MeshFu says which
+               account wrote a message), or given in place of their check-in code: their screen shows what it always
+               shows, while the circle they chose is told quietly, with the position. Never a page alert, never in the
+               audit log, never shown to the account it belongs to, never sent to any of that person's nodes or on a
+               channel one of them may be on (when nobody can be told that way, only administrators see it on the page).
+               The alert itself is never a drill.
   sweep        "Are you OK?" to a circle; answers (OK, HELP, PICK UP by message, the page's buttons, or marked by hand)
                become a list with who has not answered yet. CSV export.
   net control  a roll call as on a voice net: who checked in and when, with remarks, traffic and how; CSV export.
@@ -25,7 +28,9 @@ Who sees what: everyone signed in sees their own check-ins and the circles' name
 linked to its contacts) see what concerns it; operators run sweeps and nets; administrators see everything except a
 duress alert of their own.
 
-Uses only ctx (interface version 2); messages go through MeshFu's airtime gate as automatic traffic, paced.
+Uses only ctx (interface version 2); messages go through MeshFu's airtime gate as automatic traffic, paced. Urgent
+messages (help, pick up, missed check-ins, duress, geofences) are sent again when refused for the rate, and routine ones
+(drills, reminders, battery) wait for urgent ones and leave part of the hourly allowance free for them.
 """
 import asyncio, csv, hashlib, hmac, io, json, math, re, secrets, threading, time, unicodedata
 from datetime import datetime, timedelta
@@ -44,6 +49,11 @@ DEFAULTS = {"circles": [], "links": {}, "fences": [], "help_words": False, "grac
 PROFILE = {"circle": "", "duress_circle": "", "duress": None, "code": None, "ask_code": False, "zone": ""}
 MAX_CIRCLES, MAX_MEMBERS, MAX_FENCES, MAX_LOG = 20, 200, 30, 500
 DURESS_REST_S, FENCE_REST_S = 600, 120
+PACE_S = 3.0                                              # MeshFu lets programs send 20 messages a minute on one radio
+RETRY_FOR_S, RESERVE = 1800, 0.25                         # urgent messages are tried again for half an hour; routine ones leave a quarter
+# how MeshFu counts a radio's link for a plugin's rate (plugin_host/web.py link_kind_of, scopes.DEFAULT_RATES); keep the same
+LINK_KIND = {"meshtastic": "lora", "meshcore": "lora", "lora-sdr": "lora", "meshcom": "lora", "demo": "lora", "reticulum": "lora", "aprs": "hf", "meshtastic-mqtt": "ip"}
+DEFAULT_RATES = {"lora": [(6, 3600)], "hf": [(3, 3600)], "ip": [(60, 3600)], "other": [(10, 3600)]}
 
 
 class SafetyError(Exception):
@@ -108,12 +118,24 @@ def rank(role):
     return ROLES.index(role) if role in ROLES else -1
 
 
+def cell(v):
+    """A CSV cell a spreadsheet will not run as a formula (text from radios can start with = + - @)."""
+    v = "" if v is None else v
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
+def level_of(kind, drill=False):
+    """How a message waits its turn: urgent ones go first and are tried again; routine ones leave room for them."""
+    return "routine" if drill or kind in ("battery", "reminder") else "urgent" if kind in URGENT else "normal"
+
+
 class Safety:
     def __init__(self, ctx):
         self.ctx = ctx
         self._lock = threading.RLock()
         self._loop, self._ticker, self.running = None, None, False
-        self.pace = 1.5                                   # seconds between direct messages of one round
+        self.pace = PACE_S                                # seconds between messages of one round
+        self._urgent, self._bucket, self._kinds = 0, {}, (0.0, {})
         self._people, self._node_person, self._people_t = {}, {}, 0.0
         self._nodes, self._areas = {}, (0.0, [])
         self._sent, self._seen_msgs = {}, []              # texts this plugin sent lately (never read back as a code)
@@ -238,12 +260,22 @@ class Safety:
             raise SafetyError("That word answers sweeps and check-ins. Choose another %s." % what)
         return {"h": self._hash(w), "n": len(w)}
 
-    def _matches(self, code, text):
-        """Whether text holds the code as whole words, anywhere in it."""
+    def _duress_in(self, code, text):
+        """Whether a message gives the duress code: the code is the whole message, or an answer word (OK, HELP, PICK UP
+        and the like) comes right before or after it. Never a code somewhere inside other text: "meet at 1234 Main St"
+        does not give the code 1234."""
         if not code:
             return False
         w, n = words_of(text), code.get("n") or 1
-        return any(hmac.compare_digest(self._hash(w[i:i + n]), code["h"]) for i in range(0, max(0, len(w) - n + 1)))
+        if len(w) == n:
+            return self._matches_exact(code, text)
+        for _, ws in WORDS:
+            for k in ws:
+                k = k.split()
+                if len(w) == len(k) + n and (w[:len(k)] == k and hmac.compare_digest(self._hash(w[len(k):]), code["h"]) or
+                                             w[n:] == k and hmac.compare_digest(self._hash(w[:n]), code["h"])):
+                    return True
+        return False
 
     def check_code(self, account, code):
         """For an account that checks in with a code: True when its duress code was given (everything goes on as usual),
@@ -297,14 +329,20 @@ class Safety:
             self._nodes[radio] = (time.time(), rows)
         return rows
 
-    def best_node(self, pid):
-        """The contact's node heard most recently: (radio, node_id) or None."""
+    def best_node(self, pid, avoid=()):
+        """The contact's node heard most recently: (radio, node_id) or None. Nodes in avoid (node ids) are never chosen."""
         best, when = None, -1
         for n in (self.people().get(pid) or {}).get("nodes") or []:
+            if n["node_id"] in avoid:
+                continue
             row = self._radio_nodes(n["radio"]).get(n["node_id"]) or {}
             if (row.get("last_heard") or 0) > when:
                 best, when = (n["radio"], n["node_id"]), row.get("last_heard") or 0
         return best
+
+    def nodes_of(self, pid):
+        """The node ids of a contact's radios (on any MeshFu radio)."""
+        return {n["node_id"] for n in (self.people().get(pid) or {}).get("nodes") or []}
 
     def position(self, pid=None, given=None):
         """The best position known: what the browser gave, else the contact's latest node position. {lat, lon, t} or None."""
@@ -382,8 +420,116 @@ class Safety:
             del self._sent[k]
         await self.ctx.send(radio, text, channel=channel, peer=peer)
 
-    async def tell(self, cid, text, exclude=None, drill=False, title="Safety"):
-        """Tell a circle: [{to, ok, why}]. The person a message is about is never sent it."""
+    # ---- the plugin's share of the airtime. MeshFu allows it so many messages an hour per kind of link (its grant's
+    # rate); the plugin keeps the same count, so that routine messages can leave room for urgent ones.
+    def _kind(self, radio):
+        t, kinds = self._kinds
+        if radio not in kinds or time.time() - t > 60:
+            try:
+                kinds = {r["id"]: LINK_KIND.get(r.get("protocol") or "", "other") for r in self.ctx.radios()}
+            except Exception:
+                kinds = {}
+            self._kinds = (time.time(), kinds)
+        return kinds.get(radio, "other")
+
+    def _limits(self, kind):
+        g = next((x for x in self.ctx.granted() if x.split("?")[0].split("@")[0] == "messages:send"), "")
+        q = dict(p.split("=", 1) for p in g.partition("?")[2].split("&") if "=" in p)
+        rates = {}
+        for part in (q.get("rate") or "").split(","):
+            k, _, spec = part.strip().rpartition(":")
+            m = re.fullmatch(r"(\d+)/([smhd])", spec)
+            if m:
+                rates.setdefault(k or "*", []).append((int(m.group(1)), {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]))
+        return rates.get("*", []) + (rates[kind] if kind in rates else [] if "*" in rates else DEFAULT_RATES.get(kind, DEFAULT_RATES["other"]))
+
+    def _tokens(self, kind, take=0.0, empty=False):
+        """What is left of each of the kind's limits [(left, count)], after taking `take` (refilled as MeshFu does)."""
+        now, out = time.monotonic(), []
+        with self._lock:
+            for count, period in self._limits(kind):
+                k = (kind, count, period)
+                left, then = self._bucket.get(k, (float(count), now))
+                left = 0.0 if empty else max(0.0, min(float(count), left + (now - then) * count / period) - take)
+                self._bucket[k] = (left, now)
+                out.append((left, count))
+        return out
+
+    def _room(self, radio):
+        """Whether a routine message may go now and still leave the reserve for urgent ones."""
+        return all(left - 1 >= (math.ceil(count * RESERVE) if count >= 4 else 0) for left, count in self._tokens(self._kind(radio)))
+
+    @staticmethod
+    def _rate_wait(e):
+        """Seconds to wait before trying again a message refused for the rate (None: refused for another reason)."""
+        wait = getattr(e, "retry_after", None)
+        if wait is None and "rate limit" in str(e).lower():
+            wait = 20                                     # MeshFu's own gate counts the last minute
+        return None if wait is None else min(900.0, max(3.0, float(wait)))
+
+    async def _send_all(self, jobs, text, level):
+        """Send each job [(to, radio, {channel or peer})]: [{to, ok, why}] in the same order. Urgent messages refused for
+        the rate are tried again until they go (for half an hour); routine ones wait while urgent ones are going out and
+        are held back when they would use the part of the allowance kept for urgent ones."""
+        out, pending, last = [None] * len(jobs), list(range(len(jobs))), None
+        until = time.time() + RETRY_FOR_S
+        while pending:
+            later, wait = [], 0.0
+            for i in pending:
+                to, radio, kw = jobs[i]
+                if radio == last and self.pace:
+                    await asyncio.sleep(self.pace)
+                last = radio
+                if level == "routine":
+                    for _ in range(600):
+                        if not self._urgent:
+                            break
+                        await asyncio.sleep(1)
+                    if not self._room(radio):
+                        out[i] = {"to": to, "ok": False, "why": "held back to leave room for urgent messages"}
+                        continue
+                try:
+                    await self._send(radio, text, **kw)
+                    self._tokens(self._kind(radio), take=1)
+                    out[i] = {"to": to, "ok": True, "why": ""}
+                except Exception as e:
+                    w = self._rate_wait(e)
+                    if w is not None and getattr(e, "retry_after", None) is not None:
+                        self._tokens(self._kind(radio), empty=True)
+                    out[i] = {"to": to, "ok": False, "why": str(e)[:120] or e.__class__.__name__}
+                    if w is not None and level == "urgent" and time.time() + w < until:
+                        later.append(i)
+                        wait = max(wait, w)
+            if not later:
+                break
+            await asyncio.sleep(wait)
+            pending, last = later, None
+        return out
+
+    def _may_hear(self, pid, c, ch):
+        """Whether one of the person's radios may be on the circle's channel: when they are in the circle, when they are
+        not linked to a contact (their radios are not known), or when one of their nodes was heard on it."""
+        if pid is None or pid in c["members"]:
+            return True
+        mine = self.nodes_of(pid)
+        try:
+            return any(r.get("from_id") in mine for r in self.ctx.messages(ch["radio"], channel=ch["index"], limit=500))
+        except Exception:
+            return True                                   # cannot tell: as if it were
+
+    async def tell(self, cid, text, exclude=None, drill=False, title="Safety", level="normal", duress=False):
+        """Tell a circle: [{to, ok, why}]. The person a message is about is never sent it. For a duress alert (duress=True)
+        nothing goes to any node of that person's (even one another member's contact lists too), nor on a channel one of
+        their radios may be on: the others are told by direct messages instead."""
+        if level == "urgent":
+            self._urgent += 1
+        try:
+            return await self._tell(cid, text, exclude, drill, title, level, duress)
+        finally:
+            if level == "urgent":
+                self._urgent -= 1
+
+    async def _tell(self, cid, text, exclude, drill, title, level, duress):
         c = self.circle(cid)
         if not c:
             return [{"to": "", "ok": False, "why": "no circle chosen"}]
@@ -392,49 +538,43 @@ class Safety:
             return [{"to": c["name"], "ok": False, "why": "MeshFu is dark"}]
         if not self._granted("messages:send"):
             return [{"to": c["name"], "ok": False, "why": "not allowed to send messages"}]
-        out, people = [], self.people()
+        out, jobs, people = [], [], self.people()
+        avoid = self.nodes_of(exclude) if duress else set()
         ch = c.get("channel") or None
+        if ch and duress and self._may_hear(exclude, c, ch):
+            ch = None                                     # their own radio may be on it: tell the others one by one
         if ch:
             try:
                 info = next((x for x in self.ctx.channels(ch["radio"]) if x.get("index") == ch["index"]), None)
                 if not info or not info.get("private"):
                     raise SafetyError("the circle's channel is not a private channel now")
-                await self._send(ch["radio"], text, channel=ch["index"])
-                out.append({"to": c["name"], "ok": True, "why": ""})
+                jobs.append((c["name"], ch["radio"], {"channel": ch["index"]}))
             except Exception as e:
                 out.append({"to": c["name"], "ok": False, "why": str(e)[:120] or e.__class__.__name__})
         else:
-            first = True
             for pid in c["members"]:
                 if pid == exclude:
                     continue
-                name, node = self.name_of(pid), self.best_node(pid)
+                name, node = self.name_of(pid), self.best_node(pid, avoid)
                 if not node:
-                    out.append({"to": name, "ok": False, "why": "no radio known for them"})
+                    out.append({"to": name, "ok": False, "why": "no radio of theirs that is not also the person's" if duress and self.best_node(pid) else "no radio known for them"})
                     continue
-                if not first and self.pace:
-                    await asyncio.sleep(self.pace)
-                first = False
-                try:
-                    await self._send(node[0], text, peer=node[1])
-                    out.append({"to": name, "ok": True, "why": ""})
-                except Exception as e:
-                    out.append({"to": name, "ok": False, "why": str(e)[:120] or e.__class__.__name__})
+                jobs.append((name, node[0], {"peer": node[1]}))
         if c.get("sms"):
             sms = next((r for r in self.ctx.radios() if r.get("protocol") == "sms" and r.get("enabled", True)), None)
+            theirs = {p["number"] for p in (people.get(exclude) or {}).get("phones") or []} if duress else set()
             for pid in c["members"]:
                 phones = (people.get(pid) or {}).get("phones") or []
                 phone = next((p["number"] for p in phones if p.get("label") == "mobile"), None) or (phones[0]["number"] if phones else None)
-                if pid == exclude or not phone:
+                if pid == exclude or not phone or phone in theirs:
                     continue
                 if not sms:
                     out.append({"to": self.name_of(pid), "ok": False, "why": "no SMS radio"})
                     break
-                try:
-                    await self._send(sms["id"], text, peer=phone)
-                    out.append({"to": self.name_of(pid) + " (SMS)", "ok": True, "why": ""})
-                except Exception as e:
-                    out.append({"to": self.name_of(pid) + " (SMS)", "ok": False, "why": str(e)[:120]})
+                jobs.append((self.name_of(pid) + " (SMS)", sms["id"], {"peer": phone}))
+        if duress and not jobs and not c.get("notify"):
+            out.append({"to": "", "ok": False, "why": "nobody could be told without reaching the person's own radio: nothing was sent"})
+        out += await self._send_all(jobs, text, level)
         if c.get("notify"):
             try:
                 ok = await self.ctx.use("automation.notify", to=c["notify"], title=title, text=text)
@@ -443,10 +583,10 @@ class Safety:
                 out.append({"to": c["name"] + " (notification)", "ok": False, "why": str(e)[:120]})
         return out
 
-    def _tell_later(self, nid, cid, text, exclude=None, drill=False, title="Safety"):
+    def _tell_later(self, nid, cid, text, exclude=None, drill=False, title="Safety", kind="", duress=False):
         """Tell a circle in the background and write what was sent into the notice."""
         async def run():
-            sent = await self.tell(cid, text, exclude=exclude, drill=drill, title=title)
+            sent = await self.tell(cid, text, exclude=exclude, drill=drill, title=title, level=level_of(kind, drill), duress=duress)
             if nid:
                 with self._lock:
                     row = self.db.execute("SELECT value FROM notices WHERE id=?", (nid,)).fetchone()
@@ -490,7 +630,7 @@ class Safety:
             raise SafetyError("Choose who to tell first: an administrator makes circles of people.")
         pos = self.position(pid, {"lat": lat, "lon": lon})
         name = self.name_of(pid, account)
-        drill = bool(drill) and not duress
+        drill = bool(drill)                               # kept as pressed, so the screen looks the same; the duress alert below is never a drill
         note = " ".join(str(note or "").split())[:80]
         self._set_status(pid, account, state, pos, how, drill)
         if pid is not None:
@@ -500,8 +640,8 @@ class Safety:
                 self._close_timer(t, by=account, pos=pos)
         text = {"ok": "%s: I'm OK.", "help": "%s NEEDS HELP.", "pickup": "%s: please pick me up."}[state] % name
         text += (" " + note if note else "") + self.where_text(pos)
-        nid = self.notice(state, text, pid=pid, account=account, circle=cid, pos=pos, drill=drill)
-        self._tell_later(nid, cid, text, exclude=pid, drill=drill)
+        nid = self.notice(state, text, pid=pid, account=account, circle=cid, pos=pos, drill=drill, note=note)
+        self._tell_later(nid, cid, text, exclude=pid, drill=drill, kind=state)
         if duress:
             self.duress(account, pos=pos, how="code")
         out = {"ok": True, "circle": (self.circle(cid) or {}).get("name", "")}
@@ -525,7 +665,7 @@ class Safety:
         if now - self._duress_t.get(account, 0) >= DURESS_REST_S:
             self._duress_t[account] = now
             if cid:
-                self._tell_later(nid, cid, text, exclude=pid, title="URGENT")
+                self._tell_later(nid, cid, text, exclude=pid, title="URGENT", kind="duress", duress=True)
         return nid
 
     # ---- check-ins (timers and trip plans)
@@ -586,21 +726,22 @@ class Safety:
         if was == "missed":                               # the circle was told it was missed: now tell them it is all right
             text = "%s has checked in now (was due %s)." % (t["name"], clock(t["due"], t["zone"]))
             nid = self.notice("late", text, pid=t["person"], account=t["account"], circle=t["circle"], pos=pos, drill=t["drill"], timer=t["id"])
-            self._tell_later(nid, t["circle"], text, exclude=t["person"], drill=t["drill"])
+            self._tell_later(nid, t["circle"], text, exclude=t["person"], drill=t["drill"], kind="late")
         self._changed("timers")
 
     def extend(self, who, tid, due):
-        t = self._own_timer(who, tid)
-        if t["state"] != "open":
-            raise SafetyError("Only an open check-in can be moved.")
-        try:
-            due = float(due)
-        except (TypeError, ValueError):
-            raise SafetyError("Choose the new time.")
-        if due < time.time() + 60 or due > t["created"] + 14 * 86400:
-            raise SafetyError("The new time is at least a minute from now and within two weeks.")
-        t.update(due=due, reminded=False)
-        self._save_row("timers", t)
+        with self._lock:                                  # read and written under the lock: tick does the same
+            t = self._own_timer(who, tid)
+            if t["state"] != "open":
+                raise SafetyError("Only an open check-in can be moved.")
+            try:
+                due = float(due)
+            except (TypeError, ValueError):
+                raise SafetyError("Choose the new time.")
+            if due < time.time() + 60 or due > t["created"] + 14 * 86400:
+                raise SafetyError("The new time is at least a minute from now and within two weeks.")
+            t.update(due=due, reminded=False)
+            self._save_row("timers", t)
         self._changed("timers")
         return t
 
@@ -617,32 +758,38 @@ class Safety:
         """Reminders, missed check-ins (each told once) and the monthly drill."""
         now = now or time.time()
         for t in self._rows("timers", "state='open'"):
-            if t.get("remind_s") and not t.get("reminded") and now >= t["due"] - t["remind_s"]:
-                t["reminded"] = now
-                self._save_row("timers", t)
+            with self._lock:                              # read again: a check-in moved since the list was read keeps its new time
+                try:
+                    t = self._timer(t["id"])
+                except SafetyError:
+                    continue
+                if t["state"] != "open":
+                    continue
+                remind = bool(t.get("remind_s") and not t.get("reminded") and now >= t["due"] - t["remind_s"])
+                if remind:
+                    t["reminded"] = now
+                    self._save_row("timers", t)
+                missed = now >= t["due"] + t["grace_s"] and self._set_state("timers", t["id"], "missed", "open")
+                if missed:
+                    t = self._timer(t["id"])
+                    t["fired"] = now
+                    self._save_row("timers", t)
+            if remind:
                 node = self.best_node(t["person"]) if t["person"] is not None else None
                 if node and not self.ctx.dark() and self._granted("messages:send"):
                     text = (DRILL if t["drill"] else "") + "Reminder: check in by %s. Answer OK when you are back." % clock(t["due"], t["zone"])
-                    self._spawn(self._quiet_send(node, text))
-            if now >= t["due"] + t["grace_s"]:
-                if not self._set_state("timers", t["id"], "missed", "open"):
-                    continue
-                t = self._timer(t["id"])
-                t["fired"] = now
-                self._save_row("timers", t)
+                    self._spawn(self._quiet_send(node, text, "routine"))
+            if missed:
                 pos = self.position(t["person"])
                 plan = "; ".join(x for x in (t["what"], ("to " + t["where"]) if t["where"] else "", ("with " + t["with"]) if t["with"] else "") if x)
                 text = "%s has not checked in (due %s).%s%s" % (t["name"], clock(t["due"], t["zone"]), (" " + plan + ".") if plan else "", self.where_text(pos, now))
                 nid = self.notice("missed", text, pid=t["person"], account=t["account"], circle=t["circle"], pos=pos, drill=t["drill"], timer=t["id"])
-                self._tell_later(nid, t["circle"], text, exclude=t["person"], drill=t["drill"])
+                self._tell_later(nid, t["circle"], text, exclude=t["person"], drill=t["drill"], kind="missed")
                 self._changed("timers")
         self._practice(now)
 
-    async def _quiet_send(self, node, text):
-        try:
-            await self._send(node[0], text, peer=node[1])
-        except Exception:
-            pass
+    async def _quiet_send(self, node, text, level="normal"):
+        await self._send_all([("", node[0], {"peer": node[1]})], text, level)
 
     # ---- the "Are you OK?" sweep
     def sweep_start(self, who, cid, question="", drill=False, by_practice=False):
@@ -656,7 +803,7 @@ class Safety:
              "members": [{"id": pid, "name": self.name_of(pid)} for pid in c["members"]], "answers": {}, "accounts": self.accounts_of(c["members"])}
         with self._lock:
             sid = self.db.execute("INSERT INTO sweeps (state, t, value) VALUES ('open', ?, ?)", (time.time(), json.dumps(v))).lastrowid
-        self._tell_later(None, cid, q, drill=drill)
+        self._tell_later(None, cid, q, drill=drill, kind="sweep")
         self._changed("sweeps")
         return self._sweep(sid)
 
@@ -715,12 +862,8 @@ class Safety:
         async def run():
             if self.ctx.dark() or not self._granted("messages:send"):
                 return
-            for i, pid in enumerate(left):
-                node = self.best_node(pid)
-                if node:
-                    if i and self.pace:
-                        await asyncio.sleep(self.pace)
-                    await self._quiet_send(node, fit((DRILL if s["drill"] else "") + s["question"]))
+            jobs = [("", node[0], {"peer": node[1]}) for node in (self.best_node(pid) for pid in left) if node]
+            await self._send_all(jobs, fit((DRILL if s["drill"] else "") + s["question"]), level_of("sweep", s["drill"]))
         self._spawn(run())
         return {"asked": len(left)}
 
@@ -738,12 +881,12 @@ class Safety:
         s = self._sweep(sid)
         out = io.StringIO()
         w = csv.writer(out)
-        w.writerow(["Sweep", s["circle_name"], "Drill" if s["drill"] else "", datetime.fromtimestamp(s["started"]).isoformat(timespec="minutes")])
+        w.writerow(["Sweep", cell(s["circle_name"]), "Drill" if s["drill"] else "", datetime.fromtimestamp(s["started"]).isoformat(timespec="minutes")])
         w.writerow(["Name", "Answer", "Time", "How", "Message"])
         label = {"ok": "OK", "help": "Need help", "pickup": "Pick me up"}
         for m in s["members"]:
             a = s["answers"].get(str(m["id"]))
-            w.writerow([m["name"], label[a["state"]] if a else "No answer yet", datetime.fromtimestamp(a["t"]).isoformat(timespec="seconds") if a else "", a["how"] if a else "", a.get("text", "") if a else ""])
+            w.writerow([cell(m["name"]), label[a["state"]] if a else "No answer yet", datetime.fromtimestamp(a["t"]).isoformat(timespec="seconds") if a else "", a["how"] if a else "", cell(a.get("text", "")) if a else ""])
         return out.getvalue()
 
     # ---- net control
@@ -810,11 +953,11 @@ class Safety:
         n = self._net(nid)
         out = io.StringIO()
         w = csv.writer(out)
-        w.writerow(["Net", n["name"], "Opened by " + n["by"], datetime.fromtimestamp(n["started"]).isoformat(timespec="minutes")])
+        w.writerow(["Net", cell(n["name"]), "Opened by " + n["by"], datetime.fromtimestamp(n["started"]).isoformat(timespec="minutes")])
         w.writerow(["#", "Date", "Time", "Station", "Name", "Remarks", "Traffic", "How"])
         for e in n["log"]:
             d = datetime.fromtimestamp(e["t"])
-            w.writerow([e["n"], d.date().isoformat(), d.strftime("%H:%M:%S"), e["station"], e["name"], e["remarks"], "yes" if e["traffic"] else "", e["how"]])
+            w.writerow([e["n"], d.date().isoformat(), d.strftime("%H:%M:%S"), cell(e["station"]), cell(e["name"]), cell(e["remarks"]), "yes" if e["traffic"] else "", e["how"]])
         return out.getvalue()
 
     # ---- what comes over the radios
@@ -828,12 +971,13 @@ class Safety:
             self._seen_msgs.append(key)
             del self._seen_msgs[:-500]
         text = m["text"].strip()
-        if m.get("direction") == "tx":                    # sent from the page: a duress code there is its owner's
-            if text in self._sent:
+        if m.get("direction") == "tx":                    # sent from MeshFu: only the account that wrote it can give its own code
+            account = m.get("account")                    # (MeshFu names it for what a person sent; automatic sends have none)
+            if text in self._sent or not account:
                 return
-            for row in self._rows_profiles():
-                if row["duress"] and self._matches(row["duress"], text):
-                    self.duress(row["account"], how="message")
+            p = self.profile(account)
+            if p["duress"] and self._duress_in(p["duress"], text):
+                self.duress(str(account), how="message")
             return
         if m.get("direction") != "rx" or not m.get("from_id"):
             return
@@ -844,7 +988,7 @@ class Safety:
         duress = False
         for account in self.accounts_of([pid]):
             p = self.profile(account)
-            if p["duress"] and self._matches(p["duress"], text):
+            if p["duress"] and self._duress_in(p["duress"], text):
                 duress = True
                 self.duress(account, how="message")
         state, n_words = keyword(text)
@@ -884,12 +1028,7 @@ class Safety:
             out = ("%s NEEDS HELP." if state == "help" else "%s: please pick me up.") % name + self.where_text(pos)
             self._set_status(pid, account, state, pos, "message", drill)
             nid = self.notice(state, out, pid=pid, account=account, circle=cid, pos=pos, drill=drill)
-            self._tell_later(nid, cid, out, exclude=pid, drill=drill)
-
-    def _rows_profiles(self):
-        with self._lock:
-            rows = self.db.execute("SELECT key, value FROM profiles").fetchall()
-        return [dict(PROFILE, **json.loads(r[1]), account=r[0]) for r in rows]
+            self._tell_later(nid, cid, out, exclude=pid, drill=drill, kind=state)
 
     def _net_heard(self, radio, m):
         with self._lock:
@@ -941,9 +1080,9 @@ class Safety:
         text = "%s's radio is at %d%%." % (name, round(b))
         nid = self.notice("battery", text, pid=pid, account=accounts[0] if accounts else None, circle=cid, node=n["node_id"])
         if conf["nudge"]["self"] and not self.ctx.dark() and self._granted("messages:send"):
-            self._spawn(self._quiet_send((radio, n["node_id"]), "Your radio is at %d%%. Charge it soon." % round(b)))
+            self._spawn(self._quiet_send((radio, n["node_id"]), "Your radio is at %d%%. Charge it soon." % round(b), "routine"))
         if cid:
-            self._tell_later(nid, cid, text, exclude=pid)
+            self._tell_later(nid, cid, text, exclude=pid, kind="battery")
 
     def areas(self):
         t, rows = self._areas
@@ -979,7 +1118,7 @@ class Safety:
             text = ("%s entered %s." if inside else "%s left %s.") % (name, a["name"]) + ("" if inside else self.where_text(pos))
             accounts = self.accounts_of([pid])
             nid = self.notice("fence", text, pid=pid, account=accounts[0] if accounts else None, circle=f["tell"], pos=pos, area=a["name"], entered=inside)
-            self._tell_later(nid, f["tell"], text, exclude=pid)
+            self._tell_later(nid, f["tell"], text, exclude=pid, kind="fence")
 
     # ---- practice: a monthly drill sweep
     def _practice(self, now):
@@ -1190,7 +1329,7 @@ class Safety:
             if not self._may_see(who, v):
                 continue
             seen = who["name"] in (v.get("seen") or [])
-            out.append({"id": r["id"], "t": r["t"], "kind": r["kind"], "text": v["text"], "name": v.get("name"), "person": v.get("person"), "pos": v.get("pos"), "drill": v.get("drill"), "area": v.get("area"), "entered": v.get("entered"), "mine": v.get("account") == who["name"], "urgent": r["kind"] in URGENT, "seen": seen, "sent": v.get("sent") if rank(who["role"]) >= rank("operator") else []})
+            out.append({"id": r["id"], "t": r["t"], "kind": r["kind"], "text": v["text"], "name": v.get("name"), "person": v.get("person"), "pos": v.get("pos"), "drill": v.get("drill"), "note": v.get("note") or "", "area": v.get("area"), "entered": v.get("entered"), "mine": v.get("account") == who["name"], "urgent": r["kind"] in URGENT, "seen": seen, "sent": v.get("sent") if rank(who["role"]) >= rank("operator") else []})
             if len(out) >= limit:
                 break
         return out

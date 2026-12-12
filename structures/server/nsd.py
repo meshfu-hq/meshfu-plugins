@@ -158,8 +158,11 @@ class Structures:
         GeoPackage kept only for building outlines."""
         self.job = dict(self.job or {"state": state, "done": 0, "total": 0, "error": ""}, state=state, step="unpacking")
         gpkg = os.path.join(self.dir, self._file(state))
+        # unpacked or moved beside the kept file and checked there: a bad file never replaces the outlines kept for the state
+        work = gpkg if os.path.abspath(path) == gpkg else gpkg + ".new"
         try:
             if zipfile.is_zipfile(path):
+                work = gpkg + ".new"
                 with zipfile.ZipFile(path) as z:
                     member = next((n for n in z.namelist() if n.lower().endswith(".gpkg") and "/" not in n.strip("/")), None)
                     if not member:
@@ -170,11 +173,11 @@ class Structures:
                             if not block:
                                 break
                             dst.write(block)
-                os.replace(gpkg + ".part", gpkg)
-            elif os.path.abspath(path) != gpkg:
-                os.replace(path, gpkg)
+                os.replace(gpkg + ".part", work)
+            elif work != gpkg:
+                os.replace(path, work)
             self.job["step"] = "reading"
-            src = sqlite3.connect("file:%s?mode=ro&immutable=1" % gpkg, uri=True)
+            src = sqlite3.connect("file:%s?mode=ro&immutable=1" % work, uri=True)
             try:
                 if not src.execute("SELECT 1 FROM sqlite_master WHERE name='Struct_Point'").fetchone():
                     raise NSDError("That file isn't a USGS structures GeoPackage.")
@@ -188,17 +191,21 @@ class Structures:
                 has_outlines = bool(src.execute("SELECT 1 FROM sqlite_master WHERE name='Struct_Poly_FEMA'").fetchone())
             finally:
                 src.close()
+            keep = bool(outlines and has_outlines)
             with self.lock, self._db() as db:
+                if keep and work != gpkg:
+                    os.replace(work, gpkg)
                 db.execute("DELETE FROM points WHERE state = ?", (state,))
                 db.executemany("INSERT INTO points VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
-                keep = bool(outlines and has_outlines)
                 db.execute("INSERT OR REPLACE INTO states VALUES (?, ?, ?, ?, ?, ?)", (state, int(keep), len(rows), os.path.getsize(gpkg) if keep else 0, published, time.time()))
-            if not (outlines and has_outlines):
-                os.remove(gpkg)
+            if not keep:
+                for p in {work, gpkg}:
+                    if os.path.exists(p):
+                        os.remove(p)
             self.job = dict(self.job, step="done")
-            return {"state": state, "points": len(rows), "outlines": bool(outlines and has_outlines)}
+            return {"state": state, "points": len(rows), "outlines": keep}
         except Exception as e:
-            for p in (gpkg + ".part",):
+            for p in (gpkg + ".part", gpkg + ".new"):
                 if os.path.exists(p):
                     os.remove(p)
             self.job = dict(self.job, step="failed", error=str(e)[:200] or e.__class__.__name__)

@@ -16,7 +16,7 @@
     name: { label: 'Node', get: (r) => r.name },
     battery: { label: 'Battery now', get: (r) => r.battery, kind: 'number' },
     drain: { label: 'Drain at night', get: (r) => r.drain_per_h, kind: 'number' },
-    left: { label: 'At sunrise', get: (r) => r.at_sunrise, kind: 'number' },
+    left: { label: 'When the sun charges', get: (r) => r.at_sunrise, kind: 'number' },
     state: { label: 'Tonight', get: (r) => RANK[r.state] ?? 5, kind: 'number' },
     sun: { label: 'Sun tomorrow', get: (r) => r.tomorrow?.share, kind: 'number' },
   }, 'state')
@@ -38,7 +38,7 @@
             <td data-l="Node"><strong>{r.name}</strong>{#if r.position === 'home'}<div class="soft">Sun times at the home base.</div>{/if}</td>
             <td data-l="Battery now">{pct(r.battery)}</td>
             <td data-l="Drain at night">{r.drain_per_h !== null && r.drain_per_h !== undefined ? `${r.drain_per_h}% an hour` : ''}</td>
-            <td data-l="At sunrise">{pct(r.at_sunrise)}{#if r.useful_at}<div class="soft">{F.clock(r.useful_at)}</div>{/if}</td>
+            <td data-l="When the sun charges">{pct(r.at_sunrise)}{#if r.useful_at}<div class="soft">{F.clock(r.useful_at)}</div>{/if}</td>
             <td data-l="Tonight"><span class="st">{STATE[r.state] || r.state}</span>{#if r.why}<div class="soft">{WHY[r.why] || ''}</div>{/if}{#if r.dark_at}<div class="soft">{`Empty about ${F.clock(r.dark_at)}.`}</div>{/if}</td>
             {#if v.weather}<td data-l="Sun tomorrow">{r.tomorrow ? `${Math.round(r.tomorrow.share * 100)}% of the last three days` : ''}</td>{/if}
           </tr>

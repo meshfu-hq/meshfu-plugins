@@ -125,14 +125,14 @@ class Board:
                 return ["Boards: " + ", ".join("%s (%d)" % (b["board"], b["posts"]) for b in rows)[:190]]
             if cmd == "READ":
                 if len(words) < 3:
-                    return ["BB READ board. Boards: " + ", ".join(b["board"] for b in self.boards())[:160]]
+                    return ["Usage: BB READ board. Boards: " + ", ".join(b["board"] for b in self.boards())[:160]]
                 got = self.posts(words[2], READ_N)
                 if not got:
                     return ["Nothing on %s yet." % self._board(words[2])]
-                return [("%s %s: %s" % (time.strftime("%m-%d %H:%M", time.gmtime(p["t"])), p["who"][:16], p["text"]))[:200] for p in got]
+                return [("%s %s: %s" % (time.strftime("%m-%d %H:%M", time.localtime(p["t"])), p["who"][:16], p["text"]))[:200] for p in got]
             if cmd == "POST":
                 if len(words) < 4:
-                    return ["BB POST board your words"]
+                    return ["Usage: BB POST board your words"]
                 self.post(words[2], " ".join(words[3:]), name, via="mesh", radio_id=radio_id, node_id=node_id)
                 return ["Posted to %s." % self._board(words[2])]
         except BoardError as e:
@@ -151,6 +151,8 @@ class Board:
         if len(self._last) > 5000:
             self._last.clear()
         out = self.answer(radio_id, node, data.get("from_name") or node, data.get("text"))
+        # a reply is never itself a command, so two boards (or a board and an echo bot) cannot keep answering each other
+        out = [line if not line.split() or line.split()[0].upper() != "BB" else "> " + line for line in out or []]
         if out and self._loop:
             asyncio.run_coroutine_threadsafe(self._say(radio_id, data.get("peer"), out[:READ_N]), self._loop)
 

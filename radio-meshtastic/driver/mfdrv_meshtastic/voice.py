@@ -35,7 +35,7 @@ def _codec(bitrate):
     try:
         import pycodec2
     except ImportError:
-        raise VoiceError("Voice needs Codec2 (pycodec2), which is not installed beside MeshFu.")
+        raise VoiceError("Voice requires Codec2 (pycodec2), which is not installed with MeshFu.")
     return pycodec2.Codec2(bitrate)
 
 
@@ -55,7 +55,7 @@ def may_send(lora):
     """None when this radio may send voice, else the reason in words."""
     region = str(lora.get("region") or "")
     if region in NO_AUDIO_REGIONS:
-        return "Meshtastic does not allow voice in the %s region (its duty cycle is too small)." % region
+        return "Meshtastic does not allow voice in the %s region (its duty cycle limit is too low)." % region
     kbps = channel_kbps(lora)
     if kbps is None:
         return "The radio's channel speed is not known yet."

@@ -59,13 +59,13 @@
   {#if !v}<p class="soft">{failed ? 'The figures could not be read.' : 'Reading…'}</p>
   {:else}
     <div class="tiles">
-      <div class="tile"><span class="lab">Processor, whole machine</span><strong>{pct(m.busy)}</strong><span class="small soft">{m.load != null ? `Busy, of ${m.cores} cores · load ${m.load}` : `Busy, of ${m.cores} cores`}</span></div>
+      <div class="tile"><span class="lab">Processor, whole machine</span><strong>{pct(m.busy)}</strong><span class="small soft">{m.load != null ? `Of ${m.cores} cores · load average ${m.load}` : `Of ${m.cores} cores`}</span></div>
       <div class="tile"><span class="lab">Memory, whole machine</span><strong>{mb(m.memory_used_mb)}</strong><span class="small soft">{`In use, of ${mb(m.memory_total_mb)}`}</span></div>
       <div class="tile"><span class="lab">MeshFu and its radios</span><strong>{mb(meshfuMb)}</strong><span class="small soft">{`${pct(meshfuCpu)} of one core`}</span></div>
       <div class="tile"><span class="lab">Servers MeshFu manages</span><strong>{v.containers_asked ? mb(serversMb) : '–'}</strong><span class="small soft">{v.containers_asked ? `${pct(serversCpu)} of one core` : v.servers.length || v.note ? 'Being read…' : 'None set up'}</span></div>
       <div class="tile"><span class="lab">Disk, where the data is</span><strong>{m.disk_free_gb ?? '–'} GB</strong><span class="small soft">{`Free, of ${m.disk_total_gb ?? '–'} GB`}</span></div>
     </div>
-    <p class="small soft">Processor figures for a part are shares of one core: 100 % is one core fully busy, and this machine has {m.cores * 100} % to give. Updated every {v.every_s} seconds; servers every 30.</p>
+    <p class="small soft"><span>{`Processor figures for a part are shares of one core: 100 % is one core fully busy, and this machine has ${m.cores * 100} % to give.`}</span> <span>{`Updated every ${v.every_s} seconds; servers every 30.`}</span></p>
 
     <div class="card">
       <h3>MeshFu</h3>

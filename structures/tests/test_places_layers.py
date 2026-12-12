@@ -436,3 +436,39 @@ def test_public_lands_brought_in_served_and_removed(client):
 def test_public_lands_need_an_administrator(client, tmp_path):
     blob, _t = lands_file()
     assert client.put("/api/structures/lands", content=blob).status_code in (401, 403)
+
+
+def test_a_lands_file_removed_while_a_map_reads_it(tmp_path):
+    import importlib
+    pkg()
+    L = importlib.import_module("mfp_structures_pkg.lands")
+    blob, (x, y, z) = lands_file()
+    p = tmp_path / "in.pmtiles"
+    p.write_bytes(blob)
+    lands = L.Lands(types.SimpleNamespace(data_dir=str(tmp_path)))
+    lands.add(str(p), "padus-US-MA.pmtiles")
+    held = lands.open["US-MA"]["archive"]                  # what a map request on another thread holds
+    assert lands.remove("US-MA")
+    assert held.tile(z, x, y)                              # still readable: not closed under the request
+    lands.add(str((tmp_path / "again.pmtiles").write_bytes(blob) and tmp_path / "again.pmtiles"), "padus-US-MA.pmtiles")
+    held = lands.open["US-MA"]["archive"]
+    p2 = tmp_path / "other.pmtiles"
+    p2.write_bytes(blob)
+    lands.add(str(p2), "padus-US-MA.pmtiles")              # adding reopens every file
+    assert held.tile(z, x, y)
+
+
+def test_fema_answering_no_shelters_for_an_area_keeps_its_list(client):
+    blob, _note = new_file()
+    assert client.put("/api/structures/places", content=blob, headers=H).status_code == 200
+    ctx = client.app.state.phost.ctxs["structures"]
+    ctx.fema_get = lambda url: fema_page()
+    assert client.put("/api/plugins/v2/structures/permissions", json={"optional": ["internet:fetch@gis.fema.gov"]}, headers=H).status_code == 200
+    assert client.post("/api/structures/fema-shelters/refresh", headers=H).status_code == 200
+    for _ in range(50):
+        st = client.get("/api/structures", headers=H).json()
+        if st["fema"]["job"]["step"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    assert st["fema"]["job"]["step"] == "done" and st["fema"]["job"]["got"] == {"Massachusetts": 0}, st["fema"]["job"]
+    assert [f["properties"]["title"] for f in shapes(client, "shelters")] == ["Example High School"]

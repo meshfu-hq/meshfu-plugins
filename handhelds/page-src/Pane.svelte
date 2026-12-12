@@ -1,6 +1,6 @@
 <script lang="ts">
   // The Handheld radios plugin's pane, made to look and behave like CHIRP: a menu bar, a tab for each open list, the
-  // memory grid (every slot, empty ones too) edited in place, the usual keys, and Download from radio / Upload to radio.
+  // memory grid (every slot, empty ones too) edited in place, the usual keys, and Read from radio / Write to radio.
   // It reaches MeshFu only through `meshfu`, the page interface (version 2).
   import { flushSync, onDestroy, onMount, tick } from 'svelte'
   import { sorter } from '../../lib/sorting.svelte'
@@ -248,7 +248,7 @@
   const run = (fn: () => void) => () => { menu = ''; ctxMenu = null; fn() }
 
   // ---- file
-  let dialog = $state<'' | 'open' | 'saveas' | 'stock' | 'clone' | 'props' | 'copies' | 'drivers' | 'find'>('')
+  let dialog = $state<'' | 'open' | 'saveas' | 'stock' | 'clone' | 'restore' | 'props' | 'copies' | 'drivers' | 'find'>('')
   let saveName = $state(''), findText = $state('')
   function newList() { tabs = [...tabs, { id: '', name: 'Untitled', owner: me.name, rows: {}, dirty: false, undo: [], redo: [] }]; at = tabs.length - 1; sel = new Set(); cur = { row: 0, col: 0 }; status = 'A new, empty list.' }
   async function save(asName?: string) {
@@ -313,16 +313,16 @@
   async function openClone(kind: 'download' | 'upload') {
     if (!admin) { status = 'Reading and writing radios is for administrators.'; return }
     if (!v?.available) { status = 'CHIRP is not installed on this server, so radios cannot be read or written here.'; return }
-    if (kind === 'upload' && (!tab?.id || tab.dirty)) { status = 'Save the list before uploading it.'; return }
+    if (kind === 'upload' && (!tab?.id || tab.dirty)) { status = 'Save the list before writing it to a radio.'; return }
     cloneKind = kind; await radioParts(); dialog = 'clone'
   }
   async function clone() {
     dialog = ''
     if (cloneKind === 'download') {
-      if (await attempt(() => api('/api/handhelds/read', 'POST', { model, port, name: '' }))) follow('Downloading from the radio')
+      if (await attempt(() => api('/api/handhelds/read', 'POST', { model, port, name: '' }))) follow('Reading the radio')
     } else {
-      if (!confirm(`Upload "${tab!.name}" (${Object.keys(tab!.rows).length} memories) to the radio?\n\nThe radio is read first and that copy is kept, so it can be put back. Memories the list does not have are emptied on the radio.`)) return
-      if (await attempt(() => api('/api/handhelds/write', 'POST', { list: tab!.id, model, port }))) follow('Uploading to the radio')
+      if (!confirm(`Write "${tab!.name}" (${Object.keys(tab!.rows).length} memories) to the radio?\n\nThe radio is read first and that copy is kept, so it can be put back. Memories the list does not have are emptied on the radio.`)) return
+      if (await attempt(() => api('/api/handhelds/write', 'POST', { list: tab!.id, model, port }))) follow('Writing to the radio')
     }
   }
   // the job: a progress bar in the status bar, as CHIRP's clone progress
@@ -336,14 +336,19 @@
     if (j?.state !== 'done') return
     if (j.kind === 'read' && j.result?.list) { await openList(j.result.list); status = j.result.model ? `${busyMsg}: ${j.result.channels} memories (${j.result.model.replace(/_/g, ' ')}).` : `${busyMsg}: ${j.result.channels} memories.` }
     else if (j.kind === 'write' && j.result?.file) { const a = document.createElement('a'); a.href = '/api/handhelds/images/' + j.result.file; a.download = (tab?.name || 'radio') + '.img'; a.click(); status = 'Radio image saved.' }
-    else if (j.kind === 'write') status = j.result.problems?.length ? `Uploaded ${j.result.written} memories; ${j.result.problems.length} not taken by this radio (see Radio, Last upload).` : `Uploaded ${j.result.written} memories.`
+    else if (j.kind === 'write') status = j.result.problems?.length ? `Wrote ${j.result.written} memories; ${j.result.problems.length} not taken by this radio (see Radio, Last write).` : `Wrote ${j.result.written} memories.`
     else if (j.kind === 'drivers') { models = []; status = j.result.updated ? `Radio drivers updated: CHIRP of ${j.result.date}.` : 'The radio drivers are already the newest published.' }
     else status = `${busyMsg}: done.`
   }
-  async function restore(b: any) {
-    if (!confirm(`Write the saved copy from ${stamp(b.t)} back into the ${b.model}? Everything on the radio is replaced by it.`)) return
-    await radioParts()
-    if (await attempt(() => api('/api/handhelds/restore', 'POST', { backup: b.file, port }))) { dialog = ''; follow('Writing the saved copy back') }
+  // Write back asks for the port every time, with nothing chosen: a whole radio image must never go to a port the
+  // person did not pick here (another USB device, a LoRa stick or a GPS, may be the first or last one used)
+  let back: any = $state(null), backPort = $state('')
+  async function restore(b: any) { await radioParts(); back = b; backPort = ''; dialog = 'restore' }
+  async function doRestore() {
+    const b = back, p = backPort
+    if (!b || !p) return
+    if (!confirm(`Write the saved copy from ${stamp(b.t)} back into the ${b.model.replace(/_/g, ' ')} on ${p}? Everything on the radio is replaced by it.`)) return
+    if (await attempt(() => api('/api/handhelds/restore', 'POST', { backup: b.file, port: p }))) { dialog = ''; back = null; follow('Writing the saved copy back') }
   }
   async function saveImage(b: any) {
     if (!tab?.id || tab.dirty) { status = 'Save the list first.'; return }
@@ -372,7 +377,7 @@
     }
     status = `"${findText}" is not in this list.`
   }
-  const cell = (loc: number, c: Col) => { const r = tab?.rows[loc]; if (!r) return ''; const x = String(r[c.key] ?? ''); return c.show ? c.show(x) : c.key === 'Power' && !x ? 'High' : x }
+  const cell = (loc: number, c: Col) => { const r = tab?.rows[loc]; if (!r) return ''; const x = String(r[c.key] ?? ''); return c.show ? c.show(x) : c.key === 'Power' && !x ? 'Highest' : x }
   // the lists on this server (the start screen and the Open dialog: one list, one sort) and the saved copies of radios
   const listSort = sorter<any>('handhelds-lists', {
     order: { label: 'List order', get: (l) => (v?.lists || []).indexOf(l), kind: 'order' },
@@ -437,12 +442,12 @@
               <hr /><div class="sub">Columns</div>
               {#each COLS as c}<label><input type="checkbox" checked={!hidden.includes(c.key)} onchange={(e) => (hidden = e.currentTarget.checked ? hidden.filter((x) => x !== c.key) : [...hidden, c.key])} /> {c.title}</label>{/each}
             {:else}
-              <button onclick={run(() => openClone('download'))}>Download from radio… <kbd>Alt+D</kbd></button>
-              <button onclick={run(() => openClone('upload'))} disabled={!tab}>Upload to radio… <kbd>Alt+U</kbd></button>
+              <button onclick={run(() => openClone('download'))}>Read from radio… <kbd>Alt+D</kbd></button>
+              <button onclick={run(() => openClone('upload'))} disabled={!tab}>Write to radio… <kbd>Alt+U</kbd></button>
               <hr />
               <button onclick={run(() => (dialog = 'copies'))} disabled={!admin}>Saved copies of radios…</button>
               <button onclick={run(() => (dialog = 'drivers'))} disabled={!admin}>Radio drivers…</button>
-              {#if lastJob?.kind === 'write' && lastJob.result?.problems?.length}<button onclick={run(() => alert(lastJob.result.problems.map((p: any) => `Memory ${p.channel} ${p.name}: ${p.problem}`).join('\n')))}>Last upload: not taken…</button>{/if}
+              {#if lastJob?.kind === 'write' && lastJob.result?.problems?.length}<button onclick={run(() => alert(lastJob.result.problems.map((p: any) => `Memory ${p.channel} ${p.name}: ${p.problem}`).join('\n')))}>Last write: not taken…</button>{/if}
             {/if}
           </div>
         {/if}
@@ -493,9 +498,9 @@
     <div class="start">
       <h2>Handheld radios</h2>
       <p class="soft">Channel lists for analog handhelds, edited the way CHIRP edits them: they are CHIRP CSV files, so they open in CHIRP and CHIRP's exports open here. Programming a radio transmits nothing; using the channels is the license holder's part.</p>
-      <div class="row"><button class="primary" onclick={() => (dialog = 'open')}>Open…</button><button onclick={newList}>New</button>{#if admin}<button onclick={() => openClone('download')}>Download from radio…</button>{/if}</div>
+      <div class="row"><button class="primary" onclick={() => (dialog = 'open')}>Open…</button><button onclick={newList}>New</button>{#if admin}<button onclick={() => openClone('download')}>Read from radio…</button>{/if}</div>
       {#if v?.lists?.length}<div class="row listhead"><h3 class="grow">On this server</h3><SortPick s={listSort} /></div>
-        {#each listSort.sort(v.lists) as l (l.id)}<button class="plain item" onclick={() => openList(l.id)}><strong translate="no">{l.name}</strong> <span class="soft small">{l.channels} memories · {l.owner || '?'} · {stamp(l.updated)}</span></button>{/each}{/if}
+        {#each listSort.sort(v.lists) as l (l.id)}<button class="plain item" onclick={() => openList(l.id)}><strong translate="no">{l.name}</strong> <span class="soft small">{`${l.channels === 1 ? '1 memory' : l.channels + ' memories'} · ${l.owner || '?'} · ${stamp(l.updated)}`}</span></button>{/each}{/if}
     </div>
   {/if}
 
@@ -522,7 +527,7 @@
         <h3>Open</h3>
         <label class="button">From this computer (CHIRP .img or .csv)…<input type="file" accept=".img,.csv,text/csv" hidden bind:this={fileInput} onchange={openFile} /></label>
         <div class="row"><div class="sub grow">Saved on this server</div>{#if v?.lists?.length}<SortPick s={listSort} />{/if}</div>
-        <div class="listbox">{#each listSort.sort(v?.lists || []) as l (l.id)}<button class="plain item" onclick={() => { dialog = ''; openList(l.id) }}><strong translate="no">{l.name}</strong> <span class="soft small">{l.channels} memories · {l.owner || '?'} · {stamp(l.updated)}</span></button>{:else}<p class="soft">None yet.</p>{/each}</div>
+        <div class="listbox">{#each listSort.sort(v?.lists || []) as l (l.id)}<button class="plain item" onclick={() => { dialog = ''; openList(l.id) }}><strong translate="no">{l.name}</strong> <span class="soft small">{`${l.channels === 1 ? '1 memory' : l.channels + ' memories'} · ${l.owner || '?'} · ${stamp(l.updated)}`}</span></button>{:else}<p class="soft">None yet.</p>{/each}</div>
         <div class="row end"><button onclick={() => (dialog = '')}>Cancel</button></div>
       {:else if dialog === 'saveas'}
         <h3>Save As</h3>
@@ -536,12 +541,19 @@
           <p class="small soft">Added from memory {tab ? slots[cur.row] : 0} on (the selected memory).</p>{/if}
         <div class="row end"><button onclick={() => (dialog = '')}>Cancel</button><button class="primary" disabled={!stockPick.size} onclick={addStock}>Add {stockPick.size}</button></div>
       {:else if dialog === 'clone'}
-        <h3>{cloneKind === 'download' ? 'Download from radio' : 'Upload to radio'}</h3>
+        <h3>{cloneKind === 'download' ? 'Read from radio' : 'Write to radio'}</h3>
         <label>Port<select bind:value={port}>{#each ports as p}<option value={p.device}>{p.name}</option>{:else}<option value="">No programming cable found</option>{/each}</select></label>
         <label>Vendor<select bind:value={vendor} onchange={() => (model = '')}><option value="">Choose…</option>{#each vendors as x}<option value={x}>{x}</option>{/each}</select></label>
         <label>Model<select bind:value={model}><option value="">Choose…</option>{#each vmodels as m (m.id)}<option value={m.id}>{m.model}{m.variant ? ' ' + m.variant : ''}</option>{/each}</select></label>
         <p class="small soft">{cloneKind === 'upload' ? 'Plug the cable into the server and the radio, turn the radio on and the volume up. The radio is read first and that copy is kept, so it can be put back.' : 'Plug the cable into the server and the radio, turn the radio on and the volume up. Nothing on the radio changes.'}</p>
         <div class="row end"><button onclick={() => (dialog = '')}>Cancel</button><button class="primary" disabled={!model || !port} onclick={clone}>OK</button></div>
+      {:else if dialog === 'restore' && back}
+        <h3>Write back</h3>
+        <p class="small">{`The saved copy from ${stamp(back.t)} of a ${back.model.replace(/_/g, ' ')}.`}</p>
+        <label>Port<select bind:value={backPort}><option value="">Choose…</option>{#each ports as p}<option value={p.device}>{p.name}</option>{/each}</select></label>
+        {#if !ports.length}<p class="small">No programming cable found.</p>{/if}
+        <p class="small soft">Plug the cable into the server and the radio, turn the radio on and the volume up. Everything on the radio is replaced by the saved copy.</p>
+        <div class="row end"><button onclick={() => (dialog = 'copies')}>Cancel</button><button class="primary" disabled={!backPort} onclick={doRestore}>Write back</button></div>
       {:else if dialog === 'props' && props}
         <h3>Memory {props.Location}</h3>
         <div class="form">{#each COLS as c}<label>{c.title}{#if c.opts}<select bind:value={props[c.key]} disabled={!canEdit || !inSlots}>{#each c.opts as o}<option value={o}>{o || '(none)'}</option>{/each}</select>{:else}<input bind:value={props[c.key]} disabled={!canEdit || !inSlots} placeholder={c.hint || ''} />{/if}</label>{/each}</div>
@@ -565,8 +577,8 @@
         <h3>Radio drivers</h3>
         {#if v?.drivers}<p class="small">{driversText(v.drivers)}</p>{/if}
         <div class="row"><button onclick={checkDrivers}>Check for an update</button>
-          {#if check}{#if check.newer}<span class="small">CHIRP of {check.available.date} is available ({check.available.models} models, tested).</span><button class="primary" onclick={updateDrivers}>Update</button>{:else}<span class="small soft">These are the newest published drivers.</span>{/if}{/if}</div>
-        {#if v?.drivers?.previous}<button onclick={undoDrivers}>Revert to CHIRP {v.drivers.previous.date}</button>{/if}
+          {#if check}{#if check.newer}<span class="small">{`CHIRP of ${check.available.date} is available (${check.available.models} models).`}</span><button class="primary" onclick={updateDrivers}>Update</button>{:else}<span class="small soft">These are the newest published drivers.</span>{/if}{/if}</div>
+        {#if v?.drivers?.previous}<button onclick={undoDrivers}>{`Undo the update (back to CHIRP of ${v.drivers.previous.date})`}</button>{/if}
         <p class="small soft">New drivers are tested here before they are used, and the ones before are kept so an update can be undone.</p>
         <div class="row end"><button onclick={() => (dialog = '')}>Close</button></div>
       {/if}

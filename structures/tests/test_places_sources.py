@@ -264,3 +264,27 @@ def test_an_older_database_gets_the_id_column(tmp_path):
     pl = P.Places(types.SimpleNamespace(data_dir=str(tmp_path)), str(tmp_path / "s.db"), threading.Lock())
     rows = pl.records(None, ["police"])
     assert [(r["name"], r["ref"]) for r in rows] == [("Old Row", "")]
+
+
+def test_gauge_with_no_current_reading_and_a_service_down():
+    import importlib
+    pkg()
+    mod = importlib.import_module("mfp_structures_pkg.gauges")
+    rows = [{"ref": "usgs:USGS-00000001 wsc:01XX001", "name": "Example", "lat": 43.5, "lon": -73.0, "label": "Stream gauge", "note": "", "website": "",
+             "src_name": "USGS stream gauges", "as_of": ""}]
+    view = (-73.1, 43.4, -72.9, 43.6)
+    # USGS answers, with no current value; the Water Survey is down (404 from the stand-in)
+    ctx = FakeCtx({"latest-continuous": {"features": []}})
+    g = mod.Gauges(ctx, lambda host: True)
+    g.layer(rows, view, "#0277bd")
+    wait_quiet(g)
+    assert any("latest-continuous" in u for u in ctx.asked) and any("hydrometric" in u for u in ctx.asked)   # one down doesn't stop the other
+    out = g.layer(rows, view, "#0277bd")
+    wait_quiet(g)
+    assert "No current reading." in out["features"][0]["properties"]["lines"]              # not "being fetched" for ever
+    asked = len(ctx.asked)
+    g.readings.clear()                                                                      # even with nothing kept, the failed service waits
+    out = g.layer(rows, view, "#0277bd")
+    wait_quiet(g)
+    assert not any("hydrometric" in u for u in ctx.asked[asked:])
+    assert g.lines("wsc:01XX001") == ["The latest reading couldn't be fetched. MeshFu tries again in a few minutes."]

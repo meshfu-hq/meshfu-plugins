@@ -3,7 +3,8 @@
   // between them with the straight line and its Fresnel zone, and the reasons. (server: Coverage.link)
   let { meshfu, plan, onclose, onheights }: { meshfu: any; plan: any; onclose: () => void; onheights: (ah: number, bh: number) => void } = $props()
   const F = meshfu.format
-  let ah = $state(plan?.a?.height_m ?? 2), bh = $state(plan?.b?.height_m ?? 2)
+  // the heights the server used (main.ts keeps them in plan.a.h and plan.b.h), so Recalculate does not put 2 m in their place
+  let ah = $state(plan?.a?.h || plan?.result?.a?.height_m || 2), bh = $state(plan?.b?.h || plan?.result?.b?.height_m || 2)
   const r = $derived(plan?.result)
   const VERDICT: Record<string, string> = { good: 'Should work well', maybe: 'May work', unlikely: 'Unlikely to work' }
   // the profile, drawn in a box 300 by 120: land (with the earth's bulge), the straight line, and 60% of the first Fresnel zone

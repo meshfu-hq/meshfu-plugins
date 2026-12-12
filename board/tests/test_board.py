@@ -31,6 +31,8 @@ def test_on_the_page_and_over_the_mesh(tmp_path):
         assert b.answer("r", "!n1", "Amy", "BB LIST") == ["Boards: general (1), roads (0)"]
         assert b.answer("r", "!n1", "Amy", "bb post roads Bridge out at mile 4") == ["Posted to roads."]
         assert b.answer("r", "!n1", "Amy", "BB POST nosuch hello") == ["There is no board named nosuch."]
+        for cmd in ("BB", "BB LIST", "BB READ", "BB POST", "BB POST roads", "BB READ nosuch", "BB WHAT"):    # no answer is a command itself: two boards never talk in a loop
+            assert all(not line.split() or line.split()[0].upper() != "BB" for line in b.answer("r", "!n1", "Amy", cmd)), cmd
         got = b.answer("r", "!n1", "Amy", "BB READ roads")
         assert len(got) == 1 and got[0].endswith("Amy: Bridge out at mile 4")
         for i in range(5):

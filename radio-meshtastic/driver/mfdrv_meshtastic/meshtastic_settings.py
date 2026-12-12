@@ -46,7 +46,7 @@ LABELS = {
     "lora.tx_enabled": "Transmit enabled", "lora.tx_power": "Transmit power (dBm)", "lora.channel_num": "Frequency slot",
     "lora.override_duty_cycle": "Override duty cycle limit", "lora.sx126x_rx_boosted_gain": "Boosted receive gain (SX126x radios)",
     "lora.override_frequency": "Set frequency (MHz)", "lora.pa_fan_disabled": "Disable amplifier fan", "lora.ignore_mqtt": "Ignore MQTT messages",
-    "lora.config_ok_to_mqtt": "Allow my messages to be uplinked to MQTT", "lora.fem_lna_mode": "Receive amplifier (LNA)", "lora.serial_hal_only": "Use only the serial radio link",
+    "lora.config_ok_to_mqtt": "Allow this radio's messages to be uplinked to MQTT", "lora.fem_lna_mode": "Receive amplifier (LNA)", "lora.serial_hal_only": "Use only the serial radio link",
     "device.role": "Role", "device.button_gpio": "Button pin", "device.buzzer_gpio": "Buzzer pin", "device.rebroadcast_mode": "Rebroadcast mode",
     "device.node_info_broadcast_secs": "Node info broadcast interval (seconds)", "device.double_tap_as_button_press": "Double tap as button press",
     "device.disable_triple_click": "Disable triple-click GPS toggle", "device.tzdef": "Time zone", "device.led_heartbeat_disabled": "Disable heartbeat LED",
@@ -136,7 +136,7 @@ STRIP = {"serial.baud": "BAUD_", "audio.bitrate": "CODEC2_", "display.compass_or
 PRECISIONS = ((0, "Not shared"), (10, "Within about 23 km (14 mi)"), (11, "Within about 12 km (7 mi)"), (12, "Within about 6 km (3.6 mi)"), (13, "Within about 3 km (1.8 mi)"),
               (14, "Within about 1.5 km (0.9 mi)"), (15, "Within about 730 m (2400 ft)"), (16, "Within about 360 m (1200 ft)"), (17, "Within about 180 m (600 ft)"),
               (18, "Within about 90 m (300 ft)"), (19, "Within about 45 m (150 ft)"), (32, "Exact"))
-DEFAULT_PRECISION = 12                   # a new channel shares the position to within about 6 km until told otherwise
+DEFAULT_PRECISION = 0                    # a new channel shares no position until told otherwise
 HINTS = {
     "lora.region": "Sets the legal frequencies and power. Use the one for the country the radio is in.",
     "lora.modem_preset": "Every radio on a mesh must use the same preset. Changing it cuts this radio off from the others.",
@@ -151,7 +151,6 @@ HINTS = {
     "device.role": "What the radio does for the mesh. Client suits most; router roles are for well-placed fixed radios only.",
     "device.rebroadcast_mode": "Which messages from other nodes this radio relays.",
     "device.node_info_broadcast_secs": "How often the radio announces its name.",
-    "device.tzdef": "A POSIX time zone, like EST5EDT,M3.2.0,M11.1.0.",
     "position.position_broadcast_secs": "The maximum time between position reports.",
     "position.position_broadcast_smart_enabled": "Reports sooner when the radio has moved and later when it has not.",
     "position.fixed_position": "The radio reports a set position, not one from GPS.",
@@ -172,7 +171,7 @@ HINTS = {
     "store_forward.enabled": "Stores messages for radios that were out of range and sends them on request. Requires a radio with spare memory.",
     "range_test.enabled": "Sends numbered test messages. For testing only: it congests the channel.",
     "lora.fem_lna_mode": "The low-noise amplifier some radios have ahead of the receiver. On improves reception of weak signals; off suits locations with strong signals nearby.",
-    "device.tzdef": "Used for the clock on the radio's screen.",
+    "device.tzdef": "Used for the clock on the radio's screen. A POSIX time zone, for example EST5EDT,M3.2.0,M11.1.0.",
     "store_forward.is_server": "The server stores messages and resends them on request. It requires a radio with spare memory (an ESP32 with PSRAM).",
     "store_forward.records": "0 lets the radio store as many as its memory allows.",
     "store_forward.history_return_max": "0 uses the firmware default, 25.",

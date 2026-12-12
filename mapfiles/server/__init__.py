@@ -70,11 +70,18 @@ def shapes_from(path):
     if src.startswith("zip://"):                       # a zipped shapefile: GDAL reads inside the zip
         src = "/vsizip/" + src[len("zip://"):]
     feats, size = [], 0
+    too_many = lambda: MapFileError("That file has too many shapes to draw at once (over %d, or over %d MB). Cut it to the area you need, or convert it to vector tiles (PMTiles or MBTiles)."
+                                    % (MAX_FEATURES, MAX_SHAPES_BYTES // 1024 ** 2))
     try:
         for layer, gtype in pyogrio.list_layers(src):
             if gtype is None:
                 continue
-            meta, _fids, geoms, fields = pyogrio.raw.read(src, layer=layer)
+            # the limit is kept by the read itself: a statewide file of millions of shapes is not read whole into
+            # memory first (that could stop MeshFu before any message)
+            left = MAX_FEATURES + 1 - len(feats)
+            if left <= 0:
+                raise too_many()
+            meta, _fids, geoms, fields = pyogrio.raw.read(src, layer=layer, max_features=left)
             crs = meta.get("crs")
             turn = bool(crs) and str(crs).upper() not in ("EPSG:4326", "OGC:CRS84")
             names = list(meta.get("fields") or [])
@@ -98,8 +105,7 @@ def shapes_from(path):
                 feats.append({"type": "Feature", "properties": props, "geometry": g})
                 size += len(json.dumps(g))
                 if len(feats) > MAX_FEATURES or size > MAX_SHAPES_BYTES:
-                    raise MapFileError("That file has too many shapes to draw at once (over %d, or over %d MB). Cut it to the area you need, or convert it to vector tiles (PMTiles or MBTiles)."
-                                       % (MAX_FEATURES, MAX_SHAPES_BYTES // 1024 ** 2))
+                    raise too_many()
     except MapFileError:
         raise
     except Exception as e:

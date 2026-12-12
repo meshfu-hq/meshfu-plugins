@@ -59,6 +59,7 @@
     <div class="line" class:unseen={!n.seen}>
       <div class="small soft">{stamp(n.t)}</div>
       <div class:bad={n.urgent}>{(n.drill ? 'Drill. ' : '') + noticeWords(n)}</div>
+      {#if n.note}<div translate="no">{n.note}</div>{/if}
       <div class="small soft">{KIND[n.kind] || n.kind}</div>
       {#if staff && n.sent?.length}<div class="small soft">{#each n.sent as x}<div>{x.ok ? `Sent to ${x.to}.` : `Not sent to ${x.to}: ${x.why}.`}</div>{/each}</div>{/if}
       <div class="row wrap">{#if n.pos}<button class="mini" onclick={() => show(n.pos, n.name)}>Map</button>{/if}{#if !n.seen}<button class="mini" onclick={() => seen([n.id])}>Seen</button>{/if}</div>

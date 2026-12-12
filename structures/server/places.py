@@ -7,7 +7,7 @@ The same place in several sources is shown once: places of the same kind (or of 
 such as a clinic and a doctor's office) are matched by distance and by how alike their names, phone numbers and
 addresses are. Each value of the merged place keeps the source it came from, and that source's date.
 """
-import csv, datetime, difflib, gzip, io, json, math, re, sqlite3, threading, time, unicodedata
+import csv, datetime, difflib, gzip, io, json, math, re, sqlite3, threading, time, unicodedata, zlib
 
 from .fema import CAVEAT as SHELTER_CAVEAT        # "Unknown status, may not be open.", said of every shelter
 from .kinds import (KIND_COLORS, KINDS, LAYERS, NUMBER_KINDS, PRIORITY, USGS, US_STATES, WHERE_PRIORITY, default_icon, family, kinds_to_read, layer_kinds,
@@ -265,7 +265,7 @@ def feature(p, color):
     if note:
         lines.append(note)
     if p["approx"]:
-        lines.append("Shown at its town: the exact spot is not known")
+        lines.append("Shown at its municipality: the exact spot is not known")
     for s in p["sources"]:
         lines.append("Source: %s" % (s["name"] + (", " + s["as_of"] if s["as_of"] else "")))
     props = {"title": p["name"] or p["label"], "lines": lines, "color": color, "kind": p["kind"]}
@@ -327,7 +327,31 @@ def _flag(v):
     return True if t in ("1", "true", "yes", "y") else False if t in ("0", "false", "no", "n") else None
 
 
+# what a damaged or odd file can raise while it is read (a bad gzip, a huge CSV field, a JSON value of the wrong type)
+READ_ERRORS = (ValueError, TypeError, AttributeError, KeyError, csv.Error, OSError, EOFError, zlib.error)
+
+
 def read_place_file(blob):
+    """A place file, or PlacesError (never another exception, so the upload is answered with a message)."""
+    try:
+        return _read_place_file(blob)
+    except PlacesError:
+        raise
+    except READ_ERRORS:
+        raise PlacesError("That file isn't a MeshFu place file.")
+
+
+def read_list(blob):
+    """A list of places, or PlacesError (never another exception, so the upload is answered with a message)."""
+    try:
+        return _read_list(blob)
+    except PlacesError:
+        raise
+    except READ_ERRORS:
+        raise PlacesError("That file couldn't be read.")
+
+
+def _read_place_file(blob):
     """A place file: the JSON MeshFu's builder makes ({format: "meshfu-places", fields, places, sources, ...}), or a CSV
     with the columns kind, name, lat, lon, phone, address, website, source, as_of. Returns (about, rows)."""
     text = _text(blob)
@@ -336,7 +360,7 @@ def read_place_file(blob):
             data = json.loads(text)
         except ValueError:
             raise PlacesError("That file isn't a MeshFu place file.")
-        if data.get("format") != "meshfu-places" or not isinstance(data.get("places"), list) or not isinstance(data.get("fields"), list):
+        if not isinstance(data, dict) or data.get("format") != "meshfu-places" or not isinstance(data.get("places"), list) or not isinstance(data.get("fields"), list):
             raise PlacesError("That file isn't a MeshFu place file.")
         if int(data.get("version") or 0) > 1:
             raise PlacesError("That place file is from a newer MeshFu; update Places to read it.")
@@ -381,7 +405,7 @@ def is_cms(header):
     return "facility id" in h and "facility name" in h
 
 
-def read_list(blob):
+def _read_list(blob):
     """A person's own list or the CMS hospital file: (kind of list, rows), each row with what it says of where the
     place is (lat/lon if it has them; address, city, state and zip if not)."""
     text = _text(blob)
@@ -741,7 +765,7 @@ class Places:
                         continue
             out.append(rec)
         if not out:
-            raise PlacesError("None of the places in that file could be put on the map (no position, no matching place here, and no town found).")
+            raise PlacesError("None of the places in that file could be put on the map (no position, no matching place here, and no municipality found).")
         saved = self._save(set_id, title, what, about, out, report)
         return dict(saved, report=report)
 

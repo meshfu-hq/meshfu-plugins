@@ -2,6 +2,7 @@
   // START triage tags for a mass-casualty incident: tag, color, where found, where taken. Private: only operators see
   // this; only the tag, color and places go over the mesh (private channels or one node); deleted when the incident
   // is closed.
+  import { untrack } from 'svelte'
   import { sorter } from '../../lib/sorting.svelte'
   import SortTh from '../../lib/SortTh.svelte'
   import SortPick from '../../lib/SortPick.svelte'
@@ -23,12 +24,14 @@
 
   let add = $state<any>({ tag: '', color: '', where: '', lat: '', lon: '', note: '' }), open = $state<number | null>(null), sending = $state(false), busy = $state(false)
   const cur = $derived(v.patients.find((p: any) => p.id === open) || null)
+  // "Taken to" is filled in again only when another patient is opened, not on every reload (they come with each change)
+  const curId = $derived(cur?.id ?? null)
   let dest = $state('')
-  $effect(() => { dest = cur?.dest || '' })
+  $effect(() => { curId; dest = untrack(() => cur?.dest || '') })
   function here(target: any) {
     if (!navigator.geolocation) { meshfu.say('This browser cannot tell where it is.'); return }
     navigator.geolocation.getCurrentPosition((p) => { target.lat = p.coords.latitude.toFixed(5); target.lon = p.coords.longitude.toFixed(5) },
-      () => meshfu.say('This browser did not give its position. It gives it only over https, and only when allowed.'), { enableHighAccuracy: true, timeout: 15000 })
+      () => meshfu.say('The browser did not share its position. Browsers share it only over HTTPS and only with your permission.'), { enableHighAccuracy: true, timeout: 15000 })
   }
   async function save() {
     const out = await attempt(() => api('/api/teams/patients', 'POST', add))
@@ -50,8 +53,8 @@
     <button onclick={() => printPatients(v.incident, s.sort(v.patients))} disabled={!v.patients.length}>Print</button>
     <a href="/api/teams/patients.csv" download class:off={!v.patients.length}>Download as CSV</a>
   </div>
-  <p class="small soft">Private: only operators and administrators see this list. Only the tag, the color and the places go over the mesh, never the note. The list is deleted when the incident is closed.</p>
-  <div class="row wrap">{#each counts as [c, n] (c)}<span class="chip tc-{c}">{COLOR[c].split(':')[0]} <b>{n}</b></span>{/each}<span class="chip">Removed <b>{away}</b></span></div>
+  <p class="small soft">Private: only operators and administrators see this list. Only the tag, the color and the places go over the mesh, never the note. The list is deleted when the incident is closed. The activity log says only that a patient was listed, changed or sent, without these details.</p>
+  <div class="row wrap">{#each counts as [c, n] (c)}<span class="chip tc-{c}">{COLOR[c].split(':')[0]} <b>{n}</b></span>{/each}<span class="chip">Taken away <b>{away}</b></span></div>
 </div>
 
 <div class="card">

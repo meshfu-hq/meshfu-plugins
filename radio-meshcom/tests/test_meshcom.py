@@ -25,10 +25,10 @@ def node():
     s.close()
 
 
-def radio(node, **options):
+def radio(stand_in, **options):
     events = []
     port = free_port()
-    d = load("meshcom")("meshcom:udp:%d" % port, lambda ev, data=None: events.append((ev, data)), dict(options, node_port=node.getsockname()[1]))
+    d = load("meshcom")("meshcom:udp:%d" % port, lambda ev, data=None: events.append((ev, data)), dict(options, node_port=stand_in.getsockname()[1]))
     d.start()
     return d, events, port
 
@@ -71,13 +71,19 @@ def test_sends_only_with_an_amateur_call_sign(node):
     d, events, port = radio(node, call="w1aw-7")
     try:
         assert d.me["id"] == "W1AW-7" and "direct" in d.capabilities and d.max_text == 150
-        with pytest.raises(RadioError, match="not known yet"):                        # nothing heard from the node, no address given
+        with pytest.raises(RadioError, match="node's address"):                       # no address given: nothing is sent
             d.send_text("hi")
         node.sendto(json.dumps({"type": "msg", "src": "OE1ABC-1", "dst": "W1AW-7", "msg": "for you"}).encode(), ("127.0.0.1", port))
         pkt = wait(lambda: [data for ev, data in events if ev == "packet"])[0]
         got = [f for f in pkt["facts"] if f["fact"] == "message"]
         assert got and got[0]["peer"] == "OE1ABC-1" and got[0]["text"] == "for you"   # a direct message to our call sign
-        # to everyone, to a group, and to one station: handed to the node that feeds us
+        with pytest.raises(RadioError, match="node's address"):                       # nor to whoever sent the last packet
+            d.send_text("hi")
+    finally:
+        d.stop()
+    d, events, port = radio(node, call="w1aw-7", node="127.0.0.1")
+    try:
+        # to everyone, to a group, and to one station: handed to the node set in the settings
         assert d.send_text("  hello\nall  ")["ack"] == "sent"
         assert json.loads(node.recvfrom(4096)[0]) == {"type": "msg", "dst": "*", "msg": "hello all"}
         d.send_text("to the group", channel=20)

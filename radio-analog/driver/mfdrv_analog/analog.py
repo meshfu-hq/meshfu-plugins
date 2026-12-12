@@ -32,8 +32,8 @@ MORSE = {"A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.",
          "U": "..-", "V": "...-", "W": ".--", "X": "-..-", "Y": "-.--", "Z": "--..", "0": "-----", "1": ".----", "2": "..---",
          "3": "...--", "4": "....-", "5": ".....", "6": "-....", "7": "--...", "8": "---..", "9": "----.", "/": "-..-.", "-": "-....-"}
 IDENT = re.compile(r"^\s*de\s+([A-Z0-9/-]{3,14})\s*$", re.I)
-NOT_LICENSED = ("This radio has not been confirmed as yours to transmit with. In its settings, tick that you are licensed to "
-                "transmit with this radio on its frequency.")
+NOT_LICENSED = ("This radio has not been confirmed as yours to transmit with. In its settings, check "
+                "\"I am licensed to transmit with this radio on its frequency\".")
 
 
 # ---- sound
@@ -228,7 +228,7 @@ class AlsaAudio:
         if not self.aplay or not self.arecord:
             raise RadioError("Playing and recording on a sound card need aplay and arecord (the alsa-utils package), which are not on "
                              "this server. MeshFu's container does not have them yet.")
-        self.out_dev, self.in_dev, self.player, self.rec = out_dev, in_dev, None, None
+        self.out_dev, self.in_dev, self.player, self.rec, self.fails = out_dev, in_dev, None, None, 0
 
     def begin(self):
         self.player = subprocess.Popen([self.aplay, "-q", "-t", "raw", "-f", "S16_LE", "-r", str(RATE), "-c", "1", "-D", self.out_dev, "-"],
@@ -251,12 +251,21 @@ class AlsaAudio:
     def read(self, n):
         if self.rec is None or self.rec.poll() is not None:
             self.rec = subprocess.Popen([self.arecord, "-q", "-t", "raw", "-f", "S16_LE", "-r", str(RATE), "-c", "1", "-D", self.in_dev, "-"],
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         data = self.rec.stdout.read(n)
-        if not data:
-            time.sleep(1)
-            return None
-        return data
+        if data:
+            self.fails = 0
+            return data
+        # arecord ended at once (a wrong or busy device): wait longer each time, and say why after a few tries
+        try:
+            why = (self.rec.communicate(timeout=2)[1] or b"").decode("utf-8", "replace").strip().splitlines()
+        except Exception:
+            why = []
+        self.fails += 1
+        time.sleep(min(60, 2 ** self.fails))
+        if self.fails == 3 or self.fails % 30 == 0:
+            raise RadioError("The listening sound device %s could not be opened%s. Nothing is heard until it can." % (self.in_dev, (": " + why[-1][:120]) if why else ""))
+        return None
 
     def close(self):
         self.finish()
@@ -264,13 +273,13 @@ class AlsaAudio:
             self.rec.terminate()
 
 
-def num(o, key, default, low, high):
+def num(o, key, default, low, high, label=None):
     """A whole-number setting within its bounds; missing or unreadable: the default (0 is a value)."""
     v = o.get(key)
     try:
         v = default if v is None or v == "" else int(float(v))
     except (TypeError, ValueError):
-        raise RadioError("%s is a number." % key)
+        raise RadioError("%s must be a number." % (label or key))
     return max(low, min(high, v))
 
 
@@ -293,10 +302,10 @@ class AnalogDriver(Driver):
         self.standin = self.device == "standin"
         self.licensed = bool(o.get("licensed"))
         self.frequency = str(o.get("frequency") or "").strip()[:30]
-        self.squelch = num(o, "squelch", 8, 1, 100)                                   # percent of full scale, as RMS
-        self.tx_delay = num(o, "tx_delay_ms", 250, 0, 1000) / 1000.0
-        self.tail = num(o, "tail_ms", 150, 0, 1000) / 1000.0
-        self.max_tx = num(o, "max_tx_s", MAX_TX, 5, MAX_TX)
+        self.squelch = num(o, "squelch", 8, 1, 100, "Squelch level")                                   # percent of full scale, as RMS
+        self.tx_delay = num(o, "tx_delay_ms", 250, 0, 1000, "Transmit delay") / 1000.0
+        self.tail = num(o, "tail_ms", 150, 0, 1000, "Transmit tail") / 1000.0
+        self.max_tx = num(o, "max_tx_s", MAX_TX, 5, MAX_TX, "Longest transmission")
         self.voice = str(o.get("voice") or "en-us")[:20]
         self.keyer = self._keyer(o)
         self.audio = StandinAudio() if self.standin else AlsaAudio(self.device, str(o.get("input_device") or self.device))
@@ -471,7 +480,7 @@ class AnalogDriver(Driver):
             try:
                 data = self.audio.read(PIECE * 2)
             except Exception as e:
-                self.emit("log", {"level": "warning", "text": "the sound card's input failed: %s" % (str(e)[:100] or e)})
+                self.emit("log", {"level": "warning", "text": str(e)[:200] if isinstance(e, RadioError) else "the sound card's input failed: %s" % (str(e)[:100] or e)})
                 time.sleep(2)
                 continue
             if not data:

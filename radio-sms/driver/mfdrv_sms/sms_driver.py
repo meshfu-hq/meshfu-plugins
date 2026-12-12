@@ -5,7 +5,9 @@ The modem is driven by ModemManager's own tool, mmcli, which most Linux systems 
 Written sms:mm (the first modem found) or sms:mm:N (modem number N as `mmcli -L` lists it).
 
 Messages are read every few seconds; one that has been read is left on the modem unless the radio is set to delete
-them. Carrier texting and data rates apply: nothing is sent here except what a person or an automatic
+them. Which ones were read is remembered in a small file in MeshFu's data folder (MESHFU_DATA; without it, only while
+the driver runs), so texts left on the modem do not come in again as new each time the radio starts. The file holds
+only a hash of each text's number, time and words. Carrier texting and data rates apply: nothing is sent here except what a person or an automatic
 feature of MeshFu sends to a number. With a list of allowed numbers set, texts from anyone else are logged and
 not shown, and nothing can be sent to anyone else.
 
@@ -13,7 +15,7 @@ The allowed numbers (ten at most) can also be made one group channel: what any o
 is sent on it goes to each of them as its own text. That channel can be one end of a bridge, which is how a mesh
 channel reaches phones and back.
 """
-import json, os, re, shutil, subprocess, threading, time
+import hashlib, json, os, re, shutil, subprocess, threading, time
 
 from meshfu.drivers.base import Driver, RadioError, fingerprint
 
@@ -49,7 +51,9 @@ class SmsDriver(Driver):
         self.delete = bool(self.options.get("delete_read"))
         self.group = bool(self.options.get("group")) and 0 < len(self.allow) <= GROUP_MAX
         self.capabilities = ("direct", "channels") if self.group else ("direct",)
-        self.modem, self.seen, self.alive, self.first = None, set(), True, True
+        self.modem, self.seen, self.alive, self.first = None, {}, True, True     # seen: modem path -> the text's key
+        self.read_file = self._read_file()
+        self.read = self._load_read()
         self.me = {"id": "sms-modem", "name": "SMS modem"}
         self.set_state("connecting")
         threading.Thread(target=self._run, daemon=True).start()
@@ -81,6 +85,37 @@ class SmsDriver(Driver):
             raise RadioError("No cellular modem was found." if self.index is None else "Modem %s was not found." % self.index)
         return modems[0]
 
+    # ---- what was read, kept across restarts
+    def _read_file(self):
+        data = os.environ.get("MESHFU_DATA") or os.environ.get("MULTIMESH_DATA")
+        if not data:
+            return None
+        return os.path.join(data, "drivers", "sms-read-%s.json" % hashlib.sha256(self.conn.strip().encode()).hexdigest()[:12])
+
+    def _load_read(self):
+        try:
+            with open(self.read_file) as f:
+                return {str(k) for k in json.load(f).get("read") or []}
+        except (TypeError, OSError, ValueError, AttributeError):
+            return set()
+
+    def _save_read(self):
+        if not self.read_file:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.read_file), mode=0o700, exist_ok=True)
+            tmp = self.read_file + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"read": sorted(self.read)}, f)
+            os.replace(tmp, self.read_file)
+        except OSError as e:
+            self.emit("log", {"level": "warning", "text": "Could not keep the list of texts read (%s)." % (str(e)[:80] or "error")})
+
+    @staticmethod
+    def _key(path, number, text, stamp):
+        """The same text keeps the same key across restarts: its number, time stamp and words (the modem's path when it gives no time)."""
+        return hashlib.sha256(("%s|%s|%s" % (number, stamp or path, text)).encode()).hexdigest()[:24]
+
     def _run(self):
         while self.alive:
             try:
@@ -102,6 +137,7 @@ class SmsDriver(Driver):
 
     def _poll(self):
         paths = self._json("-m", self.modem, "--messaging-list-sms").get("modem.messaging.sms") or []
+        before = set(self.read)
         for path in paths:
             if path in self.seen:
                 continue
@@ -110,26 +146,30 @@ class SmsDriver(Driver):
             state = props.get("state") or ""
             if state == "receiving":
                 continue                        # a long text still arriving in parts: read it next time
-            self.seen.add(path)
             number, text = clean_number(content.get("number")), str(content.get("text") or "").strip()
-            if state != "received" or not number or not text or text == "--":
-                continue
-            old = self.first                    # what was already on the modem when MeshFu connected is shown without an alert storm
-            pkt = {"t": time.time(), "dir": "rx", "via": "radio", "src": number, "dst": self.me["id"], "kind": "text", "info": {"stored": old},
-                   "facts": [{"fact": "node", "node_id": number, "long_name": number, "short_name": number[-4:], "hw": "Phone", "role": "SMS"}]}
+            key = self._key(path, number, text, props.get("timestamp"))
+            self.seen[path] = key
+            if state != "received" or not number or not text or text == "--" or key in self.read:
+                continue                        # (in self.read: read before the radio last started)
+            self.read.add(key)
+            pkt = {"t": time.time(), "dir": "rx", "via": "radio", "src": number, "dst": self.me["id"], "kind": "text", "packet_id": key, "info": {"stored": self.first}, "facts": []}
             if not self.allow or number in self.allow:
                 where = {"channel": 0} if self.group else {"peer": number}
                 pkt.update({"channel": 0, "dst": "^all"} if self.group else {})
-                pkt["facts"].append(dict({"fact": "message", "direction": "rx", "from_id": number, "from_name": number, "text": text[:1600]}, **where))
+                pkt["facts"] = [{"fact": "node", "node_id": number, "long_name": number, "short_name": number[-4:], "hw": "Phone", "role": "SMS"},
+                                dict({"fact": "message", "direction": "rx", "from_id": number, "from_name": number, "text": text[:1600]}, **where)]
             else:
-                pkt["info"]["not_allowed"] = True
+                pkt["info"]["not_allowed"] = True     # logged only: no node and no message for a number not on the list
             self.emit("packet", pkt)
             if self.delete:
                 try:
                     self._mm("-m", self.modem, "--messaging-delete-sms=" + path)
                 except RadioError:
                     pass
-        self.seen &= set(paths)
+        self.seen = {p: k for p, k in self.seen.items() if p in paths}
+        self.read &= set(self.seen.values())    # only what is still on the modem needs remembering
+        if self.read != before:
+            self._save_read()
         self.first = False
 
     def channels(self):
@@ -140,7 +180,16 @@ class SmsDriver(Driver):
 
     def send_text(self, text, channel=0, peer=None, reply_to=None, emoji=False):
         if not peer and self.group:
-            sent = [self._one(text, n) for n in sorted(self.allow)]
+            sent, missed = [], []
+            for n in sorted(self.allow):        # each number on its own: one that fails does not stop the rest, nor make them go twice on a resend
+                try:
+                    sent.append(self._one(text, n))
+                except RadioError as e:
+                    missed.append((n, str(e)))
+            if not sent:
+                raise RadioError(missed[0][1])
+            if missed:
+                return dict(sent[0], ack="failed: not sent to %s (%s); the other %d numbers have it" % (", ".join(n for n, _ in missed), missed[0][1][:80], len(sent)))
             return dict(sent[0], ack="sent")
         return self._one(text, peer)
 
@@ -152,14 +201,20 @@ class SmsDriver(Driver):
             raise RadioError("That number is not on this modem's list of allowed numbers.")
         if self.modem is None or self.state != "connected":
             raise RadioError("The modem is not connected.")
-        text = re.sub(r"[\x00-\x1f]", " ", str(text)).replace("'", "’").replace('"', "”").strip()
+        text = re.sub(r"[\x00-\x1f]", " ", str(text)).strip()
         if not text or len(text) > self.max_text:
             raise RadioError("A text holds up to %d characters." % self.max_text)
-        made = self._mm("-m", self.modem, "--messaging-create-sms=text='%s',number='%s'" % (text, number))
+        # mmcli takes the value in either kind of quote and has no escape: use the one the text does not contain, so
+        # the person's characters go as written (a curly quote would make the whole text UCS-2: 70 characters a part, not 160)
+        if "'" in text:
+            q, text = '"', text.replace('"', "\u201d")
+        else:
+            q = "'"
+        made = self._mm("-m", self.modem, "--messaging-create-sms=text=%s%s%s,number='%s'" % (q, text, q, number))
         m = re.search(r"(/\S*/SMS/\d+)", made)
         if not m:
             raise RadioError("The modem did not take the text.")
-        self.seen.add(m.group(1))
+        self.seen[m.group(1)] = ""
         self._mm("-s", m.group(1), "--send", timeout=60)
         return {"packet_id": m.group(1).rsplit("/", 1)[-1], "from_id": self.me["id"], "from_name": self.me["name"], "ack": "sent"}
 

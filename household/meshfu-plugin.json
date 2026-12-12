@@ -28,7 +28,7 @@
     },
     {
       "scope": "radios:control",
-      "why": "write a household's or a group's channel into a free slot of a radio on this server, and take a group's off when it ends"
+      "why": "write a household's or a group's channel into a free slot of a radio on this server, and take a group's off when it ends (needs radios:read as well, to list the radios)"
     }
   ],
   "uses": [

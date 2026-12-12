@@ -60,3 +60,20 @@ def test_an_sdr_radio_hears_but_never_sends(tmp_path):
         assert not [m for m in c.get("/api/radios/%s/messages" % rid, headers=H).json() if m.get("text") == "secret"]
         assert c.post("/api/radios/%s/messages" % rid, json={"text": "no"}, headers=H).status_code in (400, 409)            # it only listens
         assert [ch["name"] for ch in c.get("/api/radios/%s/channels" % rid, headers=H).json()] == ["LongFast"]
+
+
+def test_an_unexpected_error_is_said_and_the_listener_tries_again(monkeypatch):
+    import mfdrv_lora_sdr.lora_sdr as L
+    states, calls = [], []
+    d = L.LoraSdrDriver.__new__(L.LoraSdrDriver)
+    d.kind, d.port, d.alive = "udp", 0, True
+    d.set_state = lambda st, err="": states.append((st, err))
+    def boom(*a, **k):
+        calls.append(1)
+        if len(calls) >= 2:
+            d.alive = False
+        raise ValueError("a stand-in for a ZeroMQ error")
+    monkeypatch.setattr(L.socket, "socket", boom)
+    monkeypatch.setattr(L.time, "sleep", lambda s: None)
+    d._listen()
+    assert len(calls) == 2 and states[0][0] == "error" and "stand-in" in states[0][1]

@@ -25,6 +25,13 @@ PORT_KIND = {"AUDIO_APP": "voice", "TEXT_MESSAGE_APP": "text", "POSITION_APP": "
              "ATAK_PLUGIN": "atak", "ATAK_FORWARDER": "atak", "DETECTION_SENSOR_APP": "detection", "PAXCOUNTER_APP": "paxcounter"}
 METRIC_SETS = ("deviceMetrics", "environmentMetrics", "powerMetrics", "airQualityMetrics", "localStats", "healthMetrics")
 METRIC_NAMES = {"batteryLevel": "battery"}
+# why a request to a node got no answer (the firmware's Routing.Error names), in words; any other name is shown as it is
+ROUTING_WORDS = {"NO_ROUTE": "No route to the node.", "GOT_NAK": "The node refused the request.", "TIMEOUT": "The request timed out.",
+                 "MAX_RETRANSMIT": "No response after several tries.", "NO_RESPONSE": "The node did not respond.",
+                 "NO_CHANNEL": "The node does not have this channel.", "TOO_LARGE": "The request was too large.",
+                 "DUTY_CYCLE_LIMIT": "The radio reached its duty cycle limit. Try again later.", "NOT_AUTHORIZED": "The node did not allow the request.",
+                 "PKI_FAILED": "The node's key could not be used.", "PKI_UNKNOWN_PUBKEY": "The node does not know this radio's key.",
+                 "PKI_SEND_FAIL_PUBLIC_KEY": "The radio does not have the node's key yet.", "RATE_LIMIT_EXCEEDED": "Too many requests. Try again later."}
 
 
 def node_id(num):
@@ -259,7 +266,7 @@ class MeshtasticDriver(Driver):
               "ptt_check", "ptt_begin", "ptt_audio", "ptt_end", "has_key", "add_contact", "read_contact", "contact_code", "favorite")
     max_text = 200
     key_lengths, max_name, slots_shift = (0, 1, 16, 32), 11, True
-    DEFAULT_PRECISION = 12                  # a new channel shares the position to within about 6 km until told otherwise
+    DEFAULT_PRECISION = 0                   # a new channel shares no position until told otherwise (options that turn something on start off)
     known_channels = ((MESHFU_NAME, base64.b64encode(MESHFU_KEY).decode(),
                        "The MeshFu channel: open to everyone who uses MeshFu, and to anyone with its published key. Your position is not shared on it unless you choose to."),)
     node_tools = (("position", "Request position"), ("trace", "Trace route"), ("nodeinfo", "Request its key"), ("device", "Request device readings"),
@@ -409,7 +416,7 @@ class MeshtasticDriver(Driver):
             self.ptt_end(session)
             raise RadioError(str(e))
         except ValueError:
-            raise RadioError("That is not sound.")
+            raise RadioError("That is not valid audio data.")
         for payload in out:
             self._send_voice(p, payload)
         return {"sent": p["sent"], "seconds": round(p["sender"].seconds, 1)}
@@ -452,7 +459,7 @@ class MeshtasticDriver(Driver):
         if left > 0 and kind == "text":
             time.sleep(left)
         elif left > 0:
-            raise RadioError("The radio takes %s. Try again in %d seconds." % (self.PACE_WORDS[kind], int(left) + 1))
+            raise RadioError("The radio accepts %s. Try again in %d seconds." % (self.PACE_WORDS[kind], int(left) + 1))
         last[kind] = time.monotonic()
 
     def send_text(self, text, channel=0, peer=None, reply_to=None, emoji=False):
@@ -552,7 +559,7 @@ class MeshtasticDriver(Driver):
             if meshfu and index == 0:
                 raise RadioError(NOT_SLOT0)
             if precision is None and ch.role == 0:
-                precision = 0 if meshfu else self.DEFAULT_PRECISION      # the MeshFu channel shares no position unless asked
+                precision = self.DEFAULT_PRECISION           # a new channel (the MeshFu one too) shares no position unless asked; an existing one keeps its setting
             ch.index = index
             ch.role = channel_pb2.Channel.Role.PRIMARY if index == 0 else channel_pb2.Channel.Role.SECONDARY
             ch.settings.name, ch.settings.psk = name, key
@@ -613,7 +620,7 @@ class MeshtasticDriver(Driver):
                 user = mesh_pb2.User()
                 json_format.ParseDict((iface.getMyNodeInfo() or {}).get("user") or {}, user, ignore_unknown_fields=True)
                 asked(iface.sendData(user, destinationId=nid, portNum=portnums_pb2.PortNum.NODEINFO_APP, wantResponse=True, onResponse=answer, channelIndex=ch), "nodeinfo")
-                return "Sent this radio's details and asked for its own, which carry its key. The answer can take a minute, and a node answers such a request only now and then."
+                return "Sent this radio's details and asked for the node's, which include its key. The answer can take a minute, and nodes do not always answer."
             if name in S.READINGS:
                 ask = telemetry_pb2.Telemetry()
                 getattr(ask, S.READINGS[name][0]).SetInParent()          # an empty set of that kind says which kind is wanted
@@ -631,7 +638,7 @@ class MeshtasticDriver(Driver):
             if d.get("portnum") == "ROUTING_APP":
                 err = (d.get("routing") or {}).get("errorReason", "NONE")
                 if err != "NONE":
-                    say(ok=False, text="No response: " + str(err))
+                    say(ok=False, text=ROUTING_WORDS.get(str(err), "No response: " + str(err)))
             elif tool == "position":
                 say(ok=True, text="position received")
             elif tool == "nodeinfo":

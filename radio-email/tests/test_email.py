@@ -65,23 +65,36 @@ def smtp():
 
 
 class Mailbox:
-    """IMAP in memory: uid -> (raw bytes, seen)."""
-    def __init__(self):
-        self.mail, self.selected, self.logins = {}, None, 0
+    """IMAP in memory: uid -> (raw bytes, seen). Header fetches are answered as a server does (UID and size before the
+    headers); what was fetched is written down."""
+    def __init__(self, folders=("INBOX",)):
+        self.mail, self.selected, self.logins, self.folders, self.fetched, self.sizes = {}, None, 0, folders, [], {}
+        self.untagged_responses = {"UIDVALIDITY": [b"7"]}
 
-    def put(self, raw):
+    def put(self, raw, size=None):
         uid = str(len(self.mail) + 1).encode()
         self.mail[uid] = [raw, False]
+        if size:
+            self.sizes[uid] = size
         return uid
 
     def select(self, folder):
         self.selected = folder
-        return ("OK", [b"1"]) if folder == "INBOX" else ("NO", [b"no such folder"])
+        return ("OK", [b"1"]) if folder in ['"%s"' % f for f in self.folders] else ("NO", [b"no such folder"])
 
     def uid(self, cmd, *args):
         if cmd == "search":
             return "OK", [b" ".join(u for u, (_, seen) in self.mail.items() if not seen)]
+        if cmd == "fetch" and "HEADER.FIELDS" in args[1]:
+            out = []
+            for u in args[0].split(b","):
+                raw = self.mail[u][0].replace(b"\r\n", b"\n")
+                head = raw.split(b"\n\n", 1)[0] + b"\n\n"
+                self.fetched.append((u, "headers"))
+                out += [(b"1 (UID %s RFC822.SIZE %d BODY[HEADER.FIELDS (FROM)] {n}" % (u, self.sizes.get(u, len(raw))), head), b")"]
+            return "OK", out
         if cmd == "fetch":
+            self.fetched.append((args[0], "whole"))
             return "OK", [(b"1 (UID %s BODY[] {n}" % args[0], self.mail[args[0]][0]), b")"]
         if cmd == "store":
             self.mail[args[0]][1] = True
@@ -92,9 +105,11 @@ class Mailbox:
         pass
 
 
-def mail(frm, text, subject="Re: Message from the mesh", reply_to=None, html=False):
+def mail(frm, text, subject="Re: Message from the mesh", reply_to=None, html=False, **headers):
     m = EmailMessage()
     m["From"], m["To"], m["Subject"] = frm, "base@example.org", subject
+    for k, v in headers.items():
+        m[k.replace("_", "-")] = v
     m["Message-ID"] = "<%s@mail.example.net>" % time.time_ns()
     if reply_to:
         m["In-Reply-To"] = reply_to
@@ -203,4 +218,52 @@ def test_a_mailbox_that_refuses_is_said_plainly(smtp):
     d._imap_open = refuse
     d.wake.set()
     assert wait(lambda: d.state == "error" and "refused" in d.error)
+    d.stop()
+
+
+def test_automatic_mail_is_never_a_message(smtp):
+    box = Mailbox()
+    d, events = start(smtp, box)
+    assert wait(lambda: d.state == "connected")
+    sent = d.send_text("Where are you?", peer="sam@example.net")["packet_id"]
+    away = box.put(mail("sam@example.net", "I am out of the office.", reply_to=sent, Auto_Submitted="auto-replied"))
+    bulk = box.put(mail("sam@example.net", "Digest", reply_to=sent, Precedence="bulk"))
+    bounce = box.put(mail("MAILER-DAEMON@example.net", "Delivery failed", reply_to=sent))
+    ms = box.put(mail("sam@example.net", "Automatic reply", reply_to=sent, X_Auto_Response_Suppress="All"))
+    person = box.put(mail("sam@example.net", "Here, at the trailhead.", reply_to=sent, Auto_Submitted="no"))
+    d.wake.set()
+    assert wait(lambda: messages(events))
+    time.sleep(0.3)
+    assert [m["text"] for m in messages(events)] == ["Here, at the trailhead."]
+    assert box.mail[person][1] and not any(box.mail[u][1] for u in (away, bulk, bounce, ms))      # left unread
+    d.stop()
+
+
+def test_only_headers_of_other_mail_are_fetched_once_and_none_is_missed(smtp):
+    box = Mailbox()
+    news = [box.put(mail("news@example.com", "Weekly news " * 50, subject="News")) for _ in range(120)]
+    d, events = start(smtp, box, allow=["pat@example.com"])
+    assert wait(lambda: d.state == "connected")
+    pat = box.put(mail("pat@example.com", "Hello from Pat"))                        # 160 unrelated unread mails around it, most of them newer
+    for _ in range(40):
+        box.put(mail("news@example.com", "More news", subject="News"))
+    d.wake.set()
+    assert wait(lambda: messages(events))
+    assert messages(events)[0]["text"] == "Hello from Pat" and box.mail[pat][1]
+    assert not [u for u, how in box.fetched if how == "whole" and u != pat]       # the whole mail only of what is for MeshFu
+    heads = len(box.fetched)
+    d.wake.set()
+    time.sleep(0.5)
+    assert len(box.fetched) == heads and not box.mail[news[0]][1]                 # judged once: not fetched again each round
+    d.stop()
+
+
+def test_a_folder_name_with_a_space_and_a_mail_too_large_to_fetch(smtp):
+    box = Mailbox(folders=("Mesh replies",))
+    big = box.put(mail("pat@example.com", "photos", subject="Photos from camp"), size=50 * 1024 * 1024)
+    d, events = start(smtp, box, allow=["pat@example.com"], folder="Mesh replies")
+    assert wait(lambda: messages(events))
+    assert box.selected == '"Mesh replies"' and d.state == "connected"
+    assert messages(events)[0]["text"].startswith("Photos from camp\n") and "larger than 2 MB" in messages(events)[0]["text"]
+    assert (big, "whole") not in box.fetched and box.mail[big][1]
     d.stop()

@@ -102,3 +102,47 @@ def test_nothing_downloaded_while_dark(client):
     if client.get("/api/structures", headers=H).json()["dark"]:
         assert client.post("/api/structures/get", json={"state": "Vermont"}, headers=H).status_code == 409
         assert client.get("/api/structures/offered", headers=H).status_code == 409
+
+
+def _status(client):
+    return client.get("/api/structures", headers=H).json()
+
+
+def test_a_failed_fetch_ends_failed_and_frees_the_next(client):
+    import time
+    ctx = client.app.state.phost.ctxs["structures"]
+    if _status(client)["dark"]:
+        pytest.skip("dark")
+
+    def down(fresh=False):
+        raise RuntimeError("The National Map answered 500.")
+    ctx.structures.offered = down
+    assert client.post("/api/structures/get", json={"state": "Nowhere"}, headers=H).status_code == 200
+    for _ in range(50):
+        job = _status(client)["job"]
+        if job["step"] != "downloading":
+            break
+        time.sleep(0.05)
+    assert job["step"] == "failed" and "500" in job["error"]                   # never left at "downloading"
+    assert client.post("/api/structures/get", json={"state": "Vermont"}, headers=H).status_code == 200    # not refused with 409
+
+
+def test_a_bad_file_never_replaces_the_outlines_kept(client, tmp_path):
+    g = tmp_path / "vt.gpkg"
+    gpkg(str(g))
+    assert client.put("/api/structures/file?state=Vermont&outlines=true", content=g.read_bytes(), headers=H).json()["outlines"] is True
+    junk_zip = io.BytesIO()
+    with zipfile.ZipFile(junk_zip, "w") as z:
+        z.writestr("junk.gpkg", b"not a geopackage")
+    for body in (b"not a geopackage", junk_zip.getvalue()):
+        assert client.put("/api/structures/file?state=Vermont&outlines=true", content=body, headers=H).status_code == 400
+        b = shapes(client, "outlines", -72.501, 44.199, -72.499, 44.201)
+        assert len(b) == 1 and b[0]["properties"]["title"] == "Single Family Dwelling"     # the kept file still read
+    folder = os.path.join(str(tmp_path), "plugin-data", "structures")
+    assert client.put("/api/structures/file?state=Maine&outlines=true", content=b"junk", headers=H).status_code == 400
+    assert sorted(f for f in os.listdir(folder) if ".gpkg" in f) == ["Vermont.gpkg"]          # nothing left behind for Maine
+    logged = []
+    ctx = client.app.state.phost.ctxs["structures"]
+    ctx.audit = lambda text, who=None: logged.append(text)
+    assert client.delete("/api/structures/Vermont", headers=H).json()["states"] == []
+    assert logged == ["structures removed: Vermont"]

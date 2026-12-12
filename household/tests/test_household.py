@@ -1,7 +1,7 @@
 """The Household plugin: a family plan seen only by its household, private notes sealed on disk, cards used once and
 ended by a newer one, a street showing of each household only what it shares, weekend groups ending by themselves and
 deleted later, and a household's or group's channel written into a free slot of a radio here (and taken off again)."""
-import base64, time
+import base64, threading, time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -79,7 +79,8 @@ def test_a_card_joins_once_and_a_newer_card_ends_it(client):
     j = c.h.join(BOB, card["code"])
     assert j["kind"] == "household" and j["person"] == "Bob" and j["settings"] == {"lang": "fr", "units": "metric"} and j["channel"]["name"] == ch["name"]
     assert [x["id"] for x in c.h.view(BOB)["households"]] == [h["id"]]                         # Bob's account now belongs to it
-    assert c.h.join(BOB, card["code"])["person"] == "Bob"                                       # opening it again is fine for him
+    with pytest.raises(Exception, match="used already"):
+        c.h.join(BOB, card["code"])                                                             # used once means once, also for him
     with pytest.raises(Exception, match="used already"):
         c.h.join(CID, card["code"])
     newer = c.h.card(ANN, h["id"], bob_id, BASE)
@@ -126,7 +127,10 @@ def test_a_street_shows_only_what_each_household_shares(client):
     c.h.street_entry(BOB, st["id"], jones["id"], {"offers": ["generator", "made up"], "needs": ["oxygen"], "needs_text": "Dad uses oxygen at night"})
     view = c.h.street_view(ANN, c.h._street(st["id"]))
     j = next(r for r in view["households"] if r["id"] == jones["id"])
-    assert j["offers"] == ["generator"] and j["needs"] == [] and j["needs_text"] == "" and j["phone"] == "" and j["lat"] is None   # the defaults share offers only
+    assert j["offers"] == [] and j["needs"] == [] and j["needs_text"] == "" and j["phone"] == "" and j["lat"] is None   # the defaults share nothing
+    c.h.street_entry(BOB, st["id"], jones["id"], {"share": {"offers": True, "needs": False, "where": "none", "phone": False}})
+    j = next(r for r in c.h.street_view(ANN, c.h._street(st["id"]))["households"] if r["id"] == jones["id"])
+    assert j["offers"] == ["generator"] and j["needs"] == []
     mine = next(r for r in view["households"] if r["id"] == smith["id"])
     assert mine["mine"] and mine["lat"] == 44.26                                                # its own household in full
     c.h.street_entry(BOB, st["id"], jones["id"], {"share": {"offers": True, "needs": True, "where": "near", "phone": True}, "status": "help"})
@@ -195,3 +199,60 @@ def test_routes(client):
     r = c.post("/api/household/join", json={"code": "nonsense"}, headers=H)
     assert r.status_code == 400 and "not one of this server's" in r.json()["detail"]
     assert c.get("/api/household", headers=H).json()["all"][0]["name"] == "Lodge"
+
+
+def test_an_account_taken_out_cannot_come_back_with_its_old_card(client):
+    c = client
+    h = plan(c)
+    card = c.h.card(ANN, h["id"], h["members"][1]["id"], BASE)
+    c.h.join(BOB, card["code"])
+    c.h.accounts_set(ADMIN, h["id"], ["ann"])                                                   # an administrator takes bob out
+    assert c.h.view(BOB)["households"] == [] and c.h._get("households", h["id"])["members"][1]["account"] == ""
+    with pytest.raises(Exception):
+        c.h.join(BOB, card["code"])
+    assert c.h.view(BOB)["households"] == []
+
+
+def test_a_card_is_used_once_under_two_requests_at_once(client):
+    c = client
+    h = plan(c)
+    card = c.h.card(ANN, h["id"], h["members"][1]["id"], BASE)
+    real = c.h._get
+
+    def slow(table, key):                                                                       # widen the gap between read and write
+        out = real(table, key)
+        if table == "households":
+            time.sleep(0.2)
+        return out
+    c.h._get = slow
+    done, errors, go = [], [], threading.Barrier(2)
+
+    def open_it(who):
+        go.wait()
+        try:
+            done.append(c.h.join(who, card["code"]))
+        except Exception as e:
+            errors.append(str(e))
+    ts = [threading.Thread(target=open_it, args=(w,)) for w in (BOB, CID)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    c.h._get = real
+    assert len(done) == 1 and len(errors) == 1 and "used already" in errors[0]
+    assert len([a for a in c.h._get("households", h["id"])["accounts"] if a in ("bob", "cid")]) == 1
+
+
+def test_a_group_code_works_until_the_group_ends_even_when_the_end_is_moved(client):
+    c = client
+    now = time.time()
+    g = c.h.group_add(ANN, {"name": "Fair", "ends": now + 3600})
+    code = c.h.group_code(ANN, g["id"], BASE)["code"]
+    c.h.group_save(ANN, g["id"], {"ends": now + 2 * 86400})
+    assert cards.read(c.h._secret(), code, now=now + 7200) is not None                           # after the first end, still good
+    assert c.h.join(BOB, code)["kind"] == "group"
+
+
+def test_radios_need_both_permissions(client):
+    c = client
+    c.ctx.granted = lambda: ["map:draw", "radios:control"]
+    v = c.h.view(ANN)
+    assert v["radios"] == [] and v["radios_missing"] == ["radios:read"]

@@ -15,7 +15,7 @@
               its code; at its end its code stops working, its channel is retired (and taken off this server's radios
               where the plugin put it), and after the days chosen it is deleted.
 """
-import asyncio, json, re, secrets, threading, time, unicodedata
+import asyncio, contextlib, functools, json, re, secrets, threading, time, unicodedata
 
 from . import cards
 
@@ -78,10 +78,20 @@ def is_admin(who):
     return who.get("role") == "admin"
 
 
+def locked(fn):
+    """A change made whole: its read, change and write under the lock and in one transaction, so two requests at once
+    (routes run on a thread pool) cannot both use a card meant for one, or write back a copy read before the other's change."""
+    @functools.wraps(fn)
+    def run(self, *a, **k):
+        with self._tx():
+            return fn(self, *a, **k)
+    return run
+
+
 class Household:
     def __init__(self, ctx):
         self.ctx = ctx
-        self._lock = threading.RLock()
+        self._lock, self._depth = threading.RLock(), 0
         self._loop, self._ticker, self.running = None, None, False
         db = self.db = ctx.db()
         with self._lock:
@@ -113,6 +123,24 @@ class Household:
         self.ctx.emit("changed", {})                       # nothing in it: each page asks for what it may see
 
     # ---- storage
+    @contextlib.contextmanager
+    def _tx(self):
+        with self._lock:
+            self._depth += 1
+            try:
+                if self._depth == 1:
+                    self.db.execute("BEGIN IMMEDIATE")
+                try:
+                    yield
+                except BaseException:
+                    if self._depth == 1:
+                        self.db.execute("ROLLBACK")
+                    raise
+                if self._depth == 1:
+                    self.db.execute("COMMIT")
+            finally:
+                self._depth -= 1
+
     def _get(self, table, key):
         with self._lock:
             row = self.db.execute("SELECT value FROM %s WHERE key=?" % table, (key,)).fetchone()
@@ -167,6 +195,7 @@ class Household:
     def households_of(self, account):
         return [h for h in self._all("households") if account in h.get("accounts", [])]
 
+    @locked
     def house_add(self, who, body):
         name = text(body.get("name"), 60)
         if not name:
@@ -179,6 +208,7 @@ class Household:
         self._changed()
         return self.house_view(who, h)
 
+    @locked
     def house_save(self, who, hid, body):
         """The family plan: {name, home, phone, meet: {near, neighborhood, away}, call: [{name, phone, note}], notes,
         members: [{id?, name, kind, phone, takes, notes, contact}], settings: {lang, units}}. What is left out stays."""
@@ -220,6 +250,7 @@ class Household:
         self._changed()
         return self.house_view(who, h)
 
+    @locked
     def house_remove(self, who, hid):
         h = self._mine(who, hid)
         for s in self._all("streets"):
@@ -231,16 +262,21 @@ class Household:
         self._changed()
         return {"removed": h["id"]}
 
+    @locked
     def accounts_set(self, who, hid, accounts):
         """Administrators: which MeshFu accounts belong to the household (they see and change its plan)."""
         if not is_admin(who):
             raise HouseholdError("Only an administrator chooses a household's accounts.")
         h = self._house(hid)
         h["accounts"] = sorted({text(a, 60) for a in accounts or [] if text(a, 60)})
+        for m in h["members"]:                              # an account taken out loses what its card gave it
+            if m.get("account") and m["account"] not in h["accounts"]:
+                m["account"], m["card"] = "", None
         self._put("households", h["id"], h)
         self._changed()
         return self.house_view(who, h)
 
+    @locked
     def channel_make(self, who, hid, name=None):
         """The household's private channel: made, or made again with a new key (the old key stops being shown; radios
         and phones that have it keep it until it is changed on them)."""
@@ -275,6 +311,7 @@ class Household:
                 "meshcore": mc, "meshcore_qr": cards.qr_svg(mc) if mc else "", "slots": ch.get("slots", [])}
 
     # ---- cards
+    @locked
     def card(self, who, hid, mid, base_url):
         """A join card for one person: the household channel and a join code used once, for 30 days."""
         h = self._mine(who, hid)
@@ -296,6 +333,7 @@ class Household:
         return {"household": h["name"], "person": m["name"], "until": until, "code": code, "url": url, "qr": cards.qr_svg(url),
                 "channel": self._channel_view(h["channel"]), "settings": h["settings"], "meet": h["meet"], "call": h["call"]}
 
+    @locked
     def join(self, who, code):
         """Open a card or a group's code with the signed-in account: it joins, and gets the settings to apply."""
         p = cards.read(self._secret(), code)
@@ -307,7 +345,7 @@ class Household:
             c = (m or {}).get("card") or {}
             if not m or c.get("nonce") != p.get("n"):
                 raise HouseholdError("This card has been replaced by a newer one, or its person is no longer in the household.")
-            if c.get("used") and c["used"] != who["name"]:
+            if c.get("used"):                                # used once means once, also for the account that used it
                 raise HouseholdError("This card has been used already. Ask for a new one.")
             c["used"], m["account"] = who["name"], who["name"]
             if who["name"] not in h["accounts"]:
@@ -344,6 +382,7 @@ class Household:
             return True
         return any(who["name"] in ((self._get("households", hid) or {}).get("accounts") or []) for hid in s["households"])
 
+    @locked
     def street_add(self, who, body):
         name = text(body.get("name"), 60)
         if not name:
@@ -356,6 +395,7 @@ class Household:
         self._changed()
         return self.street_view(who, s)
 
+    @locked
     def street_code(self, who, sid, base_url, new=False):
         s = self._street(sid)
         if not self.may_see_street(who, s):
@@ -369,6 +409,7 @@ class Household:
         url = "%s/?join=%s#plugin:household" % (str(base_url or "").rstrip("/"), code)
         return {"code": code, "url": url, "qr": cards.qr_svg(url)}
 
+    @locked
     def street_join(self, who, code, hid):
         p = cards.read(self._secret(), code)
         if not p or p.get("k") != "s":
@@ -378,12 +419,13 @@ class Household:
             raise HouseholdError("This street's code has been changed.")
         h = self._mine(who, hid)
         s["households"].setdefault(h["id"], {"offers": [], "offers_text": "", "needs": [], "needs_text": "",
-                                             "share": {"offers": True, "needs": False, "where": "none", "phone": False}, "status": {"state": "unknown", "t": None, "by": ""}})
+                                             "share": {"offers": False, "needs": False, "where": "none", "phone": False}, "status": {"state": "unknown", "t": None, "by": ""}})
         self._put("streets", s["id"], s)
         self.ctx.audit("household joined a street: %s, %s" % (h["name"], s["name"]), who["name"])
         self._changed()
         return self.street_view(who, s)
 
+    @locked
     def street_entry(self, who, sid, hid, body):
         """What a household shares with its street: {offers, offers_text, needs, needs_text, share: {offers, needs,
         where, phone}}; or its state after an event: {status: ok|help|unknown}."""
@@ -408,6 +450,7 @@ class Household:
         self._changed()
         return self.street_view(who, s)
 
+    @locked
     def street_leave(self, who, sid, hid):
         s = self._street(sid)
         if hid is None:                                         # the whole street: whoever started it, or an administrator
@@ -464,6 +507,7 @@ class Household:
             raise HouseholdError("Only whoever made the group, or an administrator, changes it.")
         return g
 
+    @locked
     def group_add(self, who, body):
         name = text(body.get("name"), 60)
         if not name:
@@ -496,6 +540,7 @@ class Household:
             raise HouseholdError("A group lasts at most %d days." % GROUP_DAYS_MAX)
         return t
 
+    @locked
     def group_save(self, who, gid, body):
         g = self._own_group(who, gid)
         if g["state"] != "open":
@@ -514,6 +559,7 @@ class Household:
         self._changed()
         return self.group_view(who, g)
 
+    @locked
     def group_code(self, who, gid, base_url, new=False):
         g = self._group(gid)
         if not self.may_see_group(who, g) or g["state"] != "open":
@@ -522,10 +568,11 @@ class Household:
             g = self._own_group(who, gid)
             g["nonce"] = secrets.token_hex(6)
             self._put("groups", g["id"], g)
-        code = cards.sign(self._secret(), {"k": "g", "g": g["id"], "n": g["nonce"], "until": int(g["ends"])})
+        code = cards.sign(self._secret(), {"k": "g", "g": g["id"], "n": g["nonce"]})      # no end in it: join() checks the group's own (it can be moved)
         url = "%s/?join=%s#plugin:household" % (str(base_url or "").rstrip("/"), code)
         return {"code": code, "url": url, "qr": cards.qr_svg(url), "channel": self._channel_view(g["channel"]) if g.get("channel") else None}
 
+    @locked
     def group_leave(self, who, gid, account=None):
         g = self._group(gid)
         account = account or who["name"]
@@ -559,8 +606,10 @@ class Household:
                 await self.ctx.call(slot["radio"], "clear_channel", index=slot["index"])
             except Exception as e:
                 self.ctx.log.warning("group %s: channel left on %s: %s", g["id"], slot.get("radio"), e)
-        g["state"], g["ended"], g["nonce"], g["channel"] = "ended", time.time(), "", None
-        self._put("groups", g["id"], g)
+        with self._tx():                                    # on the copy as it is now, not as read before the radios were called
+            g = self._get("groups", g["id"]) or g
+            g["state"], g["ended"], g["nonce"], g["channel"] = "ended", time.time(), "", None
+            self._put("groups", g["id"], g)
         self._changed()
 
     async def tick(self, now=None):
@@ -616,9 +665,12 @@ class Household:
                     named = text(name, 39)
             except Exception as e:
                 self.ctx.log.warning("radio %s: name not set: %s", radio, e)
-        owner = self._get(table, owner["id"])
-        owner["channel"].setdefault("slots", []).append({"radio": radio, "index": free})
-        self._put(table, owner["id"], owner)
+        with self._tx():
+            owner = self._get(table, owner["id"])
+            if not owner or not owner.get("channel"):
+                raise HouseholdError("The group ended while the radio was set up. Its channel is in slot %d of that radio: remove it there." % free)
+            owner["channel"].setdefault("slots", []).append({"radio": radio, "index": free})
+            self._put(table, owner["id"], owner)
         self.ctx.audit("radio set up for %s: %s (%s)" % (owner["name"], r["label"], ", ".join(done)), who["name"])
         self._changed()
         return {"radio": r["label"], "channel": ch["name"], "slot": free, "named": named}
@@ -630,7 +682,8 @@ class Household:
         groups = [self.group_view(who, g) for g in self._all("groups") if self.may_see_group(who, g)]
         out = {"me": {"name": who["name"], "role": who["role"]}, "households": houses, "streets": streets, "groups": groups,
                "offers": list(OFFERS), "needs": list(NEEDS), "kinds": list(KINDS), "keep_days": list(KEEP_DAYS),
-               "radios": self.radios() if self._granted("radios:control") else [], "safety": self._safety_on()}
+               "radios": self.radios() if self._granted("radios:control") and self._granted("radios:read") else [],
+               "radios_missing": [x for x in ("radios:read", "radios:control") if not self._granted(x)], "safety": self._safety_on()}
         if is_admin(who):
             out["all"] = [{"id": h["id"], "name": h["name"], "accounts": h["accounts"], "members": len(h["members"])} for h in self._all("households")]
         return out

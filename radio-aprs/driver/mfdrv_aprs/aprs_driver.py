@@ -40,6 +40,8 @@ HAM_CALL = re.compile(r"^(?=[A-Z0-9]{3,6}(?:-|$))[A-Z0-9]{1,3}\d[A-Z0-9]{0,2}[A-
 PLACEHOLDERS = {"N0CALL", "NOCALL", "MYCALL"}
 GMRS_TEXT, GMRS_GAP_S = 40, 30
 TOCALL = "APZMFU"                               # APZ: software not yet registered with the APRS tocall list
+PATH_CALL = re.compile(r"^[A-Z0-9]{1,6}(?:-(?:1[0-5]|[0-9]))?$")         # a digipeater path entry: AX.25 takes an SSID of 0-15 only
+ACK = re.compile(r"(ack|rej)([A-Za-z0-9]{1,5})(?:\}[A-Za-z0-9]{0,5})?")   # an acknowledgement exactly as APRS writes it (lower case, the message id, a reply-ack)
 FEND, FESC, TFEND, TFESC = 0xC0, 0xDB, 0xDC, 0xDD
 
 
@@ -173,8 +175,10 @@ def _mic_e(dst, info):
     return (lat if north else -lat), (-lon if west else lon), info[9:]
 
 
-def read_line(line, mine="", via="radio", now=None):
-    """One APRS line -> a packet for the core, or None. `mine` is this station's call sign, if it has one."""
+def read_line(line, mine="", via="radio", now=None, sent=None):
+    """One APRS line -> a packet for the core, or None. `mine` is this station's call sign, if it has one; `sent`, when
+    given, the packet ids ("CALL:N") of the messages this station sent: only an acknowledgement for one of them is
+    taken as one."""
     m = LINE.match(line.strip("\r\n"))
     if not m:
         return None
@@ -208,9 +212,12 @@ def read_line(line, mine="", via="radio", now=None):
         return out
     if kind == ":" and len(info) >= 11 and info[10] == ":":
         to, text = info[1:10].strip().upper(), info[11:]
-        if text[:3].lower() in ("ack", "rej") and to == mine:
+        ack = ACK.fullmatch(text.strip()) if to == mine and mine else None
+        if ack:                                 # "Ack, I will be late" is a message: only the exact form is an acknowledgement
             out["kind"] = "ack"
-            out["facts"].append({"fact": "ack", "packet_id": "%s:%s" % (src, text[3:].strip()), "ack": "delivered" if text[:3].lower() == "ack" else "failed: rejected by the other station"})
+            pid = "%s:%s" % (src, ack.group(2))
+            if sent is None or pid in sent:     # one for a message this station did not send (or no longer remembers) updates nothing
+                out["facts"].append({"fact": "ack", "packet_id": pid, "ack": "delivered" if ack.group(1) == "ack" else "failed: rejected by the other station"})
             return out
         number = None
         if "{" in text:
@@ -268,14 +275,18 @@ class AprsDriver(Driver):
         self.call = gmrs_address(call) if self.gmrs else call
         self.passcode = str(o.get("passcode") or "").strip() or (is_passcode(call) if kind == "ham" else "-1")
         self.filter = re.sub(r"[^A-Za-z0-9/.\- *]", "", str(o.get("filter") or ""))[:200]
-        self.path = [p for p in str(o.get("path") or "WIDE1-1,WIDE2-1").upper().split(",") if CALL.match(p)][:4]
+        path = [p.strip() for p in str(o.get("path") or "WIDE1-1,WIDE2-1").upper().split(",") if p.strip()]
+        self.path = [p for p in path if PATH_CALL.match(p)][:4]
+        dropped = [p for p in path if not PATH_CALL.match(p)]
         # a valid call sign is what switches sending on
         self.sending = bool(kind)
         if self.gmrs:
             self.max_text, self._last_tx = GMRS_TEXT, 0.0
         self.capabilities = ("channels", "direct") if self.gmrs else ("channels", "direct", "acks") if self.sending else ("receive_only", "channels")
         self.me = {"id": self.call or "aprs-listener", "name": ("%s (%s, GMRS)" % (self.call, self.gmrs_call)) if self.gmrs else self.call or "APRS listener"}
-        self.alive, self.sock, self._n, self._lock = True, None, int(time.time()) % 900, threading.Lock()
+        self.alive, self.sock, self._n, self._lock, self._sent = True, None, int(time.time()) % 900, threading.Lock(), []
+        if dropped:
+            self.emit("log", {"level": "warning", "text": "Digipeater path entries left out (a call sign with an SSID of 0 to 15 is needed): %s" % ", ".join(dropped)[:120]})
         self.set_state("connecting")
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -336,7 +347,7 @@ class AprsDriver(Driver):
                     self.emit("log", {"level": "warning", "text": "APRS line not read: %s" % e})
 
     def _heard(self, line):
-        pkt = read_line(line, self.call, "radio" if self.kind == "kiss" else "internet")
+        pkt = read_line(line, self.call, "radio" if self.kind == "kiss" else "internet", sent=self._sent)
         if not pkt:
             return
         number = (pkt.get("info") or {}).get("number")
@@ -381,4 +392,5 @@ class AprsDriver(Driver):
             self._put("%-9s:%s{%d" % (peer, text, self._n))
         except OSError as e:
             raise RadioError("The message could not be sent: %s" % e)
+        self._sent = (self._sent + ["%s:%d" % (peer, self._n)])[-200:]          # what an acknowledgement may answer
         return {"packet_id": "%s:%d" % (peer, self._n), "from_id": self.call, "from_name": self.call, "ack": "sent"}

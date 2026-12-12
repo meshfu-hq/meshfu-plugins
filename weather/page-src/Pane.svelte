@@ -20,7 +20,7 @@
     if (!on) { stopRain(); rainSaid = ''; return }
     startRain(meshfu)
     const s = await checkRain(meshfu)
-    rainSaid = !s ? 'Your position is not known on this device, or MeshFu is dark: no warning can be worked out yet.' : s.wet_now ? 'It is raining or snowing here now.' : s.starts ? '' : 'No rain or snow expected here in the next three hours.'
+    rainSaid = !s ? 'Your position is not known on this device, or MeshFu is dark: no warning can be worked out yet.' : s.error ? s.error : s.wet_now ? 'It is raining or snowing here now.' : s.starts ? '' : 'No rain or snow expected here in the next three hours.'
   }
 
   let busy = $state(false), areas = $state('')
@@ -64,7 +64,7 @@
   </div>
   <div class="card">
     <h3>Map overlays</h3>
-    <p>Weather overlays are turned on from "Layers" on the map: precipitation radar, precipitation in the last hour, temperature, wind, and watches and warnings, and the weather maps added below. "Weather here" on the map gives the forecast at the center of the map.</p>
+    <p>Weather overlays are shown from "Layers" on the map: precipitation radar, precipitation in the last hour, temperature, clouds, fronts, wildfires, wind, watches and warnings, and the weather maps added below. "Weather here" on the map gives the forecast at the center of the map.</p>
     {#if w}
       <label for="wf">Forecast service</label>
       <select id="wf" value={w.conf.forecast} disabled={!admin} onchange={(e) => save({ forecast: e.currentTarget.value })}>
@@ -90,9 +90,13 @@
     {/if}
     {#if !w}<p class="soft">{busy ? 'Loading…' : 'No data yet.'}</p>
     {:else}
-      {#each w.problems as p}<p class="bad small">Could not load warnings for {p}</p>{/each}
+      {#each w.failed || [] as f (f.area)}
+        <p class="bad small"><span>Could not fetch the warnings for this area:</span> <b translate="no">{f.area}</b> <span class="soft">({f.reason})</span>
+          {#if f.since}<br /><span>The warnings shown for it may be out of date. Last fetched:</span> {clock(f.since)}{/if}</p>
+      {/each}
+      {#if !w.failed}{#each w.problems as p}<p class="bad small">{p}</p>{/each}{/if}
       {#if !w.conf.areas.length}<p class="soft">{admin ? 'No area selected.' : 'No area selected. An administrator can select one.'}</p>
-      {:else if !w.alerts.length && !w.problems.length}<p class="soft">No active warnings for {w.conf.areas.join(', ')}.</p>{/if}
+      {:else if !w.alerts.length && !w.problems.length}<p class="soft"><span>No active warnings for the selected areas:</span> <span translate="no">{w.conf.areas.join(', ')}</span></p>{/if}
       {#each warnSort.sort(w.alerts) as a (a.id)}
         <details class="alert sev-{(a.severity || '').toLowerCase()}">
           <summary><strong>{a.event}</strong> <span class="small soft">{a.severity} · {a.area}{a.ends ? ' · until ' + when(a.ends) : ''}</span><div class="small">{a.where}</div></summary>

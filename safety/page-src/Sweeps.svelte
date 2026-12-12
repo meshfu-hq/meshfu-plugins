@@ -24,10 +24,10 @@
   const list = (s: any) => s.members.map((m: any) => { const a = s.answers[String(m.id)]; return { id: m.id, name: m.name, state: a?.state || 'none', t: a?.t || 0, how: a?.how || '', text: a?.text || '' } })
   async function start(e: Event) {
     e.preventDefault()
-    if (await attempt(() => api('/api/safety/sweeps', 'POST', form))) { say('Requested.'); form.question = ''; reload() }
+    if (await attempt(() => api('/api/safety/sweeps', 'POST', form))) { say('Sweep started.'); form.question = ''; reload() }
   }
   async function mark(s: any, person: number, state: string) { if (await attempt(() => api(`/api/safety/sweeps/${s.id}/mark`, 'POST', { person, state }))) reload() }
-  async function again(s: any) { const out: any = await attempt(() => api(`/api/safety/sweeps/${s.id}/again`, 'POST')); if (out) say(`Requested ${out.asked} again.`) }
+  async function again(s: any) { const out: any = await attempt(() => api(`/api/safety/sweeps/${s.id}/again`, 'POST')); if (out) say(`Asked ${out.asked} people again.`) }
   async function close(s: any) { if (confirm('Close this sweep? Answers that come later are not counted.') && (await attempt(() => api(`/api/safety/sweeps/${s.id}/close`, 'POST')))) reload() }
 </script>
 
@@ -42,7 +42,7 @@
         {#if m.t}<div class="small soft row wrap"><span>{time(m.t)}</span><span>{HOW[m.how] || m.how}</span></div>{/if}
         {#if m.text}<div class="small" translate="no">{m.text}</div>{/if}
         <label class="small">Mark manually<select value={m.state === 'none' ? '' : m.state} onchange={(e) => mark(s, m.id, e.currentTarget.value)}>
-          <option value="">No answer yet</option><option value="ok">Safe</option><option value="help">Needs help</option><option value="pickup">Pick me up</option></select></label>
+          <option value="">No answer yet</option><option value="ok">OK</option><option value="help">Needs help</option><option value="pickup">Pick me up</option></select></label>
       </div>
     {/each}
     <div class="row wrap">
@@ -55,7 +55,7 @@
 
 <div class="card">
   <h3>Ask a circle "Are you OK?"</h3>
-  <p class="small soft">One message to everyone in the circle (on its private channel, or to each person's radio). Answers by message (OK, HELP, PICK UP), on the page, or marked by hand become the list.</p>
+  <p class="small soft">One message to everyone in the circle (on its private channel, or to each person's radio). Answers by message (OK, HELP, PICK UP), on the page or marked by hand are listed here.</p>
   {#if !v.circles.length}<p class="soft">No circles yet. An administrator makes them under Setup.</p>
   {:else}
     <form class="form" onsubmit={start}>
