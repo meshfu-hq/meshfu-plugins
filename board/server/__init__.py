@@ -13,7 +13,7 @@ for one command, and one command per node every ten seconds. Posts expire after 
 ctx (interface version 2); the posts are in the plugin's own database (taken over from MeshFu's once). Offers the
 Public page plugin its boards and posts (services board.boards and board.posts).
 """
-import asyncio, json, re, time
+import asyncio, json, re, threading, time
 
 from fastapi import Body, HTTPException
 
@@ -31,6 +31,7 @@ class Board:
         self.ctx = ctx
         self._last = {}                             # (radio, node) -> when it last gave a command
         self._loop = None
+        self._lock = threading.RLock()
         db = self.db = ctx.db()
         db.execute("CREATE TABLE IF NOT EXISTS bulletins (id INTEGER PRIMARY KEY AUTOINCREMENT, board TEXT NOT NULL, text TEXT NOT NULL, who TEXT, via TEXT, radio_id TEXT, node_id TEXT, t REAL)")
         db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT)")
@@ -43,12 +44,20 @@ class Board:
                 db.execute("INSERT INTO kv (key, value) VALUES ('conf', ?)", (old[0],))
         ctx.on("message", lambda radio, data: self._on_event(radio, "message", data))
 
+    def _do(self, sql, args=()):
+        """One statement at a time, read to its end. The database is used from several threads at once (each request
+        from the page, and the mesh), and two statements at once on its one connection fail (seen: three browsers
+        opening the board in the same moment, and one got an error)."""
+        with self._lock:
+            cur = self.db.execute(sql, args)
+            return cur.fetchall() if cur.description else []
+
     def _all(self, sql, args=()):
-        return [dict(r) for r in self.db.execute(sql, args).fetchall()]
+        return [dict(r) for r in self._do(sql, args)]
 
     # ---- settings
     def conf(self):
-        row = self.db.execute("SELECT value FROM kv WHERE key='conf'").fetchone()
+        row = (self._do("SELECT value FROM kv WHERE key='conf'") or [None])[0]
         return dict(DEFAULTS, **(json.loads(row[0]) if row else {}))
 
     def set_conf(self, body):
@@ -65,7 +74,7 @@ class Board:
             for b in body["boards"]:
                 names.append(self._board(b))
             c["boards"] = sorted(set(names)) or ["general"]
-        self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
+        self._do("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
         return c
 
     @staticmethod
@@ -77,7 +86,7 @@ class Board:
 
     # ---- posts
     def _clean(self):
-        self.db.execute("DELETE FROM bulletins WHERE t<?", (time.time() - self.conf()["keep_days"] * 86400,))
+        self._do("DELETE FROM bulletins WHERE t<?", (time.time() - self.conf()["keep_days"] * 86400,))
 
     def boards(self):
         self._clean()
@@ -95,12 +104,12 @@ class Board:
         if via != "page" and board not in self.conf()["boards"]:
             raise BoardError("There is no board named %s." % board)       # only people on the page start new boards
         now = time.time()
-        self.db.execute("INSERT INTO bulletins (board, text, who, via, radio_id, node_id, t) VALUES (?,?,?,?,?,?,?)", (board, text, str(who)[:60], via, radio_id, node_id, now))
+        self._do("INSERT INTO bulletins (board, text, who, via, radio_id, node_id, t) VALUES (?,?,?,?,?,?,?)", (board, text, str(who)[:60], via, radio_id, node_id, now))
         self.ctx.emit("changed", {"board": board})
         return self.posts(board, 1)[0]
 
     def remove(self, post_id):
-        self.db.execute("DELETE FROM bulletins WHERE id=?", (int(post_id),))
+        self._do("DELETE FROM bulletins WHERE id=?", (int(post_id),))
         self.ctx.emit("changed", None)
 
     # ---- the mesh side

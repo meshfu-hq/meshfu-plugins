@@ -81,3 +81,32 @@ def test_takes_over_the_posts_and_settings(tmp_path):
         assert c.get("/api/board/water", headers=H).json()[0]["who"] == "Bea"
     finally:
         c.__exit__(None, None, None)
+
+
+def test_many_at_once(tmp_path):
+    """Seen with three browsers opening the board in the same moment: two statements at once on the plugin's one
+    database connection, and one request failed. Statements now go one at a time."""
+    import threading
+    c, b = start(tmp_path)
+    try:
+        failed, done = [], []
+
+        def use(n):
+            try:
+                for i in range(40):
+                    b.post("general", "post %d of %d" % (i, n), "tester")
+                    b.boards()
+                    b.posts("general", 20)
+                    b.conf()
+                done.append(n)
+            except Exception as e:                       # noqa: BLE001  (any failure is the fault looked for)
+                failed.append(repr(e))
+        threads = [threading.Thread(target=use, args=(n,)) for n in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        assert failed == [] and len(done) == 8
+        assert b.boards()[0]["posts"] == 320
+    finally:
+        c.__exit__(None, None, None)
