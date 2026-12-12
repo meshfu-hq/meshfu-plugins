@@ -235,9 +235,11 @@ def nodedb_facts(n):
 
 class MeshtasticDriver(Driver):
     protocol, title, mark = "meshtastic", "Meshtastic", "MT"
-    capabilities = ("channels", "direct", "position", "acks", "replies", "reactions", "telemetry", "mqtt_marks", "waypoints", "store_forward")
+    # ("acks_always": every text goes out asking for an acknowledgement, and the firmware answers each within a minute or
+    # two, with success or with why not; one it never reports on is then shown as not confirmed, see MeshFu's core/radios.py)
+    capabilities = ("channels", "direct", "position", "acks", "acks_always", "replies", "reactions", "telemetry", "mqtt_marks", "waypoints", "store_forward")
     extras = ("send_waypoint", "delete_waypoint", "store_forward_history", "remote_sections", "remote_settings", "remote_set", "remote_action", "silence",
-              "ptt_check", "ptt_begin", "ptt_audio", "ptt_end", "has_key", "add_contact", "read_contact", "contact_code")
+              "ptt_check", "ptt_begin", "ptt_audio", "ptt_end", "has_key", "add_contact", "read_contact", "contact_code", "favorite")
     max_text = 200
     key_lengths, max_name, slots_shift = (0, 1, 16, 32), 11, True
     DEFAULT_PRECISION = 12                  # a new channel shares the position to within about 6 km until told otherwise
@@ -685,6 +687,30 @@ class MeshtasticDriver(Driver):
         # message was refused for want of the key, then the key went in), so it is given that moment here
         time.sleep(0.5)
         return True
+
+    def favorite(self, node_id, on=True):
+        """Mark a node as a favorite in the radio's own node list, or take the mark away. When its list is full the radio
+        drops the node it has not heard for longest (and that node's key with it), never a favorite. Returns "set",
+        "already" (nothing was sent) or "absent" (the radio does not have that node). One message to the radio itself,
+        none on the air. Not on a Client Base radio: there a favorite is a node whose messages it always passes on (the
+        firmware itself sets none there when a contact is added)."""
+        from meshtastic.protobuf import config_pb2
+        with self.lock:
+            iface = self._iface()
+            try:
+                role = config_pb2.Config.DeviceConfig.Role.Name(iface.localNode.localConfig.device.role)
+            except (AttributeError, ValueError):
+                role = ""
+            if role == "CLIENT_BASE":
+                raise RadioError("This radio is a Client Base: there a favorite is a node whose messages it always passes on, so MeshFu sets none.")
+            node = (iface.nodes or {}).get(node_id)
+            if node is None or node_id == self.me.get("id"):
+                return "absent"
+            if bool(node.get("isFavorite")) == bool(on):
+                return "already"
+            (iface.localNode.setFavorite if on else iface.localNode.removeFavorite)(node_id)
+            node["isFavorite"] = bool(on)        # the radio's own word comes with its next node update
+        return "set"
 
     def read_contact(self, text):
         """What a contact link says (see read_contact_link). Nothing is sent or changed."""

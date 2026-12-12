@@ -254,3 +254,31 @@ def test_sends_keep_to_the_radios_own_pace(monkeypatch):
     with pytest.raises(RadioError) as e:
         d.send_text("no radio")
     assert "not connected" in str(e.value) and slept == [2.2, 2.2]                      # said at once, with no wait first
+
+
+def test_a_node_is_marked_as_a_favorite_once_and_never_on_a_client_base():
+    """The radio never drops a favorite from its own list when the list is full (firmware source, NodeDB). The mark is
+    set once, with nothing sent for a node already marked or not in the radio's list, and not at all on a Client Base
+    radio, where a favorite is a node whose messages it always passes on."""
+    import threading
+    from types import SimpleNamespace
+    from meshtastic.protobuf import config_pb2
+    from mfdrv_meshtastic.meshtastic_driver import MeshtasticDriver
+    from meshfu.drivers.base import RadioError
+    sent = []
+    role = [config_pb2.Config.DeviceConfig.Role.Value("CLIENT")]
+    local = SimpleNamespace(setFavorite=lambda n: sent.append(("set", n)), removeFavorite=lambda n: sent.append(("remove", n)),
+                            localConfig=SimpleNamespace(device=SimpleNamespace(role=role[0])))
+    d = MeshtasticDriver("tcp:127.0.0.1", lambda kind, data: None)
+    d.lock, d.me = threading.Lock(), {"id": "!0000aaaa"}
+    d.iface = SimpleNamespace(localNode=local, nodes={"!0a0b0c0d": {"num": 1, "user": {}}, "!0000aaaa": {"num": 2, "user": {}}, "!0e0e0e0e": {"num": 3, "isFavorite": True}})
+    d._iface = lambda: d.iface
+    assert d.favorite("!0a0b0c0d") == "set" and sent == [("set", "!0a0b0c0d")]
+    assert d.favorite("!0a0b0c0d") == "already" and d.favorite("!0e0e0e0e") == "already" and len(sent) == 1
+    assert d.favorite("!99999999") == "absent" and d.favorite("!0000aaaa") == "absent" and len(sent) == 1     # not in its list; itself
+    assert d.favorite("!0e0e0e0e", on=False) == "set" and sent[-1] == ("remove", "!0e0e0e0e")
+    local.localConfig.device.role = config_pb2.Config.DeviceConfig.Role.Value("CLIENT_BASE")
+    with pytest.raises(RadioError):
+        d.favorite("!0e0e0e0e")
+    assert len(sent) == 2
+    assert "favorite" in MeshtasticDriver.extras and "acks_always" in MeshtasticDriver.capabilities
