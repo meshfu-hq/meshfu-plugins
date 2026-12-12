@@ -1,10 +1,10 @@
-<!-- name: Town locator -->
-<!-- about: Towns near this server with distance and bearing, and search for a town by name -->
+<!-- name: Municipalities -->
+<!-- about: The municipality locator: municipalities near this server with distance and bearing, and search by name -->
 <!-- icon: 🏘️ -->
 <!-- needs: places location -->
-<h2>Town locator</h2>
+<h2>Municipality locator</h2>
 <p class="small soft" id="from"></p>
-<div class="row" style="margin-bottom:0.8em"><input id="q" class="grow" placeholder="Find a town by name" aria-label="Find a town by name"><select id="unit" style="width:auto"><option value="km">km</option><option value="mi">mi</option></select></div>
+<div class="row" style="margin-bottom:0.8em"><input id="q" class="grow" placeholder="Find a municipality by name" aria-label="Find a municipality by name"><select id="unit" style="width:auto"><option value="km">km</option><option value="mi">mi</option></select></div>
 <h3 id="title" style="font-size:1em"></h3>
 <table><thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table>
 <p class="soft" id="none"></p>
@@ -67,7 +67,7 @@
     try {
       if (q.length >= 2) list(await meshfu.places.find(q, here), 'Places matching “' + q + '”', 'No matching place names are stored on this server.')
       else if (here) list(await meshfu.places.near({ lat: here.lat, lon: here.lon, limit: 25, km: 150 }), 'Nearest places', 'No place names are stored for this area. An administrator can add them (see Admin, Place names).')
-      else list([], '', 'Enter a name to find a town.')
+      else list([], '', 'Enter a name to find a municipality.')
     } catch (e) { list([], '', e.message) }
   }
   $('q').oninput = () => { clearTimeout(timer); timer = setTimeout(draw, 350) }

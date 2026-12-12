@@ -575,7 +575,8 @@
 </div>
 
 <style>
-  .chirp { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; font-size: 0.85rem; }
+  /* room around the edges, as MeshFu's other panes have (it ran edge to edge); the list still takes the whole width */
+  .chirp { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; font-size: 0.85rem; padding: 1em; box-sizing: border-box; }
   .chirp.big { font-size: 1rem; }
   .menubar { display: flex; align-items: center; gap: 0.1em; padding: 0.15em 0.4em; border-bottom: 1px solid var(--line); background: var(--panel); }
   .mb { position: relative; } .mb > button { border: 0; background: none; padding: 0.3em 0.7em; border-radius: 3px; color: var(--ink); }
