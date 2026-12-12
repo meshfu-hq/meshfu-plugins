@@ -142,3 +142,53 @@ def test_the_meshfu_channel_is_offered_never_in_slot_0_and_shares_no_position(mo
     # any other new channel keeps the usual default
     out = d.set_channel(2, "Team", base64.b64encode(b"\x07" * 16).decode())
     assert next(c for c in out if c["index"] == 2)["precision"] == MD.MeshtasticDriver.DEFAULT_PRECISION
+
+
+# ---- contact links: the QR code the phone apps show for "Share contact" (https://meshtastic.org/v/#...)
+def _app_link(num=0xA1B2C3D4, key=bytes(range(32)), long_name="Sam Lee", short_name="SAM", **more):
+    """A link made the way the Meshtastic library makes one (Node.getContactURL)."""
+    import base64
+    from meshtastic.protobuf import admin_pb2, mesh_pb2
+    c = admin_pb2.SharedContact(node_num=num, **more)
+    c.user.id, c.user.long_name, c.user.short_name = "!%08x" % num, long_name, short_name
+    c.user.hw_model = mesh_pb2.HardwareModel.Value("HELTEC_V3")
+    if key:
+        c.user.public_key = key
+    s = base64.urlsafe_b64encode(c.SerializeToString()).decode("ascii")
+    return "https://meshtastic.org/v/#" + s.replace("=", "")
+
+
+def test_a_contact_link_from_the_apps_is_read():
+    import base64
+    from mfdrv_meshtastic.meshtastic_driver import read_contact_link
+    c = read_contact_link(_app_link())
+    assert c == {"node_id": "!a1b2c3d4", "long_name": "Sam Lee", "short_name": "SAM", "hw": "HELTEC_V3", "role": "CLIENT", "public_key": base64.b64encode(bytes(range(32))).decode()}
+    # inside a message, with padding, or with a query before the #: the same contact
+    assert read_contact_link("Add me: %s thanks" % _app_link())["node_id"] == "!a1b2c3d4"
+    assert read_contact_link(_app_link() + "==")["public_key"] == c["public_key"]
+    assert read_contact_link(_app_link().replace("/v/#", "/v/?add=true#"))["node_id"] == "!a1b2c3d4"
+
+
+def test_what_is_not_a_usable_contact_link_is_refused_in_plain_words():
+    from mfdrv_meshtastic.meshtastic_driver import read_contact_link
+    for text, word in (("", "not a Meshtastic contact link"), ("https://meshtastic.org/e/#CgMSAQE", "not a Meshtastic contact link"),
+                       ("https://meshtastic.org/v/#!!!", "not a Meshtastic contact link"), ("https://meshtastic.org/v/#AAAA", "could not be read"),
+                       (_app_link(key=b""), "carries no key"), (_app_link(num=0).replace("!00000000", "x"), "names no node")):
+        with pytest.raises(RadioError) as e:
+            read_contact_link(text)
+        assert word in str(e.value), (text, str(e.value))
+
+
+def test_a_contact_link_made_here_is_one_the_apps_read():
+    import base64
+    from meshtastic.protobuf import admin_pb2
+    from mfdrv_meshtastic.meshtastic_driver import contact_link, read_contact_link
+    key = base64.b64encode(bytes(range(1, 33))).decode()
+    link = contact_link(0x0A0B0C0D, {"longName": "Base camp", "shortName": "BASE", "hwModel": "T_DECK", "role": "ROUTER", "publicKey": key, "isUnmessagable": False})
+    assert link.startswith("https://meshtastic.org/v/#") and "=" not in link
+    b64 = link.split("#")[1]
+    c = admin_pb2.SharedContact()
+    c.ParseFromString(base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)))          # as Node.setURL-style readers do
+    assert (c.node_num, c.user.id, c.user.long_name, c.user.short_name, bytes(c.user.public_key)) == (0x0A0B0C0D, "!0a0b0c0d", "Base camp", "BASE", bytes(range(1, 33)))
+    assert not c.manually_verified and not c.should_ignore
+    assert read_contact_link(link) == {"node_id": "!0a0b0c0d", "long_name": "Base camp", "short_name": "BASE", "hw": "T_DECK", "role": "ROUTER", "public_key": key}

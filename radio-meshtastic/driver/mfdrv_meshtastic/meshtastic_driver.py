@@ -148,6 +148,75 @@ def read_packet(packet, my_num):
     return out
 
 
+# ---- contact links: what the phone apps show as a QR code for "Share contact". The part after # is a SharedContact
+# (the node's number, its names and its public key), base64 for links with the padding left off.
+CONTACT_LINK = "https://meshtastic.org/v/#"
+_CONTACT = re.compile(r"meshtastic\.org/v/?(?:\?[^#\s]*)?#([A-Za-z0-9_\-+/=]+)", re.I)
+
+
+def _unb64(text):
+    text = text.replace("+", "-").replace("/", "_").rstrip("=")
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def read_contact_link(text):
+    """A contact link -> {node_id, long_name, short_name, hw, role, public_key (base64)}. The link may stand anywhere
+    in the text (a message, a QR code's text)."""
+    from meshtastic.protobuf import admin_pb2, config_pb2, mesh_pb2
+    m = _CONTACT.search(str(text or ""))
+    if not m:
+        raise RadioError("That is not a Meshtastic contact link. One begins with https://meshtastic.org/v/#")
+    try:
+        c = admin_pb2.SharedContact()
+        c.ParseFromString(_unb64(m.group(1)))
+    except Exception:
+        raise RadioError("That contact link could not be read: part of it is missing or changed.")
+    num = c.node_num
+    if not num and re.fullmatch(r"![0-9a-fA-F]{8}", c.user.id or ""):
+        num = int(c.user.id[1:], 16)
+    if not num or num == BROADCAST:
+        raise RadioError("That contact link names no node.")
+    key = bytes(c.user.public_key)
+    if len(key) != 32:
+        raise RadioError("That contact link carries no key, so there is nothing to add. A node in licensed (amateur) mode has none.")
+    out = {"node_id": node_id(num), "long_name": c.user.long_name[:39], "short_name": c.user.short_name[:4], "hw": None, "role": None,
+           "public_key": base64.b64encode(key).decode()}
+    for field, enum, value in (("hw", mesh_pb2.HardwareModel, c.user.hw_model), ("role", config_pb2.Config.DeviceConfig.Role, c.user.role)):
+        try:
+            out[field] = enum.Name(value) if value or field == "role" else None
+        except ValueError:
+            pass
+    return out
+
+
+def contact_link(num, user):
+    """The contact link for a node. user: as the Meshtastic library keeps it ({longName, shortName, hwModel, role,
+    publicKey (base64), macaddr, isLicensed, isUnmessagable})."""
+    from meshtastic.protobuf import admin_pb2, config_pb2, mesh_pb2
+    c = admin_pb2.SharedContact()
+    c.node_num = num
+    c.user.id = node_id(num)
+    c.user.long_name = str(user.get("longName") or "")[:39]
+    c.user.short_name = str(user.get("shortName") or "")[:4]
+    for field, enum, value in (("hw_model", mesh_pb2.HardwareModel, user.get("hwModel")), ("role", config_pb2.Config.DeviceConfig.Role, user.get("role"))):
+        if value and value != "UNSET":
+            try:
+                setattr(c.user, field, enum.Value(str(value)))
+            except ValueError:
+                pass
+    for field, value in (("public_key", user.get("publicKey")), ("macaddr", user.get("macaddr"))):
+        if value:
+            try:
+                setattr(c.user, field, base64.b64decode(value))
+            except ValueError:
+                pass
+    if user.get("isLicensed"):
+        c.user.is_licensed = True
+    if user.get("isUnmessagable"):
+        c.user.is_unmessagable = True
+    return CONTACT_LINK + base64.urlsafe_b64encode(c.SerializeToString()).decode().rstrip("=")
+
+
 def nodedb_facts(n):
     """What the radio already knows about a node when we connect, as facts (not a packet: nothing was heard just now)."""
     num = n.get("num")
@@ -168,7 +237,7 @@ class MeshtasticDriver(Driver):
     protocol, title, mark = "meshtastic", "Meshtastic", "MT"
     capabilities = ("channels", "direct", "position", "acks", "replies", "reactions", "telemetry", "mqtt_marks", "waypoints", "store_forward")
     extras = ("send_waypoint", "delete_waypoint", "store_forward_history", "remote_sections", "remote_settings", "remote_set", "remote_action", "silence",
-              "ptt_check", "ptt_begin", "ptt_audio", "ptt_end", "has_key", "add_contact")
+              "ptt_check", "ptt_begin", "ptt_audio", "ptt_end", "has_key", "add_contact", "read_contact", "contact_code")
     max_text = 200
     key_lengths, max_name, slots_shift = (0, 1, 16, 32), 11, True
     DEFAULT_PRECISION = 12                  # a new channel shares the position to within about 6 km until told otherwise
@@ -562,6 +631,35 @@ class MeshtasticDriver(Driver):
                     entry = table.setdefault(k, {"num": num, "user": {"id": c.user.id}})
                     entry.setdefault("user", {"id": c.user.id})["publicKey"] = b64
         return True
+
+    def read_contact(self, text):
+        """What a contact link says (see read_contact_link). Nothing is sent or changed."""
+        return read_contact_link(text)
+
+    def contact_code(self, node_id=None):
+        """The contact link of this radio itself, or of a node in its list: {link, node_id, name}. Someone who reads it
+        (as a QR code, with a phone app or MeshFu) has that node's key without any radio traffic."""
+        with self.lock:
+            iface = self._iface()
+            if node_id:
+                node = (iface.nodes or {}).get(node_id) or {}
+            else:
+                node = iface.getMyNodeInfo() or {}
+            user = dict(node.get("user") or {})
+            num = node.get("num")
+            if not node_id and not user.get("publicKey"):        # the radio's own key, from its settings, when its list does not say
+                try:
+                    own = bytes(iface.localNode.localConfig.security.public_key)
+                except AttributeError:
+                    own = b""
+                if len(own) == 32:
+                    user["publicKey"] = base64.b64encode(own).decode()
+        if num is None:
+            raise RadioError("That node is not in the radio's list.")
+        if not user.get("publicKey"):
+            raise RadioError("This radio has no key to share (it is in licensed mode, or its firmware is from before keys)." if not node_id
+                             else "The radio has no key for that node yet.")
+        return {"link": contact_link(num, user), "node_id": "!%08x" % num, "name": user.get("longName") or user.get("shortName") or ""}
 
     def forget_node(self, node_id):
         with self.lock:
