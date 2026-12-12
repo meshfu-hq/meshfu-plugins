@@ -214,6 +214,15 @@ class ReticulumDriver(Driver):
         """For MeshFu's server only (not an extra the page can call): where this radio's Loom answers, and its token."""
         return {"url": self.url, "token": self.token}
 
+    def loom_status(self):
+        """The node's state in short: address, interfaces up, propagation, changes waiting for a restart."""
+        s = self._api("GET", "/api/status")
+        me = s.get("me") or {}
+        return {"address": me.get("address"), "name": me.get("name"), "version": s.get("version"), "public": s.get("public"),
+                "transport": s.get("transport"), "pending_restart": s.get("pending_restart"), "managed": self.kind == "managed",
+                "interfaces": [{"name": i.get("name"), "online": i.get("online"), "kind": i.get("kind")} for i in s.get("interfaces") or [] if not i.get("child_of")],
+                "propagation_node": (s.get("propagation") or {}).get("node")}
+
     def _learn_me(self):
         me = self._api("GET", "/api/identity")
         self.me = {"id": me["address"], "name": me.get("name") or self.options.get("name") or ""}
@@ -900,14 +909,6 @@ class ReticulumDriver(Driver):
                 raise RadioError("Switch on the Remote administration plugin on this radio's Loom page first.")
             raise
         return r
-
-
-        """The node's state in short: address, interfaces up, propagation, changes waiting for a restart."""
-        s = self._api("GET", "/api/status")
-        return {"address": s["me"]["address"], "name": s["me"].get("name"), "version": s.get("version"), "public": s.get("public"),
-                "transport": s.get("transport"), "pending_restart": s.get("pending_restart"), "managed": self.kind == "managed",
-                "interfaces": [{"name": i["name"], "online": i["online"], "kind": i["kind"]} for i in s.get("interfaces") or [] if not i.get("child_of")],
-                "propagation_node": (s.get("propagation") or {}).get("node")}
 
 
 def _size(n):

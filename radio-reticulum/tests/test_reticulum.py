@@ -160,6 +160,8 @@ def test_settings_of_the_node(tmp_path):
                 break
             await asyncio.sleep(0.1)
         assert r.status["state"] == "connected", r.status
+        node = await r.call("loom_status")                   # the node card on the Reticulum page
+        assert node["address"] == r.status["me"]["id"] and node["version"] and isinstance(node["interfaces"], list) and "managed" in node
         f = {x["key"]: x for x in await r.call("settings")}
         assert {x["section"] for x in f.values()} >= {"Identity", "Network", "Propagation", "Messages", "Location", "Advanced", "Interface: Reticulum node"}
         assert f["share_location"]["value"] is False and f["telemetry_with_messages"]["value"] is False and f["allow_pipe_interface"]["value"] is False

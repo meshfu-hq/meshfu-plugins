@@ -192,3 +192,65 @@ def test_a_contact_link_made_here_is_one_the_apps_read():
     assert (c.node_num, c.user.id, c.user.long_name, c.user.short_name, bytes(c.user.public_key)) == (0x0A0B0C0D, "!0a0b0c0d", "Base camp", "BASE", bytes(range(1, 33)))
     assert not c.manually_verified and not c.should_ignore
     assert read_contact_link(link) == {"node_id": "!0a0b0c0d", "long_name": "Base camp", "short_name": "BASE", "hw": "T_DECK", "role": "ROUTER", "public_key": key}
+
+
+def test_a_refusal_for_want_of_a_key_corrects_the_copy_of_the_radios_list():
+    """Seen on a real radio: the radio had dropped a node from its list, the library's copy still showed the node's key,
+    and the radio refused the message (PKI_SEND_FAIL_PUBLIC_KEY). The copy is corrected, so has_key answers as the
+    radio would and MeshFu can put the key back."""
+    from types import SimpleNamespace
+    from mfdrv_meshtastic.meshtastic_driver import MeshtasticDriver
+    heard = []
+    d = MeshtasticDriver("tcp:127.0.0.1", lambda kind, data: heard.append((kind, data)))
+    node = lambda: {"num": 0x0A0B0C0D, "user": {"id": "!0a0b0c0d", "longName": "Sam", "publicKey": "AAAA"}}
+    d.iface, d.my_num = SimpleNamespace(nodes={"!0a0b0c0d": node()}, nodesByNum={0x0A0B0C0D: node()}), ME
+    d._dm_peers = {77: "!0a0b0c0d"}
+    refusal = {"from": ME, "to": ME, "id": 5, "decoded": {"portnum": "ROUTING_APP", "requestId": 77, "routing": {"errorReason": "PKI_SEND_FAIL_PUBLIC_KEY"}}}
+    d._on_receive(refusal)
+    assert "publicKey" not in d.iface.nodes["!0a0b0c0d"]["user"] and "publicKey" not in d.iface.nodesByNum[0x0A0B0C0D]["user"]
+    assert d.iface.nodes["!0a0b0c0d"]["user"]["longName"] == "Sam"                     # only the key is dropped
+    assert [f["ack"] for k, ev in heard for f in ev.get("facts", []) if f["fact"] == "ack"] == ["failed: PKI_SEND_FAIL_PUBLIC_KEY"]
+    # another refusal (some other reason, or a packet this program did not send to one node) changes nothing
+    d.iface.nodes["!0a0b0c0d"]["user"]["publicKey"] = "AAAA"
+    d._on_receive(dict(refusal, decoded={"portnum": "ROUTING_APP", "requestId": 77, "routing": {"errorReason": "MAX_RETRANSMIT"}}))
+    d._on_receive(dict(refusal, decoded={"portnum": "ROUTING_APP", "requestId": 78, "routing": {"errorReason": "PKI_SEND_FAIL_PUBLIC_KEY"}}))
+    assert d.iface.nodes["!0a0b0c0d"]["user"]["publicKey"] == "AAAA"
+    # a node forgotten on the radio is gone from the copy as well
+    d._drop_key("!0a0b0c0d", whole=True)
+    assert d.iface.nodes == {} and d.iface.nodesByNum == {}
+
+
+def test_sends_keep_to_the_radios_own_pace(monkeypatch):
+    """Seen on a real radio: a second text within 2 seconds of the first was dropped by the radio and stayed "pending"
+    for good. The firmware takes a text every 2 seconds, a position, waypoint or request for readings every 10, a route
+    trace every 30. Texts wait their turn; the others are refused at once with the time left."""
+    import time as real_time
+    from types import SimpleNamespace
+    import mfdrv_meshtastic.meshtastic_driver as M
+    clock, slept, sent = [1000.0], [], []
+    monkeypatch.setattr(M.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(M.time, "sleep", lambda s: (slept.append(round(s, 1)), clock.__setitem__(0, clock[0] + s)))
+    d = M.MeshtasticDriver("tcp:127.0.0.1", lambda kind, data: None)
+    d.state, d.me, d.my_num, d.lock = "connected", {"id": "!11111111", "name": "Me"}, ME, __import__("threading").RLock()
+    d.iface = SimpleNamespace(nodes={}, nodesByNum={}, sendText=lambda text, **kw: (sent.append(text), SimpleNamespace(id=len(sent)))[1])
+    for text in ("one", "two", "three"):
+        d.send_text(text, peer="!0a0b0c0d")
+    assert sent == ["one", "two", "three"] and slept == [2.2, 2.2]                      # each waited its turn; none was dropped
+    assert d._dm_peers == {1: "!0a0b0c0d", 2: "!0a0b0c0d", 3: "!0a0b0c0d"}
+    clock[0] += 5
+    d.send_text("later")
+    assert slept == [2.2, 2.2]                                                          # nothing to wait for by then
+    d._pace("waypoint")
+    with pytest.raises(RadioError) as e:
+        d._pace("waypoint")
+    assert str(e.value) == "The radio takes one waypoint every 10 seconds. Try again in 11 seconds."
+    clock[0] += 10.6
+    d._pace("waypoint")                                                                 # and again once the time has passed
+    d._pace("trace")
+    with pytest.raises(RadioError) as e:
+        d._pace("trace")
+    assert "one route trace every 30 seconds" in str(e.value)
+    d.state = "disconnected"
+    with pytest.raises(RadioError) as e:
+        d.send_text("no radio")
+    assert "not connected" in str(e.value) and slept == [2.2, 2.2]                      # said at once, with no wait first

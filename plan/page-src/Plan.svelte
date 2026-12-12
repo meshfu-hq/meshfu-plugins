@@ -224,8 +224,10 @@
   }
   const size = (n: number) => (n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' kB')
 
+  let gone = false
   onMount(async () => {
     await aboutReady                           // the tiles and the position come with it
+    if (gone || !el) return                    // the pane was left (or its mode changed) while that was on its way
     const f = about?.here
     map = new maplibregl.Map({ container: el, style: style(), center: f ? [f.lon, f.lat] : [0, 20], zoom: f ? 11 : 1.5 })
     map.addControl(new maplibregl.NavigationControl(), 'top-right'); map.addControl(new maplibregl.ScaleControl({ unit: prefs.units }))
@@ -237,7 +239,7 @@
     })
     load()
   })
-  onDestroy(() => map?.remove())
+  onDestroy(() => { gone = true; map?.remove() })
 </script>
 
 <div class="wrap">

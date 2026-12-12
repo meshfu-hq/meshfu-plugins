@@ -319,6 +319,9 @@ class MeshtasticDriver(Driver):
         except Exception as e:
             self.emit("log", {"level": "warning", "text": "packet not read: %s" % e})
         d = packet.get("decoded") or {}
+        if d.get("portnum") == "ROUTING_APP" and (d.get("routing") or {}).get("errorReason") == "PKI_SEND_FAIL_PUBLIC_KEY":
+            # the radio itself refused a direct message: it has no key for that node, whatever the copy of its list here says
+            self._drop_key(self.__dict__.get("_dm_peers", {}).get(d.get("requestId")))
         if d.get("portnum") == "AUDIO_APP" and packet.get("from") not in (None, self.my_num):
             try:
                 self._heard_voice(packet, d)
@@ -415,11 +418,33 @@ class MeshtasticDriver(Driver):
             raise RadioError("The radio is not connected.")
         return self.iface
 
+    # ---- the radio's own limits on what a program may hand it (the firmware's PhoneAPI): a text at most every 2 seconds,
+    # a position, waypoint or request for readings every 10, a route trace every 30. Anything sooner the radio drops,
+    # and the program is not always told (seen on a real radio: the second of two texts stayed "pending" for good).
+    # Texts wait their turn here, so a quick second message, a reaction, or several messages sent by a program all go;
+    # the others, which a person asks for, are refused at once with the time left.
+    PACE = {"text": 2.2, "position": 10.5, "waypoint": 10.5, "readings": 10.5, "trace": 30.5}
+    PACE_WORDS = {"position": "one position request every 10 seconds", "waypoint": "one waypoint every 10 seconds",
+                  "readings": "one request for readings every 10 seconds", "trace": "one route trace every 30 seconds"}
+
+    def _pace(self, kind):
+        last = self.__dict__.setdefault("_paced", {})
+        left = last.get(kind, 0) + self.PACE[kind] - time.monotonic()
+        if left > 0 and kind == "text":
+            time.sleep(left)
+        elif left > 0:
+            raise RadioError("The radio takes %s. Try again in %d seconds." % (self.PACE_WORDS[kind], int(left) + 1))
+        last[kind] = time.monotonic()
+
     def send_text(self, text, channel=0, peer=None, reply_to=None, emoji=False):
         if not text:
             raise RadioError("The message is empty.")
         if len(text.encode()) > self.max_text:
             raise RadioError("That message is too long for one packet (%d bytes maximum)." % self.max_text)
+        if emoji and not reply_to:
+            raise RadioError("A reaction must be a reply to a message.")
+        self._iface()                            # not connected: said at once, not after the wait
+        self._pace("text")
         with self.lock:
             iface = self._iface()
             if emoji:                            # a reaction: the library's own sendText cannot mark one, so the packet is built here
@@ -436,7 +461,31 @@ class MeshtasticDriver(Driver):
             else:
                 more = {"replyId": int(reply_to)} if reply_to else {}
                 pkt = iface.sendText(text, destinationId=peer or "^all", wantAck=True, channelIndex=int(channel or 0), **more)
-        return {"packet_id": getattr(pkt, "id", None) or None, "from_id": self.me["id"], "from_name": self.me["name"]}
+        pid = getattr(pkt, "id", None) or None
+        if peer and pid:                         # so a refusal for want of this node's key is known to be about this node
+            sent = self.__dict__.setdefault("_dm_peers", {})
+            sent[pid] = peer
+            while len(sent) > 200:
+                sent.pop(next(iter(sent)))
+        return {"packet_id": pid, "from_id": self.me["id"], "from_name": self.me["name"]}
+
+    def _drop_key(self, node_id, whole=False):
+        """This program's own copy of the radio's node list said the radio holds a node's key (or the node), and the
+        radio says otherwise: the copy is corrected, so has_key answers as the radio would."""
+        iface = self.iface
+        if iface is None or not node_id:
+            return
+        try:
+            num = int(str(node_id).lstrip("!"), 16)
+        except ValueError:
+            return
+        for table, k in ((iface.nodes, node_id), (getattr(iface, "nodesByNum", None), num)):
+            if not table or k not in table:
+                continue
+            if whole:
+                table.pop(k, None)
+            else:
+                (table[k].get("user") or {}).pop("publicKey", None)
 
     def _preset(self, iface):
         """The radio's modem preset as its apps write it: LongFast, MediumSlow, ... or Custom."""
@@ -533,6 +582,8 @@ class MeshtasticDriver(Driver):
             def asked(pkt, kind):               # the question itself goes in the packet log, beside its answer
                 self.emit("packet", {"t": time.time(), "dir": "tx", "src": self.me["id"], "dst": nid, "channel": ch, "kind": kind,
                                      "packet_id": getattr(pkt, "id", None) or None, "info": {"want_response": True}, "facts": []})
+            if name != "nodeinfo":
+                self._pace("position" if name == "position" else "trace" if name == "trace" else "readings")
             if name == "position":
                 asked(iface.sendData(mesh_pb2.Position(), destinationId=nid, portNum=portnums_pb2.PortNum.POSITION_APP, wantResponse=True, onResponse=answer, channelIndex=ch), "position")
                 return "Position requested. The response will appear on the map."
@@ -543,7 +594,7 @@ class MeshtasticDriver(Driver):
                 user = mesh_pb2.User()
                 json_format.ParseDict((iface.getMyNodeInfo() or {}).get("user") or {}, user, ignore_unknown_fields=True)
                 asked(iface.sendData(user, destinationId=nid, portNum=portnums_pb2.PortNum.NODEINFO_APP, wantResponse=True, onResponse=answer, channelIndex=ch), "nodeinfo")
-                return "Sent this radio's details and asked for its own, which carry its key. The answer can take a minute."
+                return "Sent this radio's details and asked for its own, which carry its key. The answer can take a minute, and a node answers such a request only now and then."
             if name in S.READINGS:
                 ask = telemetry_pb2.Telemetry()
                 getattr(ask, S.READINGS[name][0]).SetInParent()          # an empty set of that kind says which kind is wanted
@@ -664,6 +715,7 @@ class MeshtasticDriver(Driver):
     def forget_node(self, node_id):
         with self.lock:
             self._iface().localNode.removeNode(node_id)
+            self._drop_key(node_id, whole=True)  # gone from the radio's list: gone from the copy here too
         return True
 
     def set_position(self, lat, lon, alt=None):
@@ -850,6 +902,8 @@ class MeshtasticDriver(Driver):
         if not (-90 <= float(lat) <= 90 and -180 <= float(lon) <= 180):
             raise RadioError("Those coordinates are out of range.")
         expire = int(time.time() + max(1, min(float(expire_hours or 24), 24 * 365)) * 3600)
+        self._iface()
+        self._pace("waypoint")
         with self.lock:
             pkt = self._iface().sendWaypoint(name, str(description or "")[:99], ord(icon[0]) if icon else 0, expire, waypoint_id=int(wp_id) if wp_id else None,
                                              latitude=float(lat), longitude=float(lon), channelIndex=int(channel or 0), wantAck=False)
@@ -862,6 +916,8 @@ class MeshtasticDriver(Driver):
         return {"wp_id": w.id}
 
     def delete_waypoint(self, wp_id, channel=0):
+        self._iface()
+        self._pace("waypoint")
         with self.lock:
             self._iface().deleteWaypoint(int(wp_id), channelIndex=int(channel or 0), wantAck=False)
         self.emit("packet", {"nolog": True, "t": time.time(), "facts": [{"fact": "waypoint", "wp_id": int(wp_id), "lat": 0, "lon": 0, "deleted": True}]})
