@@ -22,22 +22,49 @@ def setup(ctx):
     def names(rid):
         return {n["node_id"]: n.get("nickname") or n.get("long_name") or n.get("short_name") or n["node_id"] for n in ctx.nodes(rid)}
 
+    def marks(rid):
+        """{node id: (one of ours, on the team)}, as the nodes are labeled in MeshFu."""
+        return {n["node_id"]: (bool(n.get("owned")), bool(n.get("team"))) for n in ctx.nodes(rid)}
+
+    def channels_of(rids):
+        """The channels of those radios with the nodes heard on each, for showing readings by channel."""
+        out = []
+        for rid in rids:
+            try:
+                rows = ctx.channels(rid) or []
+            except Exception:
+                continue                                # a radio whose channels are not known here
+            for c in rows:
+                if c.get("used") is False:
+                    continue
+                try:
+                    members = ctx.channel_members(rid, c.get("index") or 0)
+                except Exception:
+                    members = []
+                if members:
+                    out.append({"radio_id": rid, "index": c.get("index") or 0, "name": c.get("name") or c.get("title") or ("Channel %d" % (c.get("index") or 0)), "members": members})
+        return out
+
     def labels():
         return {r["id"]: r.get("label") or r["id"] for r in ctx.radios()}
 
     @ctx.router.get("/api/telemetry")
     def latest(radio: str = "", days: float = 7, who=viewer):
-        """The newest reading of every kind from every node heard in the last days."""
-        since, rows, keys, named, lab = time.time() - max(0.04, min(90, days)) * 86400, {}, {}, {}, labels()
+        """The newest reading of every kind from every node heard in the last days. Each node says whether it is
+        labeled one of ours (owned) or on the team; channels lists each radio's channels with the nodes heard on
+        them, so the page can show the readings of a channel's nodes."""
+        since, rows, keys, named, marked, lab = time.time() - max(0.04, min(90, days)) * 86400, {}, {}, {}, {}, labels()
         for m in ctx.metrics_latest(radio or None, since):
             rid = m["radio_id"]
             if rid not in named:
-                named[rid] = names(rid)
+                named[rid], marked[rid] = names(rid), marks(rid)
+            owned, team = marked[rid].get(m["node_id"], (False, False))
             row = rows.setdefault((rid, m["node_id"]), {"radio_id": rid, "radio": lab.get(rid, rid), "node_id": m["node_id"],
-                                                        "name": named[rid].get(m["node_id"], m["node_id"]), "t": 0, "values": {}})
+                                                        "name": named[rid].get(m["node_id"], m["node_id"]), "owned": owned, "team": team, "t": 0, "values": {}})
             row["values"][m["key"]], row["t"] = {"v": m["value"], "t": m["t"]}, max(row["t"], m["t"])
             keys[m["key"]] = keys.get(m["key"], 0) + 1
-        return {"nodes": sorted(rows.values(), key=lambda x: -x["t"]),
+        chans = [dict(c, radio=lab.get(c["radio_id"], c["radio_id"])) for c in channels_of(sorted(named))]
+        return {"nodes": sorted(rows.values(), key=lambda x: -x["t"]), "channels": chans,
                 "keys": [{"key": k, "nodes": n, "unit": unit(k)} for k, n in sorted(keys.items(), key=lambda kv: -kv[1])]}
 
     @ctx.router.get("/api/telemetry/series")

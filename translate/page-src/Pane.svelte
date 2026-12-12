@@ -79,7 +79,9 @@
 
 <style>
   .page { flex: 1; overflow-y: auto; padding: 1em; display: flex; flex-direction: column; gap: 0.8em; max-width: 52em; }
-  .langs { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: 0.1em 0.8em; margin: 0.4em 0 0.6em; }
-  .langs label { display: flex; gap: 0.35em; align-items: center; margin: 0; color: var(--ink); } .langs input { width: auto; margin: 0; }
+  /* the languages run down each column in their order (alphabetical), then on to the next column: a list is read
+     downwards, and across rows the order was hard to follow */
+  .langs { columns: 11em auto; column-gap: 1.2em; margin: 0.4em 0 0.6em; }
+  .langs label { display: flex; gap: 0.35em; align-items: center; margin: 0 0 0.15em; color: var(--ink); break-inside: avoid; } .langs input { width: auto; margin: 0; }
   .pair { background: var(--accent); margin: 0 0.4em 0.4em 0; } .result { font-size: 1.1em; margin: 0.8em 0 0.2em; }
 </style>

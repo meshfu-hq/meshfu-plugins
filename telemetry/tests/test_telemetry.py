@@ -113,3 +113,33 @@ def test_power_forecast_route(client, monkeypatch):
     out = client.get("/api/telemetry/power", headers=H).json()
     one = next(r for r in out["nodes"] if r["node_id"] == "!demo0001")
     assert one["position"] == "node" and one.get("why") != "no_position"
+
+
+def test_readings_by_our_nodes_the_team_and_channels(client):
+    """The page can show only the nodes labeled ours, the team's, or those heard on a channel (and others added by
+    name): each node says how it is labeled, and each channel lists the nodes heard on it."""
+    import time as T, sqlite3, os
+    rid = client.post("/api/radios", json={"protocol": "demo", "conn": "tl", "options": {"period": 3600}}, headers=H).json()["id"]
+    end = T.time() + 10
+    while len(client.get("/api/radios/%s/nodes" % rid, headers=H).json()) < 5 and T.time() < end:
+        T.sleep(0.05)
+    client.patch("/api/radios/%s/nodes/!demo0001" % rid, json={"owned": True}, headers=H)
+    client.patch("/api/radios/%s/nodes/!demo0002" % rid, json={"team": True}, headers=H)
+    client.post("/api/radios/%s/call" % rid, json={"method": "hear", "args": {"text": "on the channel", "channel": 1, "name": "Charlie"}}, headers=H)
+    db, now = sqlite3.connect(os.path.join(client.app.state.store_dir, "meshfu.db")), T.time()
+    db.execute("DELETE FROM metrics")
+    for node in ("!demo0001", "!demo0002", "!demo0003", "!demo0004"):
+        db.execute("INSERT INTO metrics (radio_id, node_id, t, key, value) VALUES (?,?,?,?,?)", (rid, node, now - 60, "battery", 80))
+    db.commit(); db.close()
+    end = T.time() + 5
+    out = {}
+    while T.time() < end:
+        out = client.get("/api/telemetry", headers=H).json()
+        if any(c["index"] == 1 for c in out.get("channels", [])):
+            break
+        T.sleep(0.1)
+    by = {n["node_id"]: n for n in out["nodes"]}
+    assert (by["!demo0001"]["owned"], by["!demo0001"]["team"]) == (True, False) and (by["!demo0002"]["owned"], by["!demo0002"]["team"]) == (False, True)
+    assert (by["!demo0003"]["owned"], by["!demo0003"]["team"]) == (False, False)
+    hikers = next(c for c in out["channels"] if c["radio_id"] == rid and c["index"] == 1)
+    assert hikers["name"] == "Hikers" and "!demo0003" in hikers["members"] and "!demo0001" not in hikers["members"]    # Charlie spoke there

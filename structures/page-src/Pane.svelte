@@ -332,7 +332,7 @@
 
   <div class="card">
     <h3>Feature types</h3>
-    <p class="small soft">How each kind of place is shown on the map. Each kind has an icon and a color of its own to begin with; an administrator can choose others, or hide a kind. A USGS feature code's choice wins over its kind's. Hidden types are left out of the map and the lists.</p>
+    <p class="small soft">How each kind of place is shown on the map. Each kind has an icon of its own to begin with, drawn without a background; an administrator can choose another icon, a color to put behind it, or hide a kind. A USGS feature code's choice wins over its kind's. Hidden types are left out of the map and the lists.</p>
     {#if canChooseIcons}
       <div class="row wrap" role="radiogroup" aria-label="Show places on your map as">
         <span>Show places on your map as</span>

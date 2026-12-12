@@ -819,6 +819,8 @@ class Places:
             icon = look.get("icon") or default_icon(p["kind"], p.get("fcode"))     # the kind's own unless another was chosen
             if icon:
                 f["properties"]["icon"] = icon
+                if look.get("color"):                    # a colour chosen for this type: the icon stands on a disc of it
+                    f["properties"]["icon_bg"] = look["color"]
             feats.append(f)
             if len(feats) >= MAX_FEATURES:
                 break

@@ -29,7 +29,28 @@
     ...Object.fromEntries(COLS.map((c) => [c, { label: title(c), get: (n: any) => n.values[c]?.v, kind: 'number' as const }])),
     t: { label: 'Last reading', get: (n) => n.t, kind: 'time' },
   }, 't')
-  const rows = $derived(fleetSort.sort((data?.nodes || []).filter((n: any) => !find || (n.name + n.node_id).toLowerCase().includes(find.toLowerCase()))))
+  // which nodes are shown: the ones labeled ours, the team's, those heard on chosen channels, and others added by hand;
+  // with none of these chosen, every node. Kept for this person (the plugin's own store).
+  const idOf = (n: any) => n.radio_id + '|' + n.node_id
+  let which = $state<{ owned: boolean; team: boolean; channels: string[]; also: string[] }>({ owned: false, team: false, channels: [], also: [] })
+  let adding = $state('')
+  const chanKey = (c: any) => c.radio_id + '|' + c.index
+  const narrowed = $derived(which.owned || which.team || which.channels.length > 0 || which.also.length > 0)
+  const onChannels = $derived(new Set<string>((data?.channels || []).filter((c: any) => which.channels.includes(chanKey(c))).flatMap((c: any) => c.members.map((m: string) => c.radio_id + '|' + m))))
+  const wanted = (n: any) => !narrowed || (which.owned && n.owned) || (which.team && n.team) || onChannels.has(idOf(n)) || which.also.includes(idOf(n))
+  const shownNodes = $derived((data?.nodes || []).filter(wanted))
+  const keep = () => { meshfu.store?.set?.('show', $state.snapshot(which)) }
+  function toggleChannel(c: any) { const k = chanKey(c); which.channels = which.channels.includes(k) ? which.channels.filter((x) => x !== k) : [...which.channels, k]; keep() }
+  function addNode() {
+    const n = (data?.nodes || []).find((x: any) => x.name === adding || x.node_id === adding)
+    if (!n) { meshfu.say('Choose a node from the list.'); return }
+    if (!which.also.includes(idOf(n))) which.also = [...which.also, idOf(n)]
+    adding = ''; keep()
+  }
+  const nameOf = (id: string) => (data?.nodes || []).find((n: any) => idOf(n) === id)?.name || id.split('|')[1]
+  // the chart draws the nodes ticked in the table; with none ticked and the list narrowed, the nodes shown
+  const charted = $derived(picked.length ? picked : narrowed ? shownNodes.slice(0, 40).map((n: any) => n.node_id) : [])
+  const rows = $derived(fleetSort.sort(shownNodes.filter((n: any) => !find || (n.name + n.node_id).toLowerCase().includes(find.toLowerCase()))))
 
   function show(k: string, v: number | undefined) {
     if (v == null) return ''
@@ -42,7 +63,8 @@
   const low = (k: string, v: number | undefined) => v != null && ((k === 'battery' && v <= 20) || (k === 'battery_ok' && v < 0.2) || (k === 'channel_utilization' && v >= 25) || (k === 'air_util_tx' && v >= 8) || (k === 'voltage' && v > 0 && v < 3.4))
   async function load() { try { data = await api('/api/telemetry' + (radio ? '?radio=' + radio : '')) } catch (e: any) { meshfu.say(e.message || String(e)) } }
   async function draw() {
-    series = await api(`/api/telemetry/series?key=${key}&hours=${hours}${radio ? '&radio=' + radio : ''}${picked.length ? '&nodes=' + picked.map(encodeURIComponent).join(',') : ''}`).catch(() => null)
+    if (narrowed && !charted.length) { series = { lines: [] }; plot?.destroy(); plot = null; return }     // narrowed to nodes with no readings
+    series = await api(`/api/telemetry/series?key=${key}&hours=${hours}${radio ? '&radio=' + radio : ''}${charted.length ? '&nodes=' + charted.map(encodeURIComponent).join(',') : ''}`).catch(() => null)
     plot?.destroy(); plot = null
     if (!series?.lines.length || !box) return
     const times = [...new Set<number>(series.lines.flatMap((l: any) => l.points.map((p: number[]) => p[0])))].sort((a, b) => a - b)
@@ -54,9 +76,11 @@
       axes: [{ stroke: ink, grid: { stroke: line }, values: (_u: any, ticks: number[]) => ticks.map((ts) => F.midnight(ts) ? F.date(ts) : hours > 72 ? F.date(ts).slice(5) + ' ' + F.time(ts) : F.time(ts)) }, { stroke: ink, grid: { stroke: line } }], legend: { live: true } }, [times, ...cols] as any, box)
   }
   const toggle = (id: string) => { picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id].slice(-12) }
-  onMount(() => { meshfu.get('radios').then((r: any[]) => (radios = r)).catch(() => {}); load().then(draw); timer = setInterval(() => { if (document.visibilityState === 'visible') { load(); tempUnit = meshfu.prefs().tempUnit } }, 60000) })
+  onMount(() => { meshfu.get('radios').then((r: any[]) => (radios = r)).catch(() => {})
+    Promise.resolve(meshfu.store?.get?.('show')).then((v: any) => { if (v && typeof v === 'object') which = { owned: !!v.owned, team: !!v.team, channels: Array.isArray(v.channels) ? v.channels.map(String) : [], also: Array.isArray(v.also) ? v.also.map(String) : [] } }).catch(() => {})
+    load().then(draw); timer = setInterval(() => { if (document.visibilityState === 'visible') { load(); tempUnit = meshfu.prefs().tempUnit } }, 60000) })
   onDestroy(() => { clearInterval(timer); plot?.destroy() })
-  $effect(() => { void key; void hours; void radio; void picked.join(); void tempUnit; if (data) draw() })
+  $effect(() => { void key; void hours; void radio; void charted.join(); void narrowed; void tempUnit; if (data) draw() })
 </script>
 
 <div class="page">
@@ -66,9 +90,27 @@
       <select bind:value={key} style="width:auto" aria-label="Reading">{#each data?.keys || [] as k}<option value={k.key}>{title(k.key)} ({k.nodes})</option>{/each}</select>
       <select bind:value={hours} style="width:auto" aria-label="Time span"><option value={6}>6 hours</option><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option><option value={720}>30 days</option></select>
       <select bind:value={radio} style="width:auto" aria-label="Radio" onchange={load}><option value="">All radios</option>{#each radios as r}<option value={r.id}>{r.label || r.id}</option>{/each}</select>
-      <span class="grow small soft">{picked.length ? picked.length + ' chosen nodes' : 'The 12 nodes with the most readings'}{#if picked.length} <button class="mini" onclick={() => (picked = [])}>Clear</button>{/if}</span>
-      <a class="btn small" href={`/api/telemetry/series?format=csv&key=${key}&hours=${hours}${radio ? '&radio=' + radio : ''}${picked.length ? '&nodes=' + picked.map(encodeURIComponent).join(',') : ''}`} download>CSV</a>
+      <span class="grow small soft">{picked.length ? picked.length + ' chosen nodes' : narrowed ? 'The nodes shown below' : 'The 12 nodes with the most readings'}{#if picked.length} <button class="mini" onclick={() => (picked = [])}>Clear</button>{/if}</span>
+      <a class="btn small" href={`/api/telemetry/series?format=csv&key=${key}&hours=${hours}${radio ? '&radio=' + radio : ''}${charted.length ? '&nodes=' + charted.map(encodeURIComponent).join(',') : ''}`} download>CSV</a>
     </div>
+    <!-- which nodes: ours, the team's, a channel's, and others added by hand; none chosen shows every node -->
+    <div class="pick" role="group" aria-label="Which nodes to show">
+      <span class="small soft">Show</span>
+      <label class="tick"><input type="checkbox" bind:checked={which.owned} onchange={keep} /> <span>Our nodes</span></label>
+      <label class="tick"><input type="checkbox" bind:checked={which.team} onchange={keep} /> <span>Team nodes</span></label>
+      {#each data?.channels || [] as c (chanKey(c))}
+        <label class="tick"><input type="checkbox" checked={which.channels.includes(chanKey(c))} onchange={() => toggleChannel(c)} /> <span translate="no">{c.name}{radios.length > 1 ? ' · ' + c.radio : ''}</span></label>
+      {/each}
+    </div>
+    <div class="pick">
+      <form class="row" style="margin:0" onsubmit={(e) => { e.preventDefault(); addNode() }}>
+        <input list="telemetry-nodes" bind:value={adding} placeholder="Add another node" aria-label="Add another node" style="width:13em" /><button>Add</button>
+        <datalist id="telemetry-nodes">{#each data?.nodes || [] as n (idOf(n))}<option value={n.name}></option>{/each}</datalist>
+      </form>
+      {#each which.also as id (id)}<span class="chip" translate="no">{nameOf(id)} <button class="mini" onclick={() => { which.also = which.also.filter((x) => x !== id); keep() }} aria-label="Remove this node from the ones shown">×</button></span>{/each}
+      {#if narrowed}<button class="mini" onclick={() => { which = { owned: false, team: false, channels: [], also: [] }; keep() }}>Show every node</button>{/if}
+    </div>
+    <p class="small soft">{narrowed ? 'Showing the nodes ticked above and the ones added. With nothing ticked, every node is shown.' : 'Every node is shown. Tick our nodes, the team, or a channel to show only those, and add any other node by name.'}</p>
     <div bind:this={box} class="plot" translate="no"></div>
     {#if series && !series.lines.length}<p class="soft">No readings of this kind in that time.</p>{/if}
   </div>
@@ -95,6 +137,9 @@
 
 <style>
   .page { flex: 1; overflow-y: auto; padding: 1em; display: flex; flex-direction: column; gap: 0.8em; min-width: 0; } .wrap { flex-wrap: wrap; }
+  .pick { display: flex; flex-wrap: wrap; gap: 0.3em 1em; align-items: center; margin-top: 0.5em; }
+  .tick { display: inline-flex; gap: 0.35em; align-items: center; margin: 0; color: var(--ink); } .tick input { width: auto; margin: 0; }
+  .chip { display: inline-flex; gap: 0.3em; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 0.05em 0.3em 0.05em 0.6em; }
   .plot { margin-top: 0.6em; min-height: 40px; } .scroll { overflow-x: auto; max-height: 60vh; overflow-y: auto; margin-top: 0.5em; }
   table { width: 100%; border-collapse: collapse; white-space: nowrap; } table :global(th) { text-align: left; position: sticky; top: 0; background: var(--panel); color: var(--soft); } table :global(th), td { padding: 0.25em 0.8em 0.25em 0; border-bottom: 1px solid var(--line); }
   table :global(th[aria-sort="ascending"]), table :global(th[aria-sort="descending"]) { color: var(--accent); } .low { color: #dc2626; font-weight: 600; }

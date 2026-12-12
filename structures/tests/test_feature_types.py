@@ -38,6 +38,8 @@ def test_a_feature_code_coloured_given_an_icon_and_hidden(client, tmp_path):
     assert {x["key"]: x for x in r.json()["rows"]}["usgs:82010"]["style"] == {"color": "#123abc", "icon": "⭐"}
     p = shapes(client, "other", *VIEW)[0]["properties"]
     assert (p["color"], p["icon"]) == ("#123abc", "⭐")
+    # an icon stands by itself on the map; only a colour chosen on purpose puts a disc behind it
+    assert p["icon_bg"] == "#123abc" and "icon_bg" not in before[0]["properties"] and "icon_bg" not in shapes(client, "emergency", *VIEW)[0]["properties"]
 
     # hidden: not sent at all; the kind's other places are untouched
     client.put("/api/structures/feature-types", json={"key": "usgs:82010", "hidden": True}, headers=H)
