@@ -96,6 +96,7 @@ class Engine:
         self.dir = os.path.join(base, "engine")
         self.proc, self.port, self.job = None, 0, None
         self.lock = threading.Lock()
+        self.used, self.resting = time.monotonic(), False    # when a route was last asked for; stopped for having had nothing to do
 
     # ---- what is here
     def java(self):
@@ -114,12 +115,37 @@ class Engine:
     def running(self):
         return bool(self.proc and self.proc.poll() is None)
 
-    def address(self):
+    IDLE = 20 * 60               # with no route asked for this long the engine is stopped; the next one starts it again
+
+    def address(self, use=False):
+        """Where the engine answers, while it runs. `use` says a route is about to be asked for: an engine that was
+        stopped for having had nothing to do is started again first (a second or two), and the use is noted."""
+        if use:
+            if self.resting and not self.running():
+                try:
+                    self.start()
+                except Exception as e:
+                    self.job = {"step": "failed", "error": str(e)[:200]}
+            self.used = time.monotonic()
         return "http://127.0.0.1:%d" % self.port if self.running() else ""
+
+    def available(self):
+        """Running, or resting and started again by the next route."""
+        return self.running() or (self.resting and self.installed())
+
+    def rest(self, now=None):
+        """Stop an engine that nobody has asked for a route in a while: its Java runtime holds memory while it waits
+        (about 46 MB, measured). Called now and then; not while routing data is being fetched or added."""
+        now = time.monotonic() if now is None else now
+        if not self.running() or now - self.used < self.IDLE or (self.job and self.job.get("step") not in (None, "done", "failed")):
+            return False
+        self.stop()
+        self.resting = True
+        return True
 
     def status(self):
         d = os.path.join(self.dir, "segments4")
-        return {"installed": self.installed(), "running": self.running(), "segments": [{"name": f, "bytes": os.path.getsize(os.path.join(d, f))} for f in self.segments()],
+        return {"installed": self.installed(), "running": self.available(), "resting": bool(self.resting and not self.running()), "segments": [{"name": f, "bytes": os.path.getsize(os.path.join(d, f))} for f in self.segments()],
                 "job": self.job, "credit": CREDIT, "parts": [{"id": k, "name": v["name"], "license": v["license"]} for k, v in PARTS.items()]}
 
     # ---- getting it
@@ -222,6 +248,7 @@ class Engine:
                                          self.profiles, os.path.join(self.dir, "customprofiles"), str(self.port), "2", "127.0.0.1"],
                                         cwd=self.dir, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             log.close()
+            self.resting, self.used = False, time.monotonic()
             for _ in range(60):                       # ready when it answers on its port
                 if self.proc.poll() is not None:
                     raise EngineError("The route engine stopped at once; see engine/engine.log in the plugin's folder.")

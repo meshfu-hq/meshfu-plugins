@@ -433,6 +433,9 @@ class Coverage:
             err = RuntimeError("The estimate could not be worked out.")
         raise err if isinstance(err, BaseException) else RuntimeError(str(err))
 
+    HELPER_IDLE = 5 * 60         # the helper keeps the heights it has read, for the next estimate; with none asked for this long it ends
+    _used, _timer = 0.0, None
+
     async def _in_helper(self, method, a, k):
         if Coverage._busy:
             raise CoverageBusy("An estimate is already being worked out.")
@@ -441,6 +444,24 @@ class Coverage:
             return await asyncio.get_running_loop().run_in_executor(None, Coverage._ask, (self.dir, bool(self.is_dark()), method, a, k))
         finally:
             Coverage._busy = False
+            Coverage._rest_later()
+
+    @classmethod
+    def _rest_later(cls):
+        """The helper held about 100 MB for as long as MeshFu ran after one estimate (measured). It ends when no
+        estimate has been asked for in a while; the next one starts a new helper."""
+        cls._used = time.monotonic()
+        loop = asyncio.get_running_loop()
+        if cls._timer is not None:
+            cls._timer.cancel()
+        cls._timer = loop.call_later(cls.HELPER_IDLE + 1, cls._rest, loop)
+
+    @classmethod
+    def _rest(cls, loop):
+        cls._timer = None
+        if cls._busy or time.monotonic() - cls._used < cls.HELPER_IDLE:
+            return
+        loop.run_in_executor(None, cls.close_helper)
 
     async def _fetched(self, method, a, k):
         out = await self._in_helper(method, a, k)

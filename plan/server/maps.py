@@ -196,7 +196,7 @@ class Maps:
         self.contour_lines = None                # its "lines" service (set by the plugin)
 
     def about(self):
-        return {"router": bool(self.cfg.router), "printer": bool(self.cfg.printer), "builtin": True, "papers": [list(p) for p in PAPERS], "tiles": bool(self.cfg.tiles), "paper": "devices:print" in " ".join(CTX.granted()),
+        return {"router": bool(getattr(self.cfg, "has_router", None) if hasattr(self.cfg, "has_router") else self.cfg.router), "printer": bool(self.cfg.printer), "builtin": True, "papers": [list(p) for p in PAPERS], "tiles": bool(self.cfg.tiles), "paper": "devices:print" in " ".join(CTX.granted()),
                 "profiles": [list(p) for p in PROFILES], "profile_groups": [[g, list(ids)] for g, ids in PROFILE_GROUPS], "scales": list(SCALES), "bases": [list(b) for b in BASES], "overlays": [list(o) for o in OVERLAYS], "max_tiles": MAX_TILES}
 
     async def _get(self, url, data=None, timeout=30):

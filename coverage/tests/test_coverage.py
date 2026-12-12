@@ -154,3 +154,39 @@ def test_the_helper_is_a_program_of_its_own_and_ends_with_meshfu(tmp_path):
         C.Coverage.close_helper()
         listening.close()
     assert C.Coverage._proc is None and p.poll() is not None  # closed with the plugin: it has ended
+
+
+def test_the_helper_ends_when_no_estimate_is_asked_for(tmp_path):
+    """After one estimate the helper stayed for as long as MeshFu ran, holding about 100 MB (measured on a real
+    machine). It ends when nothing has been asked of it for a while, and the next estimate starts a new one."""
+    import asyncio, time, numpy as np
+    open(str(tmp_path / "N39W099.hgt"), "wb").write(np.full((1201, 1201), 200, dtype=">i2").tobytes())
+    cov = C.Coverage(str(tmp_path))
+    a, b = {"lat": 39.40, "lon": -98.60, "height_m": 5}, {"lat": 39.45, "lon": -98.50, "height_m": 5}
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        out = await cov.run_link(a, b, 915, -131)
+        p = C.Coverage._proc
+        assert p is not None and p.poll() is None and C.Coverage._timer is not None
+        C.Coverage._rest(loop)                                # too soon: it stays, for the next estimate
+        await asyncio.sleep(0.2)
+        assert C.Coverage._proc is p and p.poll() is None
+        C.Coverage._used = time.monotonic() - C.Coverage.HELPER_IDLE - 1
+        C.Coverage._busy = True
+        C.Coverage._rest(loop)                                # never under an estimate being worked out
+        await asyncio.sleep(0.2)
+        assert C.Coverage._proc is p
+        C.Coverage._busy = False
+        C.Coverage._rest(loop)
+        for _ in range(50):
+            if C.Coverage._proc is None and p.poll() is not None:
+                break
+            await asyncio.sleep(0.1)
+        assert C.Coverage._proc is None and p.poll() is not None
+        again = await cov.run_link(a, b, 915, -131)           # the next one starts a new helper
+        assert again["distance_m"] == out["distance_m"] and C.Coverage._proc is not None and C.Coverage._proc is not p
+    try:
+        asyncio.run(go())
+    finally:
+        C.Coverage.close_helper()

@@ -46,7 +46,8 @@ class LiveConf(types.SimpleNamespace):
     def __init__(self, ctx, **fixed):
         super().__init__(**fixed)
         self._ctx, self._dep, self._at = ctx, {}, 0.0
-        self.engine_address = lambda: ""
+        self.engine_address = lambda use=False: ""
+        self.engine_available = lambda: False
 
     def _d(self):
         now = time.monotonic()
@@ -60,7 +61,13 @@ class LiveConf(types.SimpleNamespace):
 
     @property
     def router(self):
-        return self.engine_address() or self._d().get("router") or ""
+        """The address to ask for a route now. Reading it counts as a use of the engine run here: one that was stopped
+        for having had nothing to do is started again. To know only whether routes can be had, read has_router."""
+        return self.engine_address(True) or self._d().get("router") or ""
+
+    @property
+    def has_router(self):
+        return bool(self.engine_available() or self._d().get("router"))
 
     @property
     def printer(self):
@@ -341,10 +348,11 @@ def setup(ctx):
     admin = ctx.need("admin")
 
     conf.engine_address = engine.address             # the engine run here, while it runs, comes first
+    conf.engine_available = engine.available
 
     def use_router():
         """The engine run here when it runs, else the one MeshFu was given (now read live by LiveConf)."""
-        return conf.router
+        return conf.has_router
 
     def start_engine():
         try:
@@ -354,6 +362,19 @@ def setup(ctx):
         use_router()
     threading.Thread(target=start_engine, daemon=True).start()      # also while dark: it routes from data already here
     ctx.on_stop(engine.stop)
+
+    # an engine nobody has asked for a route in a while is stopped (its Java runtime holds memory while it waits); the
+    # next route starts it again
+    resting = threading.Event()
+
+    def rest_when_idle():
+        while not resting.wait(60):
+            try:
+                engine.rest()
+            except Exception:
+                pass
+    threading.Thread(target=rest_when_idle, daemon=True).start()
+    ctx.on_stop(resting.set)
 
     def busy():
         return bool(engine.job and engine.job.get("step") not in ("done", "failed"))
@@ -403,8 +424,7 @@ def setup(ctx):
 
     @ctx.router.get("/api/planner/engine")
     def engine_status(who=viewer):
-        use_router()
-        return dict(engine.status(), router=conf.router and ("here" if engine.running() else "elsewhere"), missing=missing(), can_route=can_route(), dark=ctx.dark())
+        return dict(engine.status(), router=conf.has_router and ("here" if engine.available() else "elsewhere"), missing=missing(), can_route=can_route(), dark=ctx.dark())
 
     @ctx.router.post("/api/planner/install")
     def engine_install(body: dict = Body(default={}), who=admin):

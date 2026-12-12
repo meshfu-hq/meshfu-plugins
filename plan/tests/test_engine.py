@@ -126,3 +126,50 @@ def test_page_map_uses_meshfus_base_maps(tmp_path):
         a = c.get("/api/plan/about", headers=H).json()
         assert [(b["id"], b["url"]) for b in a["base_maps"]] == [(osm["id"], "/api/layers/%s/{z}/{x}/{y}" % osm["id"])]
         assert not [x for x in c.get("/api/audit", headers=H).json() if x["what"] == "permission denied" and x["who"] == "plan"]
+
+
+def test_an_idle_engine_rests_and_the_next_route_starts_it(tmp_path, monkeypatch):
+    """The engine's Java runtime held memory for as long as MeshFu ran (46 MB, measured), used or not. With no route
+    asked for in a while it is stopped; reading its address for a route starts it again, asking only whether routes can
+    be had does not."""
+    import socket
+
+    class Proc:
+        started = 0
+
+        def __init__(self, *a, **k):
+            Proc.started += 1
+            self.gone = False
+
+        def poll(self):
+            return 0 if self.gone else None
+
+        def terminate(self):
+            self.gone = True
+
+        def wait(self, t=None):
+            return 0
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    try:
+        eng = E.Engine(None, str(tmp_path))
+        monkeypatch.setattr(E.subprocess, "Popen", Proc)
+        monkeypatch.setattr(eng, "installed", lambda: True)
+        monkeypatch.setattr(eng, "_free_port", lambda: listener.getsockname()[1])
+        eng.start()
+        assert eng.running() and eng.available() and Proc.started == 1 and not eng.status()["resting"]
+        assert not eng.rest()                                     # just used
+        assert eng.address(use=True).startswith("http://127.0.0.1:")
+        assert not eng.rest(eng.used + eng.IDLE - 1)
+        eng.job = {"step": "Getting the routing data"}
+        assert not eng.rest(eng.used + eng.IDLE + 1)              # not while its data is being fetched
+        eng.job = {"step": "done"}
+        assert eng.rest(eng.used + eng.IDLE + 1)
+        assert not eng.running() and eng.available() and eng.status()["running"] and eng.status()["resting"]
+        assert eng.address() == "" and Proc.started == 1          # asking where it is does not wake it
+        assert eng.address(use=True).startswith("http://127.0.0.1:") and eng.running() and Proc.started == 2 and not eng.resting
+        eng.stop()                                                # stopped on purpose (the plugin stopping): not resting
+        assert not eng.available() and eng.address(use=True) == "" and Proc.started == 2
+    finally:
+        listener.close()

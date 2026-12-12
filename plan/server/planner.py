@@ -70,7 +70,7 @@ class Planner:
         self.tile = getattr(cfg, "tile", None)       # this server's map tiles, through MeshFu (maps:use)
 
     def about(self):
-        return {"installed": os.path.isfile(os.path.join(self.site, "index.html")), "router": bool(self.cfg.router), "profiles": self.profile_names()}
+        return {"installed": os.path.isfile(os.path.join(self.site, "index.html")), "router": bool(getattr(self.cfg, "has_router", None) if hasattr(self.cfg, "has_router") else self.cfg.router), "profiles": self.profile_names()}
 
     def profile_names(self):
         try:
