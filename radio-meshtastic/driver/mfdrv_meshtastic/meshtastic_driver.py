@@ -681,6 +681,9 @@ class MeshtasticDriver(Driver):
                 if table is not None:
                     entry = table.setdefault(k, {"num": num, "user": {"id": c.user.id}})
                     entry.setdefault("user", {"id": c.user.id})["publicKey"] = b64
+        # the radio takes this in a moment later than a message handed to it right after (seen on a real radio: the
+        # message was refused for want of the key, then the key went in), so it is given that moment here
+        time.sleep(0.5)
         return True
 
     def read_contact(self, text):
