@@ -3,6 +3,7 @@
   // nudges, the monthly drill, answers by message, and cabin and vehicle watch (rules made in the Automation plugin).
   import { sorter } from '../../lib/sorting.svelte'
   import SortPick from '../../lib/SortPick.svelte'
+  import Hint from '../../lib/Hint.svelte'
   import { untrack } from 'svelte'
   import { here, tools, zone } from './util'
   let { meshfu, v, reload }: { meshfu: any; v: any; reload: () => void } = $props()
@@ -70,13 +71,13 @@
         <div class="small soft">{`${c.members.length} people chosen`}</div>
         <input bind:value={filter} placeholder="Find a contact" aria-label="Find a contact" />
         <div class="pick">{#each contacts as p (p.id)}<label class="tick"><input type="checkbox" checked={c.members.includes(p.id)} onchange={(e) => toggle(c, p.id, e.currentTarget.checked)} /> <span translate="no">{p.name}</span>{#if !p.nodes}<span class="small soft">no radio</span>{/if}</label>{:else}<p class="small soft">No contacts. Add people under Contacts first.</p>{/each}</div>
-        <label>How to reach them<select value={c.channel ? 'channel' : 'direct'} onchange={(e) => (c.channel = e.currentTarget.value === 'channel' ? { radio: v.radios?.[0]?.id || '', index: privates(v.radios?.[0]?.id || '')[0]?.index ?? 0 } : null)}>
+        <label>How to reach them<Hint text="A direct message reaches each person's radio on its own, and their radio confirms it arrived. A private channel sends one message that only radios with the channel's key can read." /><select value={c.channel ? 'channel' : 'direct'} onchange={(e) => (c.channel = e.currentTarget.value === 'channel' ? { radio: v.radios?.[0]?.id || '', index: privates(v.radios?.[0]?.id || '')[0]?.index ?? 0 } : null)}>
           <option value="direct">A direct message to each person's radio</option><option value="channel">One message on a private channel</option></select></label>
         {#if c.channel}
           <div class="row wrap"><label class="grow">Radio<select bind:value={c.channel.radio}>{#each v.radios || [] as r (r.id)}<option value={r.id} translate="no">{r.label}</option>{/each}</select></label>
             <label class="grow">Channel<select bind:value={c.channel.index}>{#each privates(c.channel.radio) as ch (ch.index)}<option value={ch.index} translate="no">{ch.name || `Channel ${ch.index}`}</option>{:else}<option value={-1}>This radio has no private channel</option>{/each}</select></label></div>
         {/if}
-        {#if sms}<label class="tick"><input type="checkbox" bind:checked={c.sms} /> Also by SMS, to each person's mobile number</label>{/if}
+        {#if sms}<label class="tick"><input type="checkbox" bind:checked={c.sms} /> Also by SMS, to each person's mobile number<Hint text="Also sends a text message through MeshFu's SMS radio (a cellular modem). Text messages leave the mesh and are not end-to-end encrypted." /></label>{/if}
         {#if v.automation}<label>Also notify outside<select bind:value={c.notify}><option value="">No</option>{#each v.addresses || [] as a (a.id)}<option value={a.id} translate="no">{a.name}</option>{/each}</select></label>{/if}
         <div class="row wrap"><button class="primary" onclick={saveCircles}>Save circles</button><button onclick={() => { circles = circlesNow(); editing = null }}>Cancel</button>
           <button class="danger" onclick={() => { if (confirm('Remove this circle? Geofences that use it are switched off.')) { circles = circles.filter((x) => x.id !== c.id); saveCircles() } }}>Remove</button></div>
@@ -130,7 +131,7 @@
   <p class="small soft">When the radio of someone in a circle falls to a level: shown here, and if chosen told to their own radio and to a circle. Said once until it is charged again.</p>
   <label class="tick"><input type="checkbox" bind:checked={nudge.on} /> Nudge about low batteries</label>
   <label>At or below<select bind:value={nudge.below}>{#each [10, 15, 20, 25, 30] as b}<option value={b}>{`${b}%`}</option>{/each}</select></label>
-  <label class="tick"><input type="checkbox" bind:checked={nudge.self} /> Tell the person's own radio</label>
+  <label class="tick"><input type="checkbox" bind:checked={nudge.self} /> Tell the person's own radio<Hint text="Sends the reminder to the radio that is running low, so its owner sees it." /></label>
   <label>Also tell<select bind:value={nudge.circle}><option value="">Nobody else</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
   <div><button class="primary" onclick={() => put({ nudge }, 'Saved.')}>Save</button></div>
 </div>
@@ -138,7 +139,7 @@
 <div class="card">
   <h3>Monthly practice</h3>
   <p class="small soft">Once a month, a drill sweep asks a circle "Are you OK?", so that everyone knows how it works before it is needed. Everything a drill sends starts with DRILL.</p>
-  <label class="tick"><input type="checkbox" bind:checked={practice.on} /> Monthly drill</label>
+  <label class="tick"><input type="checkbox" bind:checked={practice.on} /> Monthly drill<Hint text="Once a month, a practice message marked DRILL goes to the circle, so everyone knows what to do before it is needed." /></label>
   <div class="row wrap"><label class="grow">Day of the month<select bind:value={practice.day}>{#each Array.from({ length: 28 }, (_, i) => i + 1) as d}<option value={d}>{d}</option>{/each}</select></label>
     <label class="grow">Time<input type="time" bind:value={practice.time} /></label></div>
   <label>Circle<select bind:value={practice.circle}><option value="">Choose…</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
@@ -149,8 +150,8 @@
 <div class="card">
   <h3>Answers by message</h3>
   <p class="small soft">During a sweep or a check-in, people answer by message: OK, HELP or PICK UP. At other times such a message is only acted on if this is on, and only when it is short.</p>
-  <label class="tick"><input type="checkbox" checked={v.setup.help_words} onchange={(e) => put({ help_words: e.currentTarget.checked })} /> Act on HELP and PICK UP at any time</label>
-  <label>Grace time for new check-ins<select value={v.grace_min} onchange={(e) => put({ grace_min: +e.currentTarget.value })}>{#each [0, 15, 30, 60, 120] as m}<option value={m}>{m ? `${m} minutes` : 'None'}</option>{/each}</select></label>
+  <label class="tick"><input type="checkbox" checked={v.setup.help_words} onchange={(e) => put({ help_words: e.currentTarget.checked })} /> Act on HELP and PICK UP at any time<Hint text="A message from a person's radio that says HELP or PICK UP is treated like pressing that button, even when no sweep or check-in is open." /></label>
+  <label>Grace time for new check-ins<Hint text="How long after the time someone gave MeshFu waits before telling their circle that they have not checked in." /><select value={v.grace_min} onchange={(e) => put({ grace_min: +e.currentTarget.value })}>{#each [0, 15, 30, 60, 120] as m}<option value={m}>{m ? `${m} minutes` : 'None'}</option>{/each}</select></label>
 </div>
 
 <div class="card">
