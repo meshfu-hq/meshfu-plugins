@@ -2,7 +2,7 @@
  "manifest": 2,
  "id": "structures",
  "name": "Places",
- "version": "1.3.2",
+ "version": "1.4.0",
  "api": 2,
  "meshfu": ">=0.99",
  "machine": "any",

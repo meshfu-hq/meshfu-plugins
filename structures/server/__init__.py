@@ -175,6 +175,27 @@ def setup(ctx):
         ctx.audit("places settings: Overture's places %s" % ("used" if out["overture"] else "not used"), who["name"])
         return out
 
+    # ---- how each feature type is shown: every kind, and each USGS feature code (which wins over its kind)
+    @ctx.router.get("/api/structures/feature-types")
+    def feature_types(who=viewer):
+        """Every kind and every USGS feature code: how many are here, the layer it is on, its default colour and the
+        look an administrator gave it (hidden, color, icon)."""
+        return {"rows": pl.feature_types()}
+
+    @ctx.router.put("/api/structures/feature-types")
+    def feature_type_set(body: dict = Body(...), who=admin):
+        """{"key": "kind:<kind>" or "usgs:<code>", "hidden": bool, "color": "#rrggbb" or "", "icon": one emoji or "",
+        "reset": true}: change how a feature type is shown. Hidden ones are not sent to maps or lists at all."""
+        key = str(body.get("key") or "")
+        try:
+            styles = pl.set_style(key, hidden=body.get("hidden"), color=body.get("color"), icon=body.get("icon"), reset=bool(body.get("reset")))
+        except PlacesError as e:
+            raise HTTPException(400, str(e))
+        look = styles.get(key, {})
+        ctx.audit("places feature type %s: %s" % (key, "default" if not look else ", ".join(
+            "hidden" if k == "hidden" else "%s %s" % (k, v) for k, v in sorted(look.items()))), who["name"])
+        return {"rows": pl.feature_types()}
+
     # ---- emergency numbers
     @ctx.router.get("/api/structures/numbers")
     def numbers(lat: float = None, lon: float = None, km: float = 40, who=viewer):
