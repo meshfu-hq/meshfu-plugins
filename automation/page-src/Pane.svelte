@@ -123,7 +123,7 @@
             <label for="rq">To</label><select id="rq" bind:value={edit.then.to}>{#each v.notify as n (n.id)}<option value={n.id}>{n.name}</option>{:else}<option value="">Add a notification address below first</option>{/each}</select>
           {/if}
           <label for="re">Text</label><input id="re" bind:value={edit.then.text} maxlength="180" required placeholder={'{node} ...'} />
-          <p class="small soft"><span>Variables are filled in when the rule fires. For example:</span> <code>{'{node}'}</code> <code>{'{text}'}</code> <code>{'{area}'}</code> <code>{'{value}'}</code> <code>{'{distance}'}</code> <code>{'{time}'}</code><br /><span>The whole list is under Help, Variables in messages.</span></p>
+          <p class="small soft"><span>Variables are filled in when the rule fires. For example:</span> <code>{'{node}'}</code> <code>{'{text}'}</code> <code>{'{area}'}</code> <code>{'{value}'}</code> <code>{'{distance}'}</code> <code>{'{time}'}</code><br /><span>The whole list is in Help:</span> <button type="button" class="link" onclick={() => meshfu.open?.({ help: 'variables' })}>All variables</button></p>
           <label for="rf">Rest after firing (seconds, 60 or more)</label><input id="rf" type="number" min="60" max="86400" bind:value={edit.rest_s} style="max-width:10em" />
           <div class="row"><button class="primary">Save rule</button><button type="button" onclick={() => (edit = null)}>Cancel</button></div>
         </form>
@@ -164,6 +164,7 @@
 </div>
 
 <style>
+  .link { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; font: inherit; cursor: pointer; }
   .page { flex: 1; overflow-y: auto; padding: 1em; display: flex; flex-direction: column; gap: 0.8em; max-width: 52em; }
   .line { padding: 0.35em 0; border-bottom: 1px solid var(--line); } .line button { padding: 0.15em 0.6em; }
   .pick { margin: 0; } .pick input { width: auto; } .wrap { flex-wrap: wrap; }
