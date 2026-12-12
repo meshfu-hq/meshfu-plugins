@@ -20,6 +20,8 @@ import base64, json, os, re, secrets, shutil, signal, socket, subprocess, sys, t
 
 from meshfu.drivers.base import Driver, RadioError, fingerprint
 
+from . import rooms_and_notes as RN
+
 HASH = re.compile(r"^[0-9a-f]{32}$")
 STATE_ACK = {"delivered": "delivered", "stored": "stored on the propagation node", "failed": "failed: not delivered",
              "rejected": "failed: refused by the peer", "cancelled": "failed: cancelled"}
@@ -63,7 +65,7 @@ class ReticulumDriver(Driver):
     max_text = 2000
     actions = (("announce", "Announce this address"),)
     extras = ("files", "file", "forget_file", "send_file", "page_nodes", "page_ask", "propagation", "set_propagation", "sync", "loom_status", "loom_endpoint", "rnx_command", "contact_location", "voice_status", "voice_call", "voice_answer", "voice_hangup", "voice_mute",
-              "voicemail_list", "voicemail_delete", "voicemail_audio", "rooms_status", "rooms_servers", "rooms_connect", "rooms_leave", "rooms_move", "rooms_talk", "rooms_mode", "rooms_mute", "rooms_say")
+              "voicemail_list", "voicemail_delete", "voicemail_audio", "file_audio", "rooms_status", "rooms_servers", "rooms_connect", "rooms_leave", "rooms_move", "rooms_talk", "rooms_mode", "rooms_mute", "rooms_say")
     MAX_FILE = 512 * 1024                        # one file sent or kept through MeshFu (it crosses the pipe to the server in one line)
 
     # ---- starting ------------------------------------------------------------------------------------------------
@@ -71,6 +73,9 @@ class ReticulumDriver(Driver):
         self.kind, target = parse_conn(self.conn)
         self.proc, self.alias, self.names, self.asked = None, {}, {}, set()
         self.groups = []                    # Loom's groups, oldest first: MeshFu's channels for this radio
+        self.chat_rooms, self.room_sent = [], []       # rooms (Relay Chat) joined: channels from RN.ROOM_BASE up
+        self.room_lock = threading.Lock()
+        self.room_map = RN.RoomMap(self.options.get("dir"))
         self.stopping = False
         if self.kind == "remote":
             self.url, self.token = target, str(self.options.get("token") or "")
@@ -222,6 +227,7 @@ class ReticulumDriver(Driver):
                     ws.send(json.dumps({"token": self.token}))
                     self._learn_me()
                     self.set_state("connected")
+                    self._rooms_catch_up()
                     for raw in ws:
                         try:
                             m = json.loads(raw)
@@ -268,6 +274,10 @@ class ReticulumDriver(Driver):
         elif ev == "group":
             self._load_groups()
             self.emit("channels", None)
+        elif ev == "rooms.line" and d:
+            self._room_line(d)
+        elif ev == "rooms.hub":
+            self._rooms_changed()
         elif ev == "position" and d and d.get("lat") is not None:
             # a Sideband-format location from a peer: on MeshFu's map like any node's position
             fact = {"fact": "position", "node_id": d["address"], "lat": d["lat"], "lon": d["lon"], "alt": d.get("alt"),
@@ -304,6 +314,119 @@ class ReticulumDriver(Driver):
         if ack:
             self.emit("packet", {"t": time.time(), "dir": "rx", "kind": "ack", "facts": [{"fact": "ack", "packet_id": self.alias.get(h, h), "ack": ack}]})
 
+    # ---- rooms (Relay Chat, through Loom's Rooms plugin), as MeshFu's channels: open to anyone on the hub, so never bridged
+    def _load_rooms(self):
+        try:
+            st = self._api("GET", "/api/plugins/rooms/status")
+        except RadioError:                                       # the Rooms plugin is off in this Loom: no rooms
+            self.chat_rooms = []
+            return self.chat_rooms
+        out = []
+        for c in st.get("connections") or []:
+            for room in c.get("rooms") or []:
+                key = "%s/%s" % (c["hub"], room)
+                e, new = self.room_map.entry(key)
+                out.append({"key": key, "hub": c["hub"], "room": room, "hub_name": c.get("name"), "status": c.get("status"),
+                            "index": e["index"], "new": new})
+        self.chat_rooms = sorted(out, key=lambda r: r["index"])
+        return self.chat_rooms
+
+    def _room_at(self, index):
+        r = next((r for r in self.chat_rooms if r["index"] == int(index)), None) or \
+            next((r for r in self._load_rooms() if r["index"] == int(index)), None)
+        if not r:
+            raise RadioError("No room on that channel. Rooms are joined on the node page (Rooms).")
+        return r
+
+    def _rooms_changed(self):
+        before = [r["key"] for r in self.chat_rooms]
+        rooms = self._load_rooms()
+        if [r["key"] for r in rooms] != before:
+            self.emit("channels", None)
+            for r in rooms:
+                if r["key"] not in before:
+                    self._room_catch_up(r)
+
+    def _rooms_catch_up(self):
+        """On (re)connecting: the lines said in each room while MeshFu was not listening, from Loom's history."""
+        try:
+            for r in self._load_rooms():
+                self._room_catch_up(r)
+        except Exception as e:
+            self.emit("log", {"level": "warning", "text": "rooms not caught up: %s" % e})
+
+    def _room_catch_up(self, r):
+        e = self.room_map.get(r["key"]) or {"last": 0}
+        q = urllib.parse.urlencode({"hub": r["hub"], "room": r["room"], "after": e["last"], "limit": RN.CATCH_UP if not e["last"] else 500})
+        try:
+            lines = self._api("GET", "/api/plugins/rooms/lines?" + q).get("lines") or []
+        except RadioError:
+            return
+        for line in lines:
+            self._room_line(line)
+
+    def _room_line(self, d):
+        key = "%s/%s" % (d.get("hub"), d.get("room"))
+        if d.get("kind") not in ("msg", "notice", "action") or not d.get("room"):
+            return                                               # joins, leaves and errors are not messages
+        if not self.room_map.get(key):
+            self._rooms_changed()                                # a line in a room just joined
+            if not self.room_map.get(key):
+                return
+        if not self.room_map.passed_on(key, d.get("id") or 0):
+            return
+        index, text = self.room_map.get(key)["index"], str(d.get("text") or "")
+        if d.get("kind") == "action":
+            text = "* %s %s" % (d.get("nick") or "someone", text)
+        if d.get("mine"):
+            with self.room_lock:
+                now = time.time()
+                self.room_sent = [s for s in self.room_sent if now - s["t"] < 600]
+                sent = next((s for s in self.room_sent if s["index"] == index and s["text"] == d.get("text") and not s["echoed"]), None)
+                if sent:                                         # ours, sent from MeshFu: the hub passed it on
+                    sent["echoed"] = True
+                    returned = sent["returned"]
+                    if returned:
+                        self.room_sent.remove(sent)
+            if sent:
+                if returned:                                     # otherwise the send itself comes back marked delivered
+                    ack = {"t": time.time(), "dir": "rx", "kind": "ack", "facts": [{"fact": "ack", "packet_id": sent["pid"], "ack": "delivered"}]}
+                    # a moment later: the send's answer may still be on its way to MeshFu, which keeps the message then
+                    threading.Timer(2.0, lambda: self.emit("packet", ack)).start()
+                return
+            msg = {"fact": "message", "direction": "tx", "channel": index, "peer": None, "from_id": self.me.get("id"),
+                   "from_name": self.me.get("name"), "text": text, "ack": "delivered"}
+            src = self.me.get("id")
+        else:
+            src = RN.lxmf_address(d["src"]) if re.fullmatch(r"[0-9a-f]{32}", str(d.get("src") or "")) else None
+            msg = {"fact": "message", "direction": "rx", "channel": index, "peer": None, "from_id": src,
+                   "from_name": d.get("nick") or (("Hub " + d["src"][:8]) if d.get("kind") == "notice" and d.get("src") else None), "text": text}
+        self.emit("packet", {"t": d.get("t") or time.time(), "dir": msg["direction"], "src": src, "dst": "^all", "channel": index, "kind": "text",
+                             "packet_id": "rrc-%s-%d" % (str(d.get("hub"))[:8], int(d.get("id") or 0)), "facts": [msg]})
+
+    def _send_room(self, index, text):
+        r = self._room_at(index)
+        if len(text.encode()) > RN.ROOM_LINE:
+            raise RadioError("A line in a room can be up to %d bytes." % RN.ROOM_LINE)
+        pid = "rrc-out-" + secrets.token_hex(6)
+        pending = {"index": index, "text": text, "pid": pid, "t": time.time(), "echoed": False, "returned": False}
+        with self.room_lock:
+            self.room_sent.append(pending)                       # before sending: the hub's copy back can come at once
+        try:
+            self._api("POST", "/api/plugins/rooms/say", {"hub": r["hub"], "room": r["room"], "text": text})
+        except RadioError:
+            with self.room_lock:
+                if pending in self.room_sent:
+                    self.room_sent.remove(pending)
+            raise
+        out = {"packet_id": pid, "from_id": self.me.get("id"), "from_name": self.me.get("name")}
+        with self.room_lock:
+            pending["returned"] = True
+            if pending["echoed"]:                                # the hub's copy came back before MeshFu kept the message
+                self.room_sent.remove(pending)
+                out["ack"] = "delivered"
+        return out
+
     # ---- sending -------------------------------------------------------------------------------------------------
     # ---- groups, as MeshFu's channels: private (each copy is encrypted to one member), so they can be bridged
     def _load_groups(self):
@@ -320,13 +443,19 @@ class ReticulumDriver(Driver):
         return None
 
     def channels(self):
-        return [{"index": i, "used": True, "name": g["name"][:31], "title": "Group of %d" % len(g["members"]), "primary": False,
-                 "private": True, "key_b64": "", "fp": fingerprint(bytes.fromhex(g["id"])), "precision": g.get("loc_share") or 0}
-                for i, g in enumerate(self._load_groups())]
+        groups = [{"index": i, "used": True, "name": g["name"][:31], "title": "Group of %d" % len(g["members"]), "primary": False,
+                   "private": True, "key_b64": "", "fp": fingerprint(bytes.fromhex(g["id"])), "precision": g.get("loc_share") or 0}
+                  for i, g in enumerate(self._load_groups())]
+        rooms = [{"index": r["index"], "used": True, "name": ("#" + r["room"])[:31], "title": "Room on %s" % (r["hub_name"] or r["hub"][:8]),
+                  "primary": False, "private": False, "key_b64": "", "fp": fingerprint(("rrc:" + r["key"]).encode()), "precision": 0, "room": True}
+                 for r in self._load_rooms()]
+        return groups + rooms
 
     def set_channel(self, index, name, key_b64, precision=None):
         """Only a group's location setting can be changed here (as a Meshtastic channel's precision); groups
         themselves are made on the node page, with their members."""
+        if int(index) >= RN.ROOM_BASE:
+            raise RadioError("Rooms are joined and left on the node page (Rooms). Leave one here by clearing its channel.")
         groups = self._load_groups()
         if precision is None or not 0 <= int(index) < len(groups) or name != groups[int(index)]["name"][:31]:
             raise RadioError("Reticulum groups are made on the node page (Messages, New group), with their members.")
@@ -334,6 +463,11 @@ class ReticulumDriver(Driver):
         return self.channels()
 
     def clear_channel(self, index):
+        if int(index) >= RN.ROOM_BASE:                       # a room: leave it (its messages stay in MeshFu)
+            r = self._room_at(index)
+            self._api("POST", "/api/plugins/rooms/part", {"hub": r["hub"], "room": r["room"]})
+            self._load_rooms()
+            return self.channels()
         groups = self._load_groups()
         if not 0 <= int(index) < len(groups):
             raise RadioError("No group in that slot.")
@@ -369,6 +503,8 @@ class ReticulumDriver(Driver):
         if not peer:
             if emoji:
                 raise RadioError("Reactions go to a single peer.")
+            if channel is not None and int(channel) >= RN.ROOM_BASE:
+                return self._send_room(int(channel), text)
             return self._send_group(channel, text, reply_to)
         if emoji and reply_to:
             sent = self._send({"peer": peer, "reaction": {"to": reply_to, "emoji": text[:16]}})
@@ -404,6 +540,27 @@ class ReticulumDriver(Driver):
     def forget_file(self, file_id):
         self._api("DELETE", "/api/files/" + urllib.parse.quote(str(file_id)))
         return True
+
+    def file_audio(self, file_id=None, packet_id=None, index=0):
+        """A voice note received, as sound the browser plays: {"type", "data_b64", "name", "guessed"}. The note is named by
+        its file id, or by the message it came with (its packet id) and its place among that message's files."""
+        if packet_id:
+            if not re.fullmatch(r"[0-9a-f]{16,64}", str(packet_id)):
+                raise RadioError("Not a Reticulum message.")
+            file_id = "%s-%d" % (str(packet_id)[:16], int(index))
+        f = self.file(str(file_id or ""))
+        kind = RN.note_kind(f["name"])
+        if not kind:
+            raise RadioError("That file is not a voice note.")
+        if kind[0] == "ogg":
+            return {"type": "audio/ogg", "data_b64": f["data_b64"], "name": f["name"], "guessed": False}
+        try:
+            wav = RN.codec2_wav(base64.b64decode(f["data_b64"]), kind[1])
+        except ValueError:
+            raise RadioError("This voice note uses Codec2 at %s, which cannot be played here. Download it instead." % kind[1])
+        except ImportError:
+            raise RadioError("Codec2 is not installed beside MeshFu, so voice notes can only be downloaded.")
+        return {"type": "audio/wav", "data_b64": base64.b64encode(wav).decode(), "name": f["name"].rsplit(".", 1)[0] + ".wav", "guessed": kind[2]}
 
     # ---- pages (Loom's pages plugin) -------------------------------------------------------------------------------
     def page_nodes(self):
