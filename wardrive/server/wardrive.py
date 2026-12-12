@@ -4,7 +4,7 @@ moment and how well the packet was heard. Driving, walking or flying a route thi
 Only receiving: nothing is transmitted. A packet is logged only when the server's own position is fresh (under a
 minute old), so a session without a position source records nothing and says so.
 """
-import csv, io, json, math, time
+import csv, io, json, math, threading, time
 
 FRESH_S = 60
 MAX_POINTS = 50000                 # handed out at once
@@ -22,23 +22,30 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)"""
 
 
 class Db:
+    """The plugin's database. One statement at a time: requests come on several threads and share the one connection
+    (seen with two pages open at once: a list of sessions failed with an error from inside sqlite)."""
+
     def __init__(self, conn):
-        self.c = conn
+        self.c, self._lock = conn, threading.RLock()
         for stmt in SCHEMA.split(";"):
             self.c.execute(stmt)
 
     def _all(self, sql, args=()):
-        return [dict(r) for r in self.c.execute(sql, args).fetchall()]
+        with self._lock:
+            return [dict(r) for r in self.c.execute(sql, args).fetchall()]
 
     def _run(self, sql, args=()):
-        return self.c.execute(sql, args)
+        with self._lock:
+            return self.c.execute(sql, args)
 
     def pref(self, k):
-        r = self.c.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+        with self._lock:
+            r = self.c.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
         return json.loads(r[0]) if r else None
 
     def set_pref(self, k, v):
-        self.c.execute("INSERT INTO kv (k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
+        with self._lock:
+            self.c.execute("INSERT INTO kv (k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
 
 
 class Wardrive:

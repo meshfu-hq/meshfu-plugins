@@ -48,3 +48,36 @@ def test_wardrive_logs_packets_with_the_server_position(client):
     assert client.delete("/api/wardrive?session=Run%201", headers=H).json()["sessions"] == []
     client.put("/api/plugins/v2/wardrive", json={"enabled": False}, headers=H)
     assert client.get("/api/wardrive", headers=H).status_code == 404
+
+
+def test_two_requests_at_once_share_the_database():
+    """Seen with two pages open at once: the list of sessions failed with an error from inside sqlite, because requests
+    on several threads used the one connection together. The plugin's database takes one statement at a time."""
+    import os, sqlite3, sys, threading
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, os.path.join(here, "server"))
+    try:
+        import wardrive as W2
+    finally:
+        sys.path.pop(0)
+    conn = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    db = W2.Db(conn)
+    for i in range(400):
+        db._run("INSERT INTO wardrive (session, t, lat, lon, src, snr) VALUES (?,?,?,?,?,?)", ("s%d" % (i % 7), i, 1.0, 2.0, "!n%d" % (i % 5), -3.0))
+    errors = []
+
+    def many():
+        try:
+            for _ in range(150):
+                assert len(db._all("SELECT session, COUNT(*) AS points, AVG(snr) AS snr FROM wardrive GROUP BY session")) == 7
+                db.set_pref("k", {"n": 1})
+                assert db.pref("k") == {"n": 1}
+        except Exception as e:                      # noqa: BLE001 (any error here is the failure)
+            errors.append(repr(e))
+    threads = [threading.Thread(target=many) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
