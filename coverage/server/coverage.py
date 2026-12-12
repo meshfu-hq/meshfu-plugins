@@ -365,17 +365,80 @@ class Coverage:
 
     # The sums are heavy, so they are done in one helper process of their own: the server stays quick for everything
     # else, only one estimate is worked on at a time, and a request that arrives meanwhile is told to come back.
-    _pool, _busy = None, False
+    # The helper is a program started fresh (server/helper.py), never a copy of this process: a copy would hold
+    # MeshFu's network port, its database and the lock on its data folder, and keep them after MeshFu stopped.
+    _proc, _busy = None, False
+
+    @staticmethod
+    def _put(p, obj):
+        import pickle, struct
+        data = pickle.dumps(obj)
+        p.stdin.write(struct.pack(">I", len(data)) + data)
+        p.stdin.flush()
+
+    @staticmethod
+    def _get(p):
+        import pickle, struct
+        head = p.stdout.read(4)
+        if len(head) < 4:
+            raise EOFError("the helper stopped")
+        (n,) = struct.unpack(">I", head)
+        body = p.stdout.read(n)
+        if len(body) < n:
+            raise EOFError("the helper stopped")
+        return pickle.loads(body)
+
+    @classmethod
+    def close_helper(cls):
+        """End the helper process (the plugin stopping, or the helper no longer answering). A new one starts when needed."""
+        p, cls._proc = cls._proc, None
+        if p is None:
+            return
+        for f in (p.stdin, p.stdout):
+            try:
+                f.close()                        # its input closed: it ends by itself
+            except OSError:
+                pass
+        try:
+            p.wait(3)
+        except Exception:
+            p.kill()
+            p.wait(3)
+
+    @classmethod
+    def _ask(cls, job):
+        """One job to the helper, started at first use (on a worker thread: this waits for the answer)."""
+        import pickle, subprocess, sys
+        for last in (False, True):
+            p = cls._proc
+            try:
+                if p is None or p.poll() is not None:
+                    p = cls._proc = subprocess.Popen([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "helper.py")],
+                                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True)
+                    cls._put(p, [s for s in sys.path if isinstance(s, str)])
+                cls._put(p, job)
+                res = cls._get(p)
+                break
+            except (OSError, EOFError):
+                cls.close_helper()
+                if last:
+                    raise CoverageError("The estimate could not be worked out: its helper stopped. Try again.")
+        if res[0] == "ok":
+            return res[1]
+        if res[0] == "error":
+            raise {"CoverageBusy": CoverageBusy}.get(res[1], CoverageError)(res[2])
+        try:
+            err = pickle.loads(res[1]) if isinstance(res[1], bytes) else RuntimeError(res[1])
+        except Exception:
+            err = RuntimeError("The estimate could not be worked out.")
+        raise err if isinstance(err, BaseException) else RuntimeError(str(err))
 
     async def _in_helper(self, method, a, k):
-        from concurrent.futures import ProcessPoolExecutor
         if Coverage._busy:
             raise CoverageBusy("An estimate is already being worked out.")
-        if Coverage._pool is None:
-            Coverage._pool = ProcessPoolExecutor(max_workers=1)
         Coverage._busy = True
         try:
-            return await asyncio.get_running_loop().run_in_executor(Coverage._pool, _helper, self.dir, bool(self.is_dark()), method, a, k)
+            return await asyncio.get_running_loop().run_in_executor(None, Coverage._ask, (self.dir, bool(self.is_dark()), method, a, k))
         finally:
             Coverage._busy = False
 

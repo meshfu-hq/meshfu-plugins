@@ -122,3 +122,35 @@ def test_link_route(client, monkeypatch):
     assert out["a"]["height_m"] == 5 and out["b"]["height_m"] == 12 and out["preset"] == "LongFast" and out["mhz"] == 915
     assert len(out["profile"]["d"]) == len(out["profile"]["ground"]) <= 202 and out["verdict"] in ("good", "maybe", "unlikely")
     assert client.get("/api/coverage/link?alat=39.1&alon=-98.2&blat=39.1&blon=-98.2", headers=H).status_code == 400
+
+
+def test_the_helper_is_a_program_of_its_own_and_ends_with_meshfu(tmp_path):
+    """The helper process must never be a copy of MeshFu: a copy holds the server's network port and the lock on its
+    data folder, and kept them after MeshFu stopped (the next start then failed). It is started fresh, holds no
+    sockets, answers several jobs, passes errors on, and ends when its pipe closes."""
+    import asyncio, gzip, socket, stat, numpy as np
+    open(str(tmp_path / "N39W099.hgt"), "wb").write(np.full((1201, 1201), 200, dtype=">i2").tobytes())
+    listening = socket.socket()                               # stands for MeshFu's own port
+    listening.bind(("127.0.0.1", 0))
+    listening.listen(1)
+    cov = C.Coverage(str(tmp_path))
+    try:
+        a, b = {"lat": 39.40, "lon": -98.60, "height_m": 5}, {"lat": 39.45, "lon": -98.50, "height_m": 5}
+        out = asyncio.run(cov.run_link(a, b, 915, -131))
+        assert out["terrain"] and out["verdict"] and "missing" not in out
+        p = C.Coverage._proc
+        assert p is not None and p.poll() is None and p.pid != os.getpid()
+        assert open("/proc/%d/cmdline" % p.pid, "rb").read().split(b"\0")[-2].endswith(b"helper.py")
+        kinds = [os.stat("/proc/%d/fd/%s" % (p.pid, f)).st_mode for f in os.listdir("/proc/%d/fd" % p.pid)]
+        assert not any(stat.S_ISSOCK(m) for m in kinds)       # none of this process's sockets went with it
+        assert asyncio.run(cov.run_link(a, b, 915, -131))["distance_m"] == out["distance_m"] and C.Coverage._proc is p   # the same helper again
+        with pytest.raises(ValueError):                       # an error in the sums comes back as itself
+            asyncio.run(cov.run_link(a, b, "not a number", -131))
+        assert C.Coverage._proc is p and p.poll() is None
+        p.kill(); p.wait(5)                                   # a helper that died is replaced at the next job
+        assert asyncio.run(cov.run_link(a, b, 915, -131))["distance_m"] == out["distance_m"] and C.Coverage._proc is not p
+        p = C.Coverage._proc
+    finally:
+        C.Coverage.close_helper()
+        listening.close()
+    assert C.Coverage._proc is None and p.poll() is not None  # closed with the plugin: it has ended

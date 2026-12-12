@@ -13,6 +13,7 @@ HIDDEN = ("adsb", "ais")                    # aircraft and ships are not mesh no
 def setup(ctx):
     viewer = ctx.need("viewer")
     cov = Coverage(ctx.data_dir, ctx.dark, lambda url: ctx.fetch(url, timeout=120, max_bytes=40 * 1024 * 1024)[2])
+    ctx.on_stop(Coverage.close_helper)           # its helper process ends with the plugin
 
     def opts():
         o = ctx.options()
