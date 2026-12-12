@@ -42,12 +42,12 @@ def setup(ctx):
         return status()
 
     @ctx.router.get("/api/contours/offered")
-    async def offered(who=admin):
-        """The states Contournado offers, with their sizes."""
+    async def offered(fresh: bool = False, who=admin):
+        """The states Contournado offers, with their sizes. The list is kept for a quarter of an hour; ?fresh=1 asks again."""
         if ctx.dark():
             raise HTTPException(409, "MeshFu is dark, so Contournado isn't asked.")
         try:
-            return {"offered": await asyncio.to_thread(co.offered)}
+            return {"offered": await asyncio.to_thread(co.offered, fresh)}
         except Exception as e:
             raise HTTPException(502, str(e)[:200] if isinstance(e, ContourError) else "Contournado couldn't be reached (%s)." % (str(e)[:120] or e.__class__.__name__))
 

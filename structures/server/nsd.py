@@ -102,8 +102,19 @@ class Structures:
         return sqlite3.connect(self.db_path, timeout=30)
 
     # what USGS offers
-    def offered(self):
-        """[{state, bytes, published, url}] (GeoPackages), from The National Map's product list."""
+    OFFERED_FOR = 15 * 60          # the list is kept this long: USGS publishes a state now and then, not by the minute
+
+    def offered(self, fresh=False):
+        """[{state, bytes, published, url}] (GeoPackages), from The National Map's product list. The answer is kept for
+        a quarter of an hour (asking takes a second or more each time); `fresh` asks again."""
+        kept = getattr(self, "_offered", None)
+        if kept and not fresh and time.time() - kept[0] < self.OFFERED_FOR:
+            return kept[1]
+        rows = self._ask_offered()
+        self._offered = (time.time(), rows)
+        return rows
+
+    def _ask_offered(self):
         status, _, body = self.ctx.fetch(PRODUCTS, timeout=60)
         if status != 200:
             raise NSDError("The National Map answered %s." % status)

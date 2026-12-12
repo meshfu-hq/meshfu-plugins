@@ -5,7 +5,7 @@ States are cut on the web map's tile grid, so neighbouring states hold the tiles
 tiles are the same in both (Contournado makes them so). A tile is therefore taken from the first state that has it,
 and the lines along a state line are drawn once.
 """
-import gzip, hashlib, json, math, os, re, shutil, struct, tempfile, threading
+import gzip, hashlib, json, math, os, re, shutil, struct, tempfile, threading, time
 
 try:
     from . import mvt
@@ -303,9 +303,20 @@ class Contours:
         self._reopen()
 
     # ---- Contournado's list and downloads
-    def offered(self):
+    OFFERED_FOR = 15 * 60          # the list is kept this long: it changes when a dataset is published, not by the minute
+
+    def offered(self, fresh=False):
         """Every dataset Contournado offers: {code, name, country, bytes, file, url, sha256, made}, in alphabetical order.
-        From the catalog and each country's list; from the frozen first list only when there is no catalog."""
+        From the catalog and each country's list; from the frozen first list only when there is no catalog. The answer
+        is kept for a quarter of an hour (asking takes a second or more each time); `fresh` asks again."""
+        kept = getattr(self, "_offered", None)
+        if kept and not fresh and time.time() - kept[0] < self.OFFERED_FOR:
+            return kept[1]
+        rows = self._ask_offered()
+        self._offered = (time.time(), rows)
+        return rows
+
+    def _ask_offered(self):
         status, _, body = self.ctx.fetch(CATALOG, timeout=30)
         if status == 404:
             return self._legacy()

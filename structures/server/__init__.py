@@ -336,12 +336,13 @@ def setup(ctx):
 
     # ---- the USGS structures
     @ctx.router.get("/api/structures/offered")
-    async def offered(who=admin):
-        """The states USGS offers, with their download sizes (asks The National Map)."""
+    async def offered(fresh: bool = False, who=admin):
+        """The states USGS offers, with their download sizes (asks The National Map; the list is kept for a quarter of an
+        hour, ?fresh=1 asks again)."""
         if ctx.dark():
             raise HTTPException(409, "MeshFu is dark, so USGS isn't asked.")
         try:
-            return {"offered": await asyncio.to_thread(st.offered)}
+            return {"offered": await asyncio.to_thread(st.offered, fresh)}
         except Exception as e:
             raise HTTPException(502, "The National Map couldn't be reached (%s)." % (str(e)[:120] or e.__class__.__name__))
 

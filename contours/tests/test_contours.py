@@ -153,6 +153,13 @@ def test_datasets_from_the_catalog_and_the_frozen_list(tmp_path):
     assert [(r["code"], r["country"]) for r in got] == [("ca-nl-labrador-1", "ca"), ("ca-nb", "ca"), ("us-mt-east", "us"), ("us-vt", "us")]
     assert got[0]["url"] == R + "ca-v1/ca-nl-labrador-1-contours.pmtiles" and got[0]["file"] == "ca-nl-labrador-1-contours.pmtiles"
     assert S.LEGACY not in ctx.asked and "https://example.org/xx.json" not in ctx.asked
+    # the list is kept for a quarter of an hour: asked again, Contournado is not (it took a second or more every time)
+    n = len(ctx.asked)
+    assert co.offered() == got and len(ctx.asked) == n
+    assert co.offered(fresh=True) == got and len(ctx.asked) > n
+    co._offered = (co._offered[0] - S.Contours.OFFERED_FOR - 1, co._offered[1])
+    n = len(ctx.asked)
+    assert co.offered() == got and len(ctx.asked) > n                      # too old: asked again
 
     # no catalog yet: the frozen first list, its files from the latest release
     del pages[S.CATALOG]
@@ -160,11 +167,12 @@ def test_datasets_from_the_catalog_and_the_frozen_list(tmp_path):
     for r in pages[S.LEGACY]["states"]:
         for f in r["files"]:
             del f["url"]
-    got = co.offered()
+    got = co.offered(fresh=True)
     assert [r["code"] for r in got] == ["us-vt"] and got[0]["url"] == "https://github.com/Contournado/contournado/releases/latest/download/us-vt-contours.pmtiles"
 
     # a catalog that answers with an error is said, not passed over
     pages[S.CATALOG] = None
     ctx.fetch = lambda url, timeout=30, **k: (503, {}, b"") if url == S.CATALOG else (404, {}, b"")
     with pytest.raises(S.ContourError):
-        co.offered()
+        co.offered(fresh=True)
+    assert [r["code"] for r in co.offered()] == ["us-vt"]                 # a failure is not kept: the last good list still is
