@@ -26,14 +26,18 @@ def test_a_feature_code_coloured_given_an_icon_and_hidden(client, tmp_path):
     assert (cem["label"], cem["level"], cem["code"], cem["count"], cem["style"]) == ("Cemetery", "usgs", "82010", 1, {})
     assert rows["kind:fire"]["count"] == 1 and rows["kind:fire"]["level"] == "kind"
     before = shapes(client, "other", *VIEW)
-    assert [f["properties"]["title"] for f in before] == ["Hope Cemetery"] and "icon" not in before[0]["properties"]
+    # every kind has an icon of its own to begin with, and a feature code its own where it has one: sent with the place
+    assert [f["properties"]["title"] for f in before] == ["Hope Cemetery"] and before[0]["properties"]["icon"] == "🪦"
+    assert cem["default_icon"] == "🪦" and rows["kind:fire"]["default_icon"] == "🚒" and rows["usgs:74026"]["default_icon"] == "🚒"
+    assert all(r["default_icon"] for r in rows.values())                       # none is left without
+    assert shapes(client, "emergency", *VIEW)[0]["properties"]["icon"] == "🚒"
 
-    # colour and icon: sent as the feature's properties
-    r = client.put("/api/structures/feature-types", json={"key": "usgs:82010", "color": "#123ABC", "icon": "🪦"}, headers=H)
+    # another colour and icon: sent as the feature's properties
+    r = client.put("/api/structures/feature-types", json={"key": "usgs:82010", "color": "#123ABC", "icon": "⭐"}, headers=H)
     assert r.status_code == 200, r.text
-    assert {x["key"]: x for x in r.json()["rows"]}["usgs:82010"]["style"] == {"color": "#123abc", "icon": "🪦"}
+    assert {x["key"]: x for x in r.json()["rows"]}["usgs:82010"]["style"] == {"color": "#123abc", "icon": "⭐"}
     p = shapes(client, "other", *VIEW)[0]["properties"]
-    assert (p["color"], p["icon"]) == ("#123abc", "🪦")
+    assert (p["color"], p["icon"]) == ("#123abc", "⭐")
 
     # hidden: not sent at all; the kind's other places are untouched
     client.put("/api/structures/feature-types", json={"key": "usgs:82010", "hidden": True}, headers=H)
@@ -43,7 +47,7 @@ def test_a_feature_code_coloured_given_an_icon_and_hidden(client, tmp_path):
     # back to the default
     assert client.put("/api/structures/feature-types", json={"key": "usgs:82010", "reset": True}, headers=H).status_code == 200
     p = shapes(client, "other", *VIEW)[0]["properties"]
-    assert "icon" not in p and p["color"] != "#123abc"
+    assert p["icon"] == "🪦" and p["color"] != "#123abc"                         # its own icon again
     audit = client.get("/api/audit", headers=H)
     if audit.status_code == 200:                                   # each change is in the audit log
         assert any("usgs:82010" in str(a) for a in audit.json() if isinstance(a, dict)) or "usgs:82010" in audit.text

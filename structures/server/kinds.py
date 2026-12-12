@@ -57,6 +57,26 @@ KINDS = {
     "other": ("Other", "other"),
 }
 
+# the icon each kind of place is drawn with to begin with (one emoji; an administrator can choose another, and each
+# person chooses on their own device whether places are drawn as icons or as dots)
+ICONS = {
+    "police": "🚓", "fire": "🚒", "ambulance": "🚑", "hospital": "🏥", "urgent_care": "⛑️", "clinic": "🩺", "doctor": "🩺", "care_home": "🛏️",
+    "pharmacy": "💊", "shelter": "🏠", "assembly_point": "🚩", "school": "🏫", "college": "🎓", "grocery": "🛒", "convenience": "🏪",
+    "fuel": "⛽", "alt_fuel": "🔥", "ev_charging": "🔌", "aed": "💓", "emergency_phone": "📞", "siren": "📢", "lifeguard": "🛟",
+    "hydrant": "🧯", "fire_water": "💦", "library": "📚", "community_center": "🤝", "food_bank": "🥫", "culture": "🎭",
+    "summit": "🗻", "gap": "🌄", "falls": "🌊", "spring": "💧", "landmark": "📍", "gauge": "📏",
+    "dam_high": "🧱", "dam_significant": "🧱", "dam_low": "🧱", "dam_undetermined": "🧱", "power_plant": "⚡", "water": "🚰",
+    "town_hall": "🏛️", "post_office": "📮", "courthouse": "⚖️", "government": "🏢", "ranger": "🌲",
+    "campground": "⛺", "hut": "🛖", "trailhead": "🥾", "outdoors": "🌳", "other": "📌",
+}
+# USGS feature codes with an icon of their own (the rest take their kind's)
+USGS_ICONS = {82010: "🪦", 82018: "🗿", 74036: "🔒", 82040: "🧺", 82007: "🛖", 82048: "ℹ️", 83006: "🏛️"}
+
+
+def default_icon(kind, fcode=None):
+    return USGS_ICONS.get(fcode) or ICONS.get(kind, "")
+
+
 # layer: (name, colour); "numbers" is drawn from the others: the places in NUMBER_KINDS that have a phone number
 LAYERS = {
     "numbers": ("Emergency numbers", "#d62728"),
@@ -78,7 +98,7 @@ LAYERS = {
     "community": ("Libraries and community places", "#8e44ad"),
     "features": ("Named features: summits, passes, falls, springs", "#795548"),
     "gauges": ("Stream gauges (readings when online)", "#0277bd"),
-    "dams": ("Dams (coloured by hazard potential)", "#c62828"),
+    "dams": ("Dams (colored by hazard potential)", "#c62828"),
     "power": ("Power plants", "#212121"),
 }
 # kinds drawn in a colour of their own on their layer: dams by hazard potential (what a failure would cost, not the

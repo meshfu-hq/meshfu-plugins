@@ -44,7 +44,7 @@ def setup(ctx):
                 ctx.overlay(lid, name, "live", shapes=lambda view, l=lid: pl.layer(l, view), color=color, attribution=credit)
         ctx.overlay("outlines", "Building outlines (zoom in close)", "live", shapes=lambda view: st.outlines(view), color="#8c8c8c", attribution=CREDIT, minzoom=14)
         # public lands from PAD-US, coloured by public access
-        ctx.overlay("lands", "Public lands (PAD-US, coloured by public access)", "live", shapes=lambda view: lands.layer(view), color="#2e8b57",
+        ctx.overlay("lands", "Public lands (PAD-US, colored by public access)", "live", shapes=lambda view: lands.layer(view), color="#2e8b57",
                     attribution="; ".join(lands.credits()) or LANDS_CREDIT + ": nothing here yet")
     layers()
 

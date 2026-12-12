@@ -10,7 +10,7 @@ addresses are. Each value of the merged place keeps the source it came from, and
 import csv, datetime, difflib, gzip, io, json, math, re, sqlite3, threading, time, unicodedata
 
 from .fema import CAVEAT as SHELTER_CAVEAT        # "Unknown status, may not be open.", said of every shelter
-from .kinds import (KIND_COLORS, KINDS, LAYERS, NUMBER_KINDS, PRIORITY, USGS, US_STATES, WHERE_PRIORITY, family, kinds_to_read, layer_kinds,
+from .kinds import (KIND_COLORS, KINDS, LAYERS, NUMBER_KINDS, PRIORITY, USGS, US_STATES, WHERE_PRIORITY, default_icon, family, kinds_to_read, layer_kinds,
                     source_family, usgs_codes)
 
 USGS_SOURCE = {"name": "USGS National Structures Dataset", "licence": "Public domain (U.S. Government work)",
@@ -489,7 +489,7 @@ def check_color(c):
     if c == "":
         return ""
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", c):
-        raise PlacesError("A colour is written #rrggbb.")
+        raise PlacesError("A color is written #rrggbb.")
     return c.lower()
 
 
@@ -598,13 +598,13 @@ class Places:
         for k, (label, lay) in KINDS.items():
             rows.append({"key": "kind:" + k, "level": "kind", "code": k, "label": label, "layer": LAYERS.get(lay, (lay,))[0],
                          "count": by_kind.get(k, 0), "default_color": KIND_COLORS.get(k) or LAYERS.get(lay, ("", "#7a6a55"))[1],
-                         "style": styles.get("kind:" + k, {})})
+                         "default_icon": default_icon(k), "style": styles.get("kind:" + k, {})})
         for code in sorted(set(USGS) | {c for c in by_code if c is not None}):
             k, label = USGS.get(code, ("other", "Structure"))
             lay = KINDS.get(k, ("", "other"))[1]
             rows.append({"key": "usgs:%d" % code, "level": "usgs", "code": str(code), "label": label, "kind": k, "layer": LAYERS.get(lay, (lay,))[0],
                          "count": by_code.get(code, 0), "default_color": KIND_COLORS.get(k) or LAYERS.get(lay, ("", "#7a6a55"))[1],
-                         "style": styles.get("usgs:%d" % code, {})})
+                         "default_icon": default_icon(k, code), "style": styles.get("usgs:%d" % code, {})})
         return rows
 
     def _db(self):
@@ -816,8 +816,9 @@ class Places:
                 continue
             color = LAYERS["numbers"][1] if layer == "numbers" else KIND_COLORS.get(p["kind"]) or LAYERS[KINDS[p["kind"]][1]][1]
             f = feature(p, look.get("color") or color)
-            if look.get("icon"):
-                f["properties"]["icon"] = look["icon"]
+            icon = look.get("icon") or default_icon(p["kind"], p.get("fcode"))     # the kind's own unless another was chosen
+            if icon:
+                f["properties"]["icon"] = icon
             feats.append(f)
             if len(feats) >= MAX_FEATURES:
                 break

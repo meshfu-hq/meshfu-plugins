@@ -191,6 +191,11 @@
   async function setType(key: string, body: any) {
     try { ftypes = (await api('/api/structures/feature-types', 'PUT', { key, ...body })).rows } catch (e: any) { say(err(e)) }
   }
+  // each kind of place has an icon of its own to begin with. Whether places are drawn as icons or as dots is each
+  // person's own choice, kept on their device (MeshFu's map does the drawing; an older MeshFu has no such choice)
+  const canChooseIcons = typeof meshfu.map?.useIcons === 'function'
+  let asIcons = $state(canChooseIcons ? meshfu.map.icons() : true)
+  function showAs(icons: boolean) { asIcons = icons; meshfu.map.useIcons(icons) }
   // a few icons to start from; any single emoji or symbol can be typed instead
   const ICONS = ['🪦', '⛪', '🏫', '🏥', '🚒', '🚓', '⛺', '🏛️', '⚡', '💧', '🌲', '⛽', '⭐', '❗']
   const oneIcon = (s: string) => {
@@ -209,8 +214,8 @@
     layer: { label: 'Layer', get: (r) => r.layer },
     count: { label: 'Here', get: (r) => r.count, kind: 'number' },
     shown: { label: 'Shown', get: (r) => !r.style?.hidden, kind: 'flag' },
-    color: { label: 'Colour', get: (r) => r.style?.color || r.default_color },
-    icon: { label: 'Icon', get: (r) => r.style?.icon || '' },
+    color: { label: 'Color', get: (r) => r.style?.color || r.default_color },
+    icon: { label: 'Icon', get: (r) => r.style?.icon || r.default_icon || '' },
   }, 'label')
   const typeRows = $derived((ftypes || []).filter((r: any) => (!ftHere || r.count > 0 || r.style?.hidden || r.style?.color || r.style?.icon)
     && (!ftQuery.trim() || `${r.label} ${r.code} ${r.layer}`.toLowerCase().includes(ftQuery.trim().toLowerCase()))))
@@ -320,14 +325,22 @@
       {#if data.fema.job.step === 'failed'}<p class="small bad">{`FEMA couldn't be reached (${data.fema.job.error}).`}</p>{/if}
     {/if}
 
-    <h4>Colours on the map</h4>
+    <h4>Colors on the map</h4>
     <p class="small soft">Dams: red for high hazard potential, orange for significant, yellow for low, grey when not determined. Hazard potential is what a failure would cost, not the dam's condition.</p>
     <p class="small soft">Public lands: green when open to the public, orange when restricted, red when closed, grey when unknown. Check the signs and rules on the ground.</p>
   </div>
 
   <div class="card">
     <h3>Feature types</h3>
-    <p class="small soft">How each kind of place is shown on the map: hidden, its colour, or an icon. A USGS feature code's choice wins over its kind's. Hidden types are left out of the map and the lists.</p>
+    <p class="small soft">How each kind of place is shown on the map. Each kind has an icon and a color of its own to begin with; an administrator can choose others, or hide a kind. A USGS feature code's choice wins over its kind's. Hidden types are left out of the map and the lists.</p>
+    {#if canChooseIcons}
+      <div class="row wrap" role="radiogroup" aria-label="Show places on your map as">
+        <span>Show places on your map as</span>
+        <label class="tick"><input type="radio" name="places-as" checked={asIcons} onchange={() => showAs(true)} /> <span>Icons</span></label>
+        <label class="tick"><input type="radio" name="places-as" checked={!asIcons} onchange={() => showAs(false)} /> <span>Dots</span></label>
+      </div>
+      <p class="small soft">This is your own choice, kept on this device. Others keep theirs.</p>
+    {/if}
     <div class="row wrap">
       <input type="search" bind:value={ftQuery} placeholder="Find a type" aria-label="Find a feature type" style="max-width:16em" />
       <label class="tick small"><input type="checkbox" bind:checked={ftHere} /> Only types on this server</label>
@@ -346,15 +359,15 @@
                 <td class="small">{r.layer}</td><td>{count(r.count)}</td>
                 <td><input type="checkbox" style="width:auto" checked={!r.style?.hidden} disabled={!admin} aria-label={`Show ${r.label}`}
                   onchange={(e) => setType(r.key, { hidden: !e.currentTarget.checked })} /></td>
-                <td><input type="color" value={r.style?.color || r.default_color} disabled={!admin} aria-label={`Colour of ${r.label}`}
+                <td><input type="color" value={r.style?.color || r.default_color} disabled={!admin} aria-label={`Color of ${r.label}`}
                   onchange={(e) => setType(r.key, { color: e.currentTarget.value })} /></td>
                 <td class="nowrap">
                   {#if admin}
-                    <input class="icon" value={r.style?.icon || ''} maxlength="8" placeholder="•" aria-label={`Icon of ${r.label}`} onchange={(e) => typeIcon(r, e.currentTarget.value)} />
+                    <input class="icon" value={r.style?.icon || r.default_icon || ''} maxlength="8" placeholder="•" aria-label={`Icon of ${r.label}`} onchange={(e) => typeIcon(r, e.currentTarget.value)} />
                     <select aria-label={`Choose an icon for ${r.label}`} value="" onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ''; if (v) typeIcon(r, v) }}>
                       <option value="">…</option>{#each ICONS as i (i)}<option value={i}>{i}</option>{/each}
                     </select>
-                  {:else}{r.style?.icon || '–'}{/if}
+                  {:else}{r.style?.icon || r.default_icon || '–'}{/if}
                 </td>
                 {#if admin}<td>{#if r.style && Object.keys(r.style).length}<button class="mini" onclick={() => setType(r.key, { reset: true })}>Default</button>{/if}</td>{/if}
               </tr>
