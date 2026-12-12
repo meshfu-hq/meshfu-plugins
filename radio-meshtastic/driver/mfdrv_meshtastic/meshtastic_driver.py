@@ -72,6 +72,23 @@ def _plain(v, depth=0):
     return str(v)[:120]
 
 
+def hops_taken(packet):
+    """How many times a packet was passed on before this radio heard it; None when that cannot be known.
+
+    A packet says how many hops it started with and how many it has left; the difference is the answer. The library
+    leaves every zero out of what it hands over, so a start of 0 looks the same as no start at all (firmware from
+    before 2.3 sends none). A sender whose "number of hops" is 0 starts with 0: its packets were given no count here,
+    though they can only have been heard from the sender itself. They are told apart by the relay byte (the last byte
+    of the node this packet was heard from, firmware 2.6 on): no start, none left, and heard from its own sender is 0."""
+    hop_start, hop_limit = packet.get("hopStart"), packet.get("hopLimit") or 0
+    if hop_start is not None:
+        return hop_start - hop_limit
+    relay, frm = packet.get("relayNode"), packet.get("from")
+    if not hop_limit and relay and frm is not None and relay == (frm & 0xFF):
+        return 0
+    return None
+
+
 def read_packet(packet, my_num):
     """A packet as the library hands it over -> the packet event for the core (see base.py), or None to ignore it."""
     frm, to = packet.get("from"), packet.get("to")
@@ -81,8 +98,8 @@ def read_packet(packet, my_num):
     port = d.get("portnum")
     nid = node_id(frm)
     ch = packet.get("channel", 0) or 0
-    hop_start, hop_limit = packet.get("hopStart"), packet.get("hopLimit")
-    hops = None if hop_start is None else hop_start - (hop_limit or 0)
+    hop_limit = packet.get("hopLimit")
+    hops = hops_taken(packet)
     direct = to not in (None, BROADCAST)
     raw = packet.get("raw")
     try:

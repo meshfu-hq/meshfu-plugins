@@ -282,3 +282,20 @@ def test_a_node_is_marked_as_a_favorite_once_and_never_on_a_client_base():
         d.favorite("!0e0e0e0e")
     assert len(sent) == 2
     assert "favorite" in MeshtasticDriver.extras and "acks_always" in MeshtasticDriver.capabilities
+
+
+def test_a_sender_that_allows_no_hops_is_heard_directly():
+    """A node whose "number of hops" is 0 starts its packets with 0 hops, and the library leaves zeros out: such a
+    packet had no hop count here, so "{hops}" in a quick response could not be filled. Heard from its own sender
+    (the relay byte) with nothing left, it is 0 hops; without that it stays unknown, as for old firmware."""
+    from mfdrv_meshtastic.meshtastic_driver import hops_taken, read_packet
+    text = {"portnum": "TEXT_MESSAGE_APP", "text": "hi"}
+    base = {"from": 0xAABBCCDD, "to": 0xFFFFFFFF, "id": 5, "channel": 0, "rxTime": 1000, "rxSnr": 6.0, "rxRssi": -60, "decoded": text}
+    assert hops_taken(dict(base, hopStart=3, hopLimit=3)) == 0 and hops_taken(dict(base, hopStart=3, hopLimit=1)) == 2
+    assert hops_taken(dict(base, hopStart=3)) == 3                                     # none left: the zero is left out
+    assert hops_taken(dict(base, relayNode=0xDD)) == 0                                 # number of hops 0, heard from the sender itself
+    assert hops_taken(dict(base, relayNode=0x11)) is None                              # passed on by another node: old firmware, unknown
+    assert hops_taken(dict(base, hopLimit=2, relayNode=0xDD)) is None                  # hops left but no start: old firmware
+    assert hops_taken(base) is None
+    out = read_packet(dict(base, relayNode=0xDD), ME)
+    assert out["hops"] == 0 and out["facts"][0]["hops"] == 0 and next(f for f in out["facts"] if f["fact"] == "message")["text"] == "hi"
