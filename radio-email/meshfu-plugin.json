@@ -1,0 +1,150 @@
+{
+ "manifest": 2,
+ "id": "radio-email",
+ "name": "Email",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99.1",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/radio-email",
+ "about": "Email through an ordinary mailbox, as a radio: each address a conversation, replies read back from the mailbox. Email leaves the mesh and is not end-to-end encrypted",
+ "icon": "✉️",
+ "kind": [
+  "driver"
+ ],
+ "protocols": {
+  "email": {
+   "name": "Email (a mailbox)",
+   "prefix": "em",
+   "module": "mfdrv_email.email_driver",
+   "class": "EmailDriver",
+   "settings": [
+    {
+     "key": "smtp_host",
+     "label": "Outgoing mail server (SMTP)",
+     "kind": "text",
+     "section": "Sending",
+     "hint": "For example smtp.example.org."
+    },
+    {
+     "key": "smtp_port",
+     "label": "Outgoing port",
+     "kind": "number",
+     "section": "Sending",
+     "default": 587,
+     "min": 1,
+     "max": 65535
+    },
+    {
+     "key": "smtp_security",
+     "label": "Outgoing security",
+     "kind": "choice",
+     "section": "Sending",
+     "default": "starttls",
+     "choices": [
+      [
+       "starttls",
+       "STARTTLS (usually port 587)"
+      ],
+      [
+       "ssl",
+       "SSL/TLS (usually port 465)"
+      ],
+      [
+       "none",
+       "None (only on a local network)"
+      ]
+     ]
+    },
+    {
+     "key": "user",
+     "label": "Mailbox user name",
+     "kind": "text",
+     "section": "Sending",
+     "hint": "Often the email address itself."
+    },
+    {
+     "key": "password",
+     "label": "Mailbox password",
+     "kind": "secret",
+     "section": "Sending",
+     "hint": "An app password where the provider offers one. Kept sealed on this server."
+    },
+    {
+     "key": "imap_host",
+     "label": "Incoming mail server (IMAP)",
+     "kind": "text",
+     "section": "Reading replies",
+     "hint": "For example imap.example.org. Leave empty to send only."
+    },
+    {
+     "key": "imap_port",
+     "label": "Incoming port",
+     "kind": "number",
+     "section": "Reading replies",
+     "default": 993,
+     "min": 1,
+     "max": 65535
+    },
+    {
+     "key": "imap_security",
+     "label": "Incoming security",
+     "kind": "choice",
+     "section": "Reading replies",
+     "default": "ssl",
+     "choices": [
+      [
+       "ssl",
+       "SSL/TLS (usually port 993)"
+      ],
+      [
+       "starttls",
+       "STARTTLS (usually port 143)"
+      ],
+      [
+       "none",
+       "None (only on a local network)"
+      ]
+     ]
+    },
+    {
+     "key": "folder",
+     "label": "Folder to read",
+     "kind": "text",
+     "section": "Reading replies",
+     "default": "INBOX"
+    },
+    {
+     "key": "every_s",
+     "label": "Check for mail every (seconds)",
+     "kind": "number",
+     "section": "Reading replies",
+     "default": 120,
+     "min": 30,
+     "max": 3600
+    },
+    {
+     "key": "allow",
+     "label": "Also read mail from these addresses",
+     "kind": "list",
+     "section": "Reading replies",
+     "hint": "Replies to mail sent from MeshFu are always read. Other mail is read only from the addresses listed here."
+    },
+    {
+     "key": "subject",
+     "label": "Subject of mail sent",
+     "kind": "text",
+     "section": "Sending",
+     "default": "Message from the mesh"
+    }
+   ]
+  }
+ },
+ "depends": [],
+ "requires": [],
+ "optional": [],
+ "on": false,
+ "lite": false
+}
