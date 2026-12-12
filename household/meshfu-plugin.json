@@ -1,0 +1,43 @@
+{
+  "manifest": 2,
+  "id": "household",
+  "name": "Household",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/household",
+  "about": "A family plan (who lives there, where to meet, whom to call, what each person takes), printed as a page and wallet cards; our street, where neighbors share what they can offer and what they might need; weekend groups for a trip or an event; and cards that set up a phone or a radio with one scan",
+  "icon": "🏠",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/household"
+  ],
+  "requires": [
+    "map:draw"
+  ],
+  "optional": [
+    {
+      "scope": "radios:read",
+      "why": "list this server's Meshtastic and MeshCore radios, to set one up for a household or a group"
+    },
+    {
+      "scope": "radios:control",
+      "why": "write a household's or a group's channel into a free slot of a radio on this server, and take a group's off when it ends"
+    }
+  ],
+  "uses": [
+    "safety"
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}
