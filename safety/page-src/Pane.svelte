@@ -3,6 +3,7 @@
   // their circles. Operators also run sweeps and nets; administrators set it all up.
   import { untrack } from 'svelte'
   import { here, localInput, sendsPosition, setSendsPosition, tools, zone } from './util'
+  import Hint from '../../lib/Hint.svelte'
   import People from './People.svelte'
   import Sweeps from './Sweeps.svelte'
   import Nets from './Nets.svelte'
@@ -84,8 +85,8 @@
           <label class="grow">Note (optional)<input bind:value={note} maxlength="80" placeholder="for example: at the north gate" /></label>
         </div>
         {#if v.me.ask_code}<label>Your check-in code<input type="password" bind:value={code} autocomplete="off" inputmode="text" /></label>{/if}
-        <label class="tick"><input type="checkbox" bind:checked={withPos} onchange={() => setSendsPosition(withPos)} /> Send this device's position</label>
-        <label class="tick"><input type="checkbox" bind:checked={drill} /> This is a drill</label>
+        <label class="tick"><input type="checkbox" bind:checked={withPos} onchange={() => setSendsPosition(withPos)} /> Send this device's position<Hint text="Adds where this phone or computer is now, so the people you tell can find you. Off sends your radio's last known position, if there is one." /></label>
+        <label class="tick"><input type="checkbox" bind:checked={drill} /> This is a drill<Hint text="Marks the message DRILL, so nobody takes it for a real call. Use it to practice." /></label>
         <p class="small soft">Without this device's position, the position your radio last sent is used, if there is one.</p>
       </div>
 
@@ -123,21 +124,21 @@
       <div class="card">
         <h3>Your settings</h3>
         {#if v.me.person != null}<p class="small soft">{`You are ${v.me.person_name} in the contacts.`}</p>{:else}<p class="small soft">Your account is not linked to a contact yet. An administrator links it under Setup, so that your radio's position and answers count as yours.</p>{/if}
-        <label>Tell by default<select value={v.me.circle} onchange={(e) => saveMe({ circle: e.currentTarget.value })}><option value="">The first circle I am in</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
+        <label>Tell by default<Hint text="The circle of people told when you press I'm OK, I need help or Pick me up, and when you miss a check-in." /><select value={v.me.circle} onchange={(e) => saveMe({ circle: e.currentTarget.value })}><option value="">The first circle I am in</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
         <h4>Duress code</h4>
         <p class="small soft">A word, phrase or PIN that only you know. Put it in a message from your radio or from this page, or give it in place of your check-in code: everything looks as usual on your screen, while the people you choose are told quietly, with your position.</p>
         <p class="small">{v.me.has_duress ? 'Your duress code is set.' : 'No duress code set.'}</p>
         <div class="row wrap"><input class="grow" type="password" bind:value={duress} placeholder="New duress code" aria-label="New duress code" autocomplete="off" />
           <button onclick={async () => { if (await saveMe({ duress }, 'Duress code saved.')) duress = '' }} disabled={!duress}>Save</button>
           {#if v.me.has_duress}<button class="danger" onclick={() => saveMe({ duress: '' }, 'Duress code removed.')}>Remove</button>{/if}</div>
-        <label>Tell on duress<select value={v.me.duress_circle} onchange={(e) => saveMe({ duress_circle: e.currentTarget.value })}><option value="">The circle I tell by default</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
+        <label>Tell on duress<Hint text="Who is told quietly when your duress code is used. They get your position; nothing shows on your own screen." /><select value={v.me.duress_circle} onchange={(e) => saveMe({ duress_circle: e.currentTarget.value })}><option value="">The circle I tell by default</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
         <h4>Check-in code</h4>
         <p class="small soft">If you want, checking in and the buttons above ask for a code. Your duress code then works in its place.</p>
         <p class="small">{v.me.has_code ? 'Your check-in code is set.' : 'No check-in code set.'}</p>
         <div class="row wrap"><input class="grow" type="password" bind:value={checkCode} placeholder="New check-in code" aria-label="New check-in code" autocomplete="off" />
           <button onclick={async () => { if (await saveMe({ code: checkCode }, 'Check-in code saved.')) checkCode = '' }} disabled={!checkCode}>Save</button>
           {#if v.me.has_code}<button class="danger" onclick={() => saveMe({ code: '', ask_code: false }, 'Check-in code removed.')}>Remove</button>{/if}</div>
-        <label class="tick"><input type="checkbox" checked={v.me.ask_code} disabled={!v.me.has_code} onchange={(e) => saveMe({ ask_code: e.currentTarget.checked })} /> Ask for my check-in code</label>
+        <label class="tick"><input type="checkbox" checked={v.me.ask_code} disabled={!v.me.has_code} onchange={(e) => saveMe({ ask_code: e.currentTarget.checked })} /> Ask for my check-in code<Hint text="Checking in then needs your code, so someone else holding your phone cannot check in for you." /></label>
       </div>
     {:else if tab === 'people'}
       <People {meshfu} {v} reload={load} />
