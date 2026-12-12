@@ -20,7 +20,7 @@ waits as long as a service asks when it says "too many requests".
 Each aircraft or ship becomes a node with a position. They are told to the core without a packet log entry, and a
 position is passed on only when it is at least 20 seconds newer and has moved, so a busy sky does not fill the disk.
 """
-import json, math, os, socket, threading, time, urllib.error, urllib.request
+import json, math, os, re, socket, threading, time, urllib.error, urllib.request
 
 from meshfu.drivers.base import Driver, RadioError
 
@@ -48,6 +48,83 @@ def aircraft_rows(doc):
 
 
 KNOT = 0.514444                    # metres a second
+
+# Where a flight comes from and goes to is not in what an aircraft sends: only its call sign is. The Virtual Radar
+# Server project publishes the routes its users submit, by call sign, as public-domain files (CC0), one per airline:
+# https://github.com/vradarserver/standing-data. With the source's "routes" option on (off unless set), an airline's
+# file is fetched the first time one of its call signs is seen, and kept for a day. Best effort: airline flights
+# mostly; private flights have no route; a route can be out of date.
+STANDING = "https://raw.githubusercontent.com/vradarserver/standing-data/main/"
+CALLSIGN = re.compile(r"^([A-Z]{3})(\d[A-Z0-9]{0,5})$")
+
+
+def flight_key(callsign):
+    """A call sign as the route files write it (the airline's three letters, then the number without leading zeros), or None."""
+    m = CALLSIGN.match(str(callsign or "").strip().upper())
+    return (m.group(1), m.group(1) + (m.group(2).lstrip("0") or "0")) if m else None
+
+
+def _csv(text):
+    import csv, io
+    return list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))))
+
+
+class Routes:
+    """Routes by call sign from the standing data. fetch(url) gives the file's text, or raises."""
+    KEEP_S, AGAIN_S = 24 * 3600, 3600          # a file read is kept a day; one that could not be read is tried again after an hour
+
+    def __init__(self, fetch, clock=time.time):
+        self.fetch, self.clock = fetch, clock
+        self.airlines, self.airports = {}, {}  # code -> (until, {call sign: [airport codes]}); two letters -> (until, {code: name})
+
+    def _file(self, kept, key, path, read):
+        have = kept.get(key)
+        if have and self.clock() < have[0]:
+            return have[1]
+        try:
+            rows = read(_csv(self.fetch(STANDING + path)))
+            kept[key] = (self.clock() + self.KEEP_S, rows)
+        except Exception:
+            rows = have[1] if have else {}
+            kept[key] = (self.clock() + self.AGAIN_S, rows)
+        return rows
+
+    def airport(self, code):
+        code = str(code or "").upper()
+        if not CODE.match(code):
+            return ""
+        rows = self._file(self.airports, code[:2], "airports/schema-01/%s/%s.csv" % (code[0], code[:2]),
+                          lambda rows: {str(r.get("Code") or r.get("ICAO") or "").upper(): " ".join(str(r.get("Name") or "").split())[:80] for r in rows})
+        return rows.get(code, "")
+
+    def lookup(self, callsign):
+        """{from, from_name, to, to_name, via} for a call sign, or None when the files know no such flight."""
+        key = flight_key(callsign)
+        if not key:
+            return None
+        rows = self._file(self.airlines, key[0], "routes/schema-01/%s/%s-all.csv" % (key[0][0], key[0]),
+                          lambda rows: {str(r.get("Callsign") or "").upper(): [c for c in str(r.get("AirportCodes") or "").upper().split("-") if CODE.match(c)] for r in rows})
+        stops = rows.get(key[1]) or []
+        if len(stops) < 2:
+            return None
+        out = {"from": stops[0], "from_name": self.airport(stops[0]), "to": stops[-1], "to_name": self.airport(stops[-1]), "source": "looked up"}
+        if len(stops) > 2:
+            out["via"] = stops[1:-1][:4]
+        return out
+
+
+CODE = re.compile(r"^[A-Z0-9]{3,4}$")
+
+
+def ship_voyage(destination, eta=None):
+    """Where a ship says it is going (its crew types it in; AIS pads it with @): {to, eta, source} or None."""
+    to = " ".join(str(destination or "").replace("@", " ").split())[:40]
+    if not to:
+        return None
+    out = {"to": to, "source": "reported"}
+    if eta:
+        out["eta"] = str(eta)[:20]
+    return out
 
 
 def _bearing(a, b):
@@ -92,6 +169,9 @@ def ship_rows(doc):
         if abs(s["lat"]) > 90 or abs(s["lon"]) > 180:
             continue
         extra = {k: v for k, v in (("speed_kn", s.get("speed")), ("track", s.get("cog")), ("heading", s.get("heading"))) if isinstance(v, (int, float)) and v < 511}
+        going = ship_voyage(s.get("destination"), s.get("eta") if isinstance(s.get("eta"), str) else None)
+        if going:
+            extra["_voyage"] = going
         out.append((str(s["mmsi"]), (s.get("shipname") or "").strip() or None, float(s["lat"]), float(s["lon"]), None, s.get("shiptype"), extra, s.get("level")))
     return out
 
@@ -108,6 +188,9 @@ def openwaters_rows(doc):
         if abs(lat) > 90 or abs(lon) > 180:
             continue
         extra = {k: v for k, v in (("speed_kn", p.get("sog")), ("track", p.get("cog")), ("heading", p.get("heading"))) if isinstance(v, (int, float)) and v < 511}
+        going = ship_voyage(p.get("destination"), p.get("eta") if isinstance(p.get("eta"), str) else None)
+        if going:
+            extra["_voyage"] = going
         out.append((str(p["mmsi"]), (p.get("name") or "").strip() or None, lat, lon, None, p.get("type"), extra, None))
     return out
 
@@ -219,10 +302,55 @@ class _Feed(Driver):
         while self.alive and time.time() < end:
             time.sleep(min(5, end - time.time()))
 
+    def voyage(self, tid, voyage):
+        """Say where a craft comes from and is going, when that is news."""
+        sent = self.__dict__.setdefault("voyages", {})
+        if voyage and sent.get(tid) != voyage:
+            sent[tid] = voyage
+            if len(sent) > 5000:
+                sent.pop(next(iter(sent)))
+            self.emit("packet", {"nolog": True, "t": time.time(), "facts": [{"fact": "node", "node_id": tid, "voyage": dict(voyage, t=time.time()), "heard": False}]})
+
+    def _http_text(self, url):
+        req = urllib.request.Request(url, headers={"User-Agent": "MeshFu (flight routes, public standing data)"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.read(8 * 1024 * 1024).decode("utf-8", "replace")
+
+    def _look_up(self, tid, callsign):
+        """A flight's route, asked for once for each call sign an aircraft shows (only with the "routes" option on)."""
+        if not self.options.get("routes") or getattr(self, "protocol", "") != "adsb" or not flight_key(callsign):
+            return
+        asked = self.__dict__.setdefault("_asked", {})
+        if asked.get(tid) == callsign:
+            return
+        asked[tid] = callsign
+        if len(asked) > 5000:
+            asked.pop(next(iter(asked)))
+        if getattr(self, "_routes", None) is None:
+            import queue
+            self._routes, self._wanted = Routes(self._http_text), queue.Queue()
+
+            def work():
+                while self.alive:
+                    try:
+                        t, c = self._wanted.get(timeout=5)
+                    except queue.Empty:
+                        continue
+                    try:
+                        self.voyage(t, self._routes.lookup(c))
+                    except Exception:
+                        pass                     # a route is a nicety: never in the way of the positions
+                    time.sleep(1)                # a file at a time, gently
+            threading.Thread(target=work, daemon=True).start()
+        self._wanted.put((tid, callsign))
+
     def tell(self, tid, name, lat, lon, alt, kind, extra, level=None):
         """One sighting of one aircraft or ship."""
         now = time.time()
         facts = []
+        extra = dict(extra or {})
+        self.voyage(tid, extra.pop("_voyage", None))         # a ship's own destination
+        self._look_up(tid, name)                             # a flight's route, when asked for
         if name and self.named.get(tid) != name or tid not in self.named:
             self.named[tid] = name
             facts.append({"fact": "node", "node_id": tid, "long_name": name or tid.upper(), "short_name": (name or tid)[:4].upper(), "hw": str(kind or self.hw)[:24], "role": self.role, "rssi": level})
@@ -384,6 +512,10 @@ class AisDriver(_Feed):
                 continue
             if d.get("shipname"):
                 names[tid] = str(d["shipname"]).strip("@ ").strip() or names.get(tid)
+            if d.get("destination"):             # its voyage message: where it says it is going, and when it expects to be there
+                mo, day, hr, mi = (d.get(k) for k in ("month", "day", "hour", "minute"))
+                eta = "%02d-%02d %02d:%02d" % (mo, day, hr, mi) if all(isinstance(x, int) for x in (mo, day, hr, mi)) and 1 <= mo <= 12 and 1 <= day <= 31 and hr < 24 and mi < 60 else None
+                self.voyage(tid, ship_voyage(d["destination"], eta))
             lat, lon = d.get("lat"), d.get("lon")
             if isinstance(lat, (int, float)) and isinstance(lon, (int, float)) and abs(lat) <= 90 and abs(lon) <= 180:
                 extra = {k: v for k, v in (("speed_kn", d.get("speed")), ("track", d.get("course")), ("heading", d.get("heading"))) if isinstance(v, (int, float)) and v < 511}

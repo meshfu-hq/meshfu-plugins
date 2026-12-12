@@ -190,6 +190,15 @@
        "460 km (the most these services take)"
       ]
      ]
+    },
+    {
+     "key": "routes",
+     "label": "Look up where flights come from and go to",
+     "kind": "bool",
+     "conn": "adsb:",
+     "section": "Flights' routes",
+     "default": false,
+     "hint": "An aircraft sends its call sign, not its route. With this on, MeshFu fetches the Virtual Radar Server project's public route files from GitHub (public domain), one airline at a time, and reads origin and destination from them. Airline flights mostly; a route can be out of date. Off: nothing is looked up."
     }
    ]
   },

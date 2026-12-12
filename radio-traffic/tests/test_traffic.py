@@ -274,3 +274,65 @@ def test_direction_and_speed_as_reported_or_worked_out():
     d.tell("abc123", "TEST1", 44.3, -72.5, 3000, None, {"track": 245.0, "speed_kn": 120.0})
     pos = next(f for f in said[-1]["facts"] if f["fact"] == "position")
     assert (pos["course"], pos["motion"]) == (245.0, "reported") and abs(pos["speed"] - 61.73) < 0.01
+
+
+def test_where_a_flight_comes_from_and_goes_to_from_the_public_route_files():
+    """An aircraft sends its call sign, not its route. With the option on (off unless set), the route is read from the
+    Virtual Radar Server project's public-domain files, one airline's file fetched once and kept; a call sign the files
+    do not know, a private flight, and a file that cannot be fetched give nothing, and nothing is fetched with the option off."""
+    files = {
+        T.STANDING + "routes/schema-01/B/BAW-all.csv": "\ufeffCallsign,Code,Number,AirlineCode,AirportCodes\nBAW1,BAW,1,BAW,EGLL-KJFK\nBAW117,BAW,117,BAW,EGLL-KJFK\nBAW15,BAW,15,BAW,EGLL-WSSS-YSSY\n",
+        T.STANDING + "airports/schema-01/E/EG.csv": "Code,Name,ICAO,IATA\nEGLL,London Heathrow Airport,EGLL,LHR\n",
+        T.STANDING + "airports/schema-01/K/KJ.csv": "Code,Name,ICAO,IATA\nKJFK,John F Kennedy International Airport,KJFK,JFK\n",
+    }
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        if url not in files:
+            raise OSError("404")
+        return files[url]
+    assert T.flight_key("baw0117 ") == ("BAW", "BAW117") and T.flight_key("N123AB") is None and T.flight_key("") is None
+    r = T.Routes(fetch)
+    got = r.lookup("BAW117")
+    assert got == {"from": "EGLL", "from_name": "London Heathrow Airport", "to": "KJFK", "to_name": "John F Kennedy International Airport", "source": "looked up"}
+    n = len(asked)
+    assert r.lookup("BAW1")["to"] == "KJFK" and len(asked) == n                       # the airline's file and the airports are kept
+    far = r.lookup("BAW15")
+    assert (far["from"], far["to"], far["via"]) == ("EGLL", "YSSY", ["WSSS"]) and far["to_name"] == ""    # an airport file that is not there: the code alone
+    assert r.lookup("BAW9999") is None and r.lookup("N123AB") is None
+    assert r.lookup("DLH400") is None and r.lookup("DLH401") is None and asked.count(T.STANDING + "routes/schema-01/D/DLH-all.csv") == 1   # not asked for again at once
+    # the driver: nothing is looked up unless the option is on
+    said = []
+    d = T.AdsbDriver("adsb:sbs:host:30003", lambda kind, data: said.append(data), {})
+    d.named, d.last, d.hw, d.role, d.alive = {}, {}, "ADS-B", "aircraft", True
+    d._http_text = lambda url: (_ for _ in ()).throw(AssertionError("nothing may be fetched with the option off"))
+    d.tell("abc123", "BAW117", 44.3, -72.5, 3000, None, {})
+    assert not hasattr(d, "_wanted")
+    d.options["routes"] = True
+    d._http_text = fetch
+    d.tell("abc123", "BAW117", 44.31, -72.5, 3000, None, {})
+    import time as _t
+    end = _t.time() + 5
+    while _t.time() < end and not any(f.get("voyage") for p in said for f in p["facts"]):
+        _t.sleep(0.05)
+    d.alive = False
+    voyage = next(f["voyage"] for p in said for f in p["facts"] if f.get("voyage"))
+    assert (voyage["from"], voyage["to"], voyage["source"]) == ("EGLL", "KJFK", "looked up")
+
+
+def test_a_ship_says_where_it_is_going():
+    assert T.ship_voyage("ROTTERDAM@@@@@@@@@@@", "12-24 18:00") == {"to": "ROTTERDAM", "eta": "12-24 18:00", "source": "reported"}
+    assert T.ship_voyage("@@@@@@@@") is None and T.ship_voyage(None) is None
+    rows = T.ship_rows({"ships": [{"mmsi": 244000000, "lat": 51.9, "lon": 4.1, "shipname": "TEST", "speed": 9.5, "cog": 120, "destination": "ROTTERDAM"}]})
+    assert rows[0][6]["_voyage"] == {"to": "ROTTERDAM", "source": "reported"}
+    said = []
+    d = T.AisDriver("ais:tcp:host:10110", lambda kind, data: said.append(data), {})
+    d.named, d.last, d.hw, d.role, d.alive = {}, {}, "AIS", "ship", True
+    d.tell(*rows[0])
+    facts = [f for p in said for f in p["facts"]]
+    assert next(f["voyage"] for f in facts if f.get("voyage"))["to"] == "ROTTERDAM"
+    assert all("_voyage" not in (f.get("values") or {}) for f in facts)                # it does not go out as a reading
+    n = len(said)
+    d.tell(*T.ship_rows({"ships": [{"mmsi": 244000000, "lat": 51.9, "lon": 4.1, "shipname": "TEST", "destination": "ROTTERDAM"}]})[0])
+    assert not any(f.get("voyage") for p in said[n:] for f in p["facts"])              # said once, not at every sighting
