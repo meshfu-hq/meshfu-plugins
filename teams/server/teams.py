@@ -115,7 +115,7 @@ class Teams:
             raise TeamsError("An incident is open already. Close it first.")
         name = _text(body.get("name"), 80)
         if not name:
-            raise TeamsError("Give the incident a name.")
+            raise TeamsError("Enter an incident name.")
         core = body.get("core_id")
         iid = self._run("INSERT INTO incidents (name, number, started, period_from, period_to, core_id, notes, header, plan) VALUES (?,?,?,?,?,?,?,?,?)",
                         (name, _text(body.get("number"), 30), time.time(), _text(body.get("period_from"), 40), _text(body.get("period_to"), 40),
@@ -140,7 +140,7 @@ class Teams:
                 sets.append(k + "=?")
                 args.append(_text(body[k], n) if k != "notes" else str(body[k] or "")[:2000])
         if "name" in body and not _text(body["name"], 80):
-            raise TeamsError("Give the incident a name.")
+            raise TeamsError("Enter an incident name.")
         if isinstance(body.get("header"), dict):
             h = {k: _text(body["header"].get(k), 60) for k in HEADER_214}
             h["resources"] = [{k: _text(r.get(k), 60) for k in ("name", "position", "agency")}
@@ -221,7 +221,7 @@ class Teams:
         if "name" in body:
             u["name"] = _text(body["name"], 60)
         if not u["name"]:
-            raise TeamsError("Give a name.")
+            raise TeamsError("Enter a name.")
         if "kind" in body:
             if body["kind"] not in KINDS:
                 raise TeamsError("A person, a vehicle or a team.")
@@ -278,7 +278,7 @@ class Teams:
     def remove_unit(self, uid, who):
         u = self.unit(uid)
         self._run("DELETE FROM units WHERE id=?", (u["id"],))
-        self.note("Taken off the board: %s" % u["name"], who)
+        self.note("Removed from board: %s" % u["name"], who)
         self._changed("units")
 
     def unit_of_node(self, radio_id, node_id):
@@ -470,7 +470,7 @@ class Teams:
     def remove_patient(self, pid, who):
         p = self.patient(pid)
         self._run("DELETE FROM patients WHERE id=?", (p["id"],))
-        self.note("Patient %s taken off the list" % p["tag"], who)
+        self.note("Patient %s removed from the list" % p["tag"], who)
         self._changed("patients")
 
     # ---- the ICS-205 rows offered

@@ -43,9 +43,9 @@ export const OFFER: Record<string, string> = {
 }
 export const NEED: Record<string, string> = {
   oxygen: 'Oxygen', power: 'Power for a medical device', medicine_cold: 'A cold place for medicine', mobility: 'Help getting around',
-  moving: 'Help moving things', transport: 'A ride', childcare: 'Childcare', petcare: 'Pet care', check_on: 'Someone to check in on them',
+  moving: 'Help moving items', transport: 'A ride', childcare: 'Childcare', petcare: 'Pet care', check_on: 'Someone to check in on them',
 }
 export const STATUS: Record<string, string> = { unknown: 'Not heard from', ok: 'OK', help: 'Needs help' }
 export const WHERE: Record<string, string> = { none: 'Do not show where we live', near: 'Show roughly (about 500 m)', exact: 'Show exactly' }
-export const LANGS: [string, string][] = [['', 'Leave as each person has it'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['en-CA', 'English (Canada)'], ['fr', 'Français'], ['es', 'Español']]
-export const UNITS: [string, string][] = [['', 'Leave as each person has it'], ['imperial', 'Miles and feet'], ['metric', 'Kilometers and meters']]
+export const LANGS: [string, string][] = [['', 'Use each person\'s setting'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['en-CA', 'English (Canada)'], ['fr', 'Français'], ['es', 'Español']]
+export const UNITS: [string, string][] = [['', 'Use each person\'s setting'], ['imperial', 'Miles and feet'], ['metric', 'Kilometers and meters']]

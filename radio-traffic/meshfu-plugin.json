@@ -102,7 +102,7 @@
     },
     {
      "key": "every_s",
-     "label": "Ask every",
+     "label": "Check every",
      "kind": "choice",
      "conn": "adsb:online:adsb.lol",
      "section": "Online service",
@@ -137,7 +137,7 @@
     },
     {
      "key": "every_s",
-     "label": "Ask every",
+     "label": "Check every",
      "kind": "choice",
      "conn": "adsb:online:adsb.fi",
      "section": "Online service",
@@ -265,7 +265,7 @@
     },
     {
      "key": "every_s",
-     "label": "Ask every",
+     "label": "Check every",
      "kind": "choice",
      "conn": "ais:online:openwaters",
      "section": "Online service",

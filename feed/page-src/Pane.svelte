@@ -24,7 +24,7 @@
     {#if v.missing?.length}<div class="card warn small"><strong>Permissions needed</strong> (Plugins › Data feed): {v.missing.join('; ')}. Those parts won't work until you allow them.</div>{/if}
     <div class="card">
       <h3>MQTT (Node-RED, Home Assistant, Grafana, scripts)</h3>
-      <p class="small">MeshFu publishes what it hears to your broker as JSON. Nothing is published until this is switched on, and nothing while MeshFu is dark.</p>
+      <p class="small">MeshFu publishes what it hears to your broker as JSON. Nothing is published until this is enabled, and nothing while MeshFu is dark.</p>
       <label class="row check"><input type="checkbox" bind:checked={m.on} style="width:auto" /> Publish to an MQTT broker</label>
       <div class="row wrap">
         <label class="row" style="margin:0">Broker <input bind:value={m.host} placeholder="192.168.1.10 or broker.example.org" style="width:15em" translate="no" /></label>
@@ -33,7 +33,7 @@
       </div>
       <div class="row wrap" style="margin-top:0.4em">
         <label class="row" style="margin:0">User <input bind:value={m.user} style="width:10em" autocomplete="off" translate="no" /></label>
-        <label class="row" style="margin:0">Password <input type="password" bind:value={pw} placeholder={m.has_password ? 'kept (type to change)' : ''} style="width:12em" autocomplete="new-password" /></label>
+        <label class="row" style="margin:0">Password <input type="password" bind:value={pw} placeholder={m.has_password ? 'saved (type to change)' : ''} style="width:12em" autocomplete="new-password" /></label>
         <label class="row" style="margin:0">Topic prefix <input bind:value={m.prefix} style="width:10em" translate="no" /></label>
       </div>
       <div class="row wrap small" style="margin-top:0.5em">Publish:
@@ -56,7 +56,7 @@
         <label class="row grow" style="margin:0">Harbor address <input bind:value={h.url} placeholder="https://harborscale.com/api/v2/ingest/YOUR_HARBOR_ID" translate="no" /></label>
       </div>
       <div class="row wrap" style="margin-top:0.4em">
-        <label class="row" style="margin:0">Key <input type="password" bind:value={key} placeholder={h.has_key ? 'kept (type to change)' : ''} style="width:16em" autocomplete="new-password" /></label>
+        <label class="row" style="margin:0">Key <input type="password" bind:value={key} placeholder={h.has_key ? 'saved (type to change)' : ''} style="width:16em" autocomplete="new-password" /></label>
         <label class="row" style="margin:0">Every <select bind:value={h.minutes} style="width:auto">{#each [1, 5, 15, 30, 60] as n}<option value={n}>{n} min</option>{/each}</select></label>
       </div>
       <div class="row" style="margin-top:0.6em"><button class="primary" onclick={saveHarbor}>Save</button><button onclick={push}>Push now</button><span class="small soft">{v.note.harbor} · {v.count.pushed} pushed since start</span></div>

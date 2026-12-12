@@ -35,7 +35,7 @@
 <div class="link">
   <div class="row"><strong class="grow">Link planner</strong><button class="mini" onclick={onclose} aria-label="Close">✕</button></div>
   {#if !plan?.b}<p class="small">Now right-click (or press and hold) the other end on the map, and choose "Plan the radio link to here", or use a node's "Link to this node" button.</p>
-  {:else if plan.busy}<p class="small soft">Working it out…</p>
+  {:else if plan.busy}<p class="small soft">Calculating…</p>
   {:else if plan.error}<p class="small">{plan.error}</p>
   {:else if r}
     <p class={'verdict ' + r.verdict}>{VERDICT[r.verdict]}</p>
@@ -52,7 +52,7 @@
     <form class="row wrap small" onsubmit={(e) => { e.preventDefault(); onheights(+ah, +bh) }}>
       <label class="row" style="margin:0">First antenna <input type="number" min="0.5" max="300" step="0.5" bind:value={ah} style="width:5em" /> m</label>
       <label class="row" style="margin:0">Other antenna <input type="number" min="0.5" max="300" step="0.5" bind:value={bh} style="width:5em" /> m</label>
-      <button>Work it out again</button>
+      <button>Recalculate</button>
     </form>
     <p class="small soft">Heights above the ground. An estimate from the land only: trees, buildings and the antennas themselves are not known. Check it on the ground (the Wardrive plugin records what is really heard).</p>
   {/if}

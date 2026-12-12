@@ -840,13 +840,13 @@ class ReticulumDriver(Driver):
 
     def voicemail_delete(self, mid):
         if not re.match(r"^[0-9]{10,13}-[0-9a-f]{8}$", str(mid)):
-            raise RadioError("No such message.")
+            raise RadioError("Message not found.")
         return self._voice("DELETE", "voicemail/" + mid)
 
     def voicemail_audio(self, mid):
         """For MeshFu's server only: the message's WAV, base64."""
         if not re.match(r"^[0-9]{10,13}-[0-9a-f]{8}$", str(mid)):
-            raise RadioError("No such message.")
+            raise RadioError("Message not found.")
         import base64
         return base64.b64encode(self._api("GET", "/api/plugins/voice/voicemail/%s/audio" % mid, raw=True)).decode()
 
@@ -906,7 +906,7 @@ class ReticulumDriver(Driver):
             r = self._api("POST", "/api/plugins/remote_admin/run", {"dest": node_id, "command": command, "timeout": timeout}, timeout=timeout + 120)
         except RadioError as e:
             if "Not Found" in str(e) or "404" in str(e):
-                raise RadioError("Switch on the Remote administration plugin on this radio's Loom page first.")
+                raise RadioError("Enable the Remote administration plugin on this radio's Loom page first.")
             raise
         return r
 

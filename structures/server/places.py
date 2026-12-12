@@ -668,7 +668,7 @@ class Places:
         with self.lock, self._db() as db:
             got = db.execute("SELECT sources FROM sets WHERE id = ?", (set_id,)).fetchone()
             if not got:
-                raise PlacesError("That place file is not here.")
+                raise PlacesError("That place file is not installed.")
             sources = json.loads(got[0] or "{}")
             db.execute("DELETE FROM places WHERE set_id = ? AND src = ?", (set_id, src))
             db.executemany("INSERT INTO places (set_id, src, kind, label, name, lat, lon, phone, address, website, as_of, er, note, approx, ref) "

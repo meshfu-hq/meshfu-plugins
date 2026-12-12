@@ -142,8 +142,8 @@ def setup(ctx):
     @ctx.router.get("/api/handhelds/images/{name}")
     def image(name: str, who=operator):
         if not re.fullmatch(r"\.save-[0-9a-f]{8}\.img", name):
-            raise HTTPException(404, "No such image.")
+            raise HTTPException(404, "Image not found.")
         path = os.path.join(hh_._p("backups"), name)
         if not os.path.isfile(path):
-            raise HTTPException(404, "No such image.")
+            raise HTTPException(404, "Image not found.")
         return FileResponse(path, media_type="application/octet-stream", filename="radio.img")

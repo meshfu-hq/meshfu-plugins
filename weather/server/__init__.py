@@ -88,7 +88,7 @@ def setup(ctx):
 
     def problem(e):
         if isinstance(e, KeyError):
-            return HTTPException(404, "No such source.")
+            return HTTPException(404, "Source not found.")
         return HTTPException(400 if isinstance(e, W.WeatherError) else 502, str(e)[:300])
 
     @ctx.router.get("/api/weather/sources")

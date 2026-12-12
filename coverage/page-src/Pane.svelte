@@ -23,7 +23,7 @@
     <p class="small soft">On the map it is under Layers, and each node's popup has Coverage and Hops from here buttons for that node. The estimate covers the part of the map in view, for up to 30 nodes nearest its middle, and is worked out again when the map moves.</p>
   </div>
   <div class="card">
-    <h3>What it assumes</h3>
+    <h3>Assumptions</h3>
     {#if v}
       <p class="small">{`Estimated out to ${o.range_km} km, for receivers on the ${o.preset} preset in the ${o.region} band.`}</p>
       <p class="small soft">An administrator changes these under Plugin manager, Coverage estimate. A node's own antenna height and power are not known to MeshFu; typical figures stand in, so treat the picture as a guide and confirm it by walking or driving the ground (the Wardrive plugin records what is really heard).</p>

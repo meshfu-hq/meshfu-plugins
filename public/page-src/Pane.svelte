@@ -31,10 +31,10 @@
       <div class="row"><input readonly value={link} aria-label="Link to the public page" translate="no" onfocus={(e) => e.currentTarget.select()} /><button onclick={() => copy(link)}>Copy</button><a class="button" href={link} target="_blank" rel="noopener">Open</a></div>
       <label for="pe">To put it inside another web page</label>
       <div class="row"><input id="pe" readonly value={embed} translate="no" onfocus={(e) => e.currentTarget.select()} /><button onclick={() => copy(embed)}>Copy</button></div>
-      <p class="small soft">The link works only while this plugin is switched on, and only from where this server can be reached. <button class="danger" onclick={() => { if (confirm('Make a new link? The old link stops working at once.')) put({ new_link: true }, 'New link made. The old one no longer works.') }}>Make a new link</button></p>
+      <p class="small soft">The link works only while this plugin is enabled, and only from where this server can be reached. <button class="danger" onclick={() => { if (confirm('Make a new link? The old link stops working at once.')) put({ new_link: true }, 'New link made. The old one no longer works.') }}>Generate new link</button></p>
     </div>
     <div class="card">
-      <h3>What it shows</h3>
+      <h3>Shows</h3>
       <label for="pt">Title</label><input id="pt" value={v.conf.title} maxlength="80" onchange={(e) => put({ title: e.currentTarget.value })} />
       <label for="pn">A line under the title (optional)</label><input id="pn" value={v.conf.note} maxlength="300" onchange={(e) => put({ note: e.currentTarget.value })} />
       <label for="pw">Nodes</label>
@@ -57,7 +57,7 @@
       {:else}<p class="soft small">No boards yet (the Bulletin board plugin makes them).</p>{/each}
     </div>
     <div class="card">
-      <h3>As it stands</h3>
+      <h3>Current</h3>
       <p class="small">{v.preview.nodes.length} nodes ({v.preview.nodes.filter((n: any) => n.lat != null).length} with a position, {v.preview.places}), {v.preview.boards.length} bulletin boards.</p>
 
     </div>

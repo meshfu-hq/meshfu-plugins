@@ -43,7 +43,7 @@
       <button onclick={() => fill()}>Add MeshFu's radios and channels</button>
       {#if v.handhelds?.length}<select bind:value={hh} style="width:auto" aria-label="Handheld list"><option value="">Handheld list…</option>{#each v.handhelds as l (l.id)}<option value={l.id}>{l.name}</option>{/each}</select><button onclick={() => fill(hh)} disabled={!hh}>Add its channels</button>{/if}
       <button onclick={() => { plan.rows = [...plan.rows, blank()]; touch() }}>Add a row</button>
-      {#if plan.rows.length > 1}<label class="ordby small">Put in order by <select bind:value={order} onchange={() => sortRows(order)}><option value="">…</option>{#each COLS as [k, w] (k)}<option value={k + ':asc'}>{w}</option><option value={k + ':desc'}>{w}, reversed</option>{/each}</select></label>{/if}
+      {#if plan.rows.length > 1}<label class="ordby small">Sort by <select bind:value={order} onchange={() => sortRows(order)}><option value="">…</option>{#each COLS as [k, w] (k)}<option value={k + ':asc'}>{w}</option><option value={k + ':desc'}>{w}, reversed</option>{/each}</select></label>{/if}
     </div>
     <p class="small soft">MeshFu's radios come without frequencies: fill them in from each radio's settings. Keys are never printed.</p>
   {/if}

@@ -69,7 +69,7 @@
     name: { label: 'Name', get: (s) => s.name },
     code: { label: 'Code', get: (s) => s.code },
     bytes: { label: 'Size', get: (s) => s.bytes, kind: 'number' },
-    made: { label: 'Made', get: (s) => s.made },
+    made: { label: 'Created', get: (s) => s.made },
   }, 'country')
 </script>
 
@@ -109,7 +109,7 @@
       <h3>Download a dataset</h3>
       {#if data?.dark}<p class="small soft">MeshFu is dark, so nothing is downloaded. You can add a dataset from a file below.</p>
       {:else if offerError}<p class="small bad">{offerError}</p>
-      {:else if !offered}<p class="small soft">Asking Contournado…</p>
+      {:else if !offered}<p class="small soft">Contacting Contournado…</p>
       {:else}
         <AreaPick items={offeredItems} bind:value={pick} label="Datasets offered by Contournado" />
         <div class="row"><button class="primary" onclick={get} disabled={!pick || running()}>{chosen ? `Download ${chosen.name}` : 'Download'}</button></div>

@@ -30,7 +30,7 @@ export const sendsPosition = () => { try { return localStorage.getItem('meshfu-s
 export const setSendsPosition = (on: boolean) => { try { localStorage.setItem('meshfu-safety-position', on ? '1' : '0') } catch {} }
 
 export const STATE: Record<string, string> = { ok: 'Safe', help: 'Needs help', pickup: 'Pick me up', none: 'No answer yet' }
-export const HOW: Record<string, string> = { page: 'on the page', app: 'in an app', message: 'by message', marked: 'marked by hand', code: 'on the page', 'by hand': 'by hand' }
+export const HOW: Record<string, string> = { page: 'on the page', app: 'in an app', message: 'by message', marked: 'marked manually', code: 'on the page', 'by hand': 'manually' }
 
 // a datetime-local input's value for a time (seconds since 1970), in this browser's time zone
 export function localInput(t: number): string {

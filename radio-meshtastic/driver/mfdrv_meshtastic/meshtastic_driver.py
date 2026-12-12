@@ -262,7 +262,7 @@ class MeshtasticDriver(Driver):
     DEFAULT_PRECISION = 12                  # a new channel shares the position to within about 6 km until told otherwise
     known_channels = ((MESHFU_NAME, base64.b64encode(MESHFU_KEY).decode(),
                        "The MeshFu channel: open to everyone who uses MeshFu, and to anyone with its published key. Your position is not shared on it unless you choose to."),)
-    node_tools = (("position", "Request position"), ("trace", "Trace route"), ("nodeinfo", "Ask for its key"), ("device", "Request device readings"),
+    node_tools = (("position", "Request position"), ("trace", "Trace route"), ("nodeinfo", "Request its key"), ("device", "Request device readings"),
                   ("sensors", "Request sensor readings"), ("power", "Request power readings"), ("air", "Request air quality"))
     actions = (("reboot", "Restart radio", "Restart this radio now?"),
                ("shutdown", "Shut down radio", "Shut down this radio? It must then be turned on again manually."),
@@ -380,7 +380,7 @@ class MeshtasticDriver(Driver):
             raise RadioError(why)
         ch = int(channel or 0)
         if not 0 <= ch <= 7:
-            raise RadioError("No such channel.")
+            raise RadioError("Channel not found.")
         busy = getattr(self, "_ptt", None)
         if busy and time.time() - busy["last"] < 5:           # a press whose page went quiet for 5 s is over
             raise RadioError("Someone else is talking on this radio. Try again when they let go.")

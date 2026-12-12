@@ -45,7 +45,7 @@
         {/each}
       </tbody>
     </table>
-    {#if !v.weather}<p class="small soft">With the Weather plugin switched on, tomorrow's sunshine is shown beside each node.</p>{/if}
+    {#if !v.weather}<p class="small soft">With the Weather plugin enabled, tomorrow's sunshine is shown beside each node.</p>{/if}
   {/if}
 </div>
 

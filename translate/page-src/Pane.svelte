@@ -55,7 +55,7 @@
           {#if st.job?.state === 'failed'}<p class="small bad">It did not finish: {st.job.error}</p>{/if}
           {#if st.job?.state === 'done' && st.job.got?.length}<p class="small ok">{st.job.got.length === 1 ? 'Added 1 model.' : `Added ${st.job.got.length} models.`}</p>{/if}
           <div class="langs">{#each offered as [code, name] (code)}<label><input type="checkbox" bind:checked={want[code]} /> {name}</label>{/each}</div>
-          <div class="row"><button class="primary" onclick={getThem} disabled={asking || !chosen.length || !st.can_fetch || st.dark || !st.engine}>{chosen.length > 1 ? `Get ${chosen.length} languages` : 'Get it'}</button>
+          <div class="row"><button class="primary" onclick={getThem} disabled={asking || !chosen.length || !st.can_fetch || st.dark || !st.engine}>{chosen.length > 1 ? `Get ${chosen.length} languages` : 'Get'}</button>
             {#if !st.can_fetch}<span class="small bad">Translation needs permission to reach the internet first.</span> <button onclick={() => meshfu.open({ permissions: true })}>Allow it…</button>{/if}
             {#if st.dark}<span class="small bad">MeshFu is dark, so nothing is downloaded.</span>{/if}</div>
         {/if}

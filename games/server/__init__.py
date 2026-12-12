@@ -49,7 +49,7 @@ def setup(ctx):
     @ctx.router.post("/api/games/{kind}")
     async def invite(kind: str, body: dict = Body(...), who=operator):
         if str(body.get("radio") or "") not in {r["id"] for r in ctx.radios()}:
-            raise HTTPException(404, "No such radio.")
+            raise HTTPException(404, "Radio not found.")
         return await job(kind, lambda: games.invite(kind, body["radio"], body.get("peer"), who["name"]))
 
     @ctx.router.post("/api/games/{kind}/{game_id}/{action}")

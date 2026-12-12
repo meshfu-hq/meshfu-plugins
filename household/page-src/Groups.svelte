@@ -7,7 +7,7 @@
   import { base, fromInput, here, localInput, tools } from './util'
   let { meshfu, v, reload }: { meshfu: any; v: any; reload: () => void } = $props()
   const { say, api, attempt, stamp } = untrack(() => tools(meshfu))
-  const KEEP: Record<number, string> = { 0: 'At once', 1: 'After a day', 7: 'After a week', 30: 'After 30 days' }
+  const KEEP: Record<number, string> = { 0: 'Immediately', 1: 'After a day', 7: 'After a week', 30: 'After 30 days' }
 
   let form: any = $state(null), codes: any = $state({}), edit: any = $state(null), radio = $state(''), busy = $state(false)
   const list = sorter<any>('household-groups', {
@@ -64,8 +64,8 @@
       <div class="row wrap"><label class="grow">Meet at<input type="datetime-local" bind:value={form.meet.t} /></label><button type="button" onclick={() => spot(form)}>I am there now: use this position</button></div>
       {#if form.meet.lat != null}<p class="small soft" translate="no">{form.meet.lat.toFixed(5)}, {form.meet.lon.toFixed(5)}</p>{/if}
       <label>Note<input bind:value={form.note} maxlength="300" translate="no" /></label>
-      <label>Delete it after it ends<select bind:value={form.keep_days}>{#each v.keep_days as d (d)}<option value={d}>{KEEP[d]}</option>{/each}</select></label>
-      <div class="row wrap"><button class="primary">Make the group</button><button type="button" onclick={() => (form = null)}>Cancel</button></div>
+      <label>Delete when finished<select bind:value={form.keep_days}>{#each v.keep_days as d (d)}<option value={d}>{KEEP[d]}</option>{/each}</select></label>
+      <div class="row wrap"><button class="primary">Create group</button><button type="button" onclick={() => (form = null)}>Cancel</button></div>
     </form>
   {/if}
 </div>
@@ -82,7 +82,7 @@
         <label>How to find it<input bind:value={edit.meet.where} maxlength="200" translate="no" /></label>
         <div class="row wrap"><label class="grow">Meet at<input type="datetime-local" bind:value={edit.meet.t} /></label><button type="button" onclick={() => spot(edit)}>I am there now: use this position</button></div>
         <label>Note<input bind:value={edit.note} maxlength="300" translate="no" /></label>
-        <label>Delete it after it ends<select bind:value={edit.keep_days}>{#each v.keep_days as d (d)}<option value={d}>{KEEP[d]}</option>{/each}</select></label>
+        <label>Delete when finished<select bind:value={edit.keep_days}>{#each v.keep_days as d (d)}<option value={d}>{KEEP[d]}</option>{/each}</select></label>
         <div class="row wrap"><button class="primary">Save</button><button type="button" onclick={() => (edit = null)}>Cancel</button></div>
       </form>
     {:else}

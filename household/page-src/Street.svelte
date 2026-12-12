@@ -12,11 +12,11 @@
   let newName = $state(''), joinCode = $state(untrack(() => code)), joinHouse = $state(''), shown: any = $state({}), tell = $state(false), edit: any = $state({}), pick: any = $state({})
   $effect(() => { if (!joinHouse && v.households.length) joinHouse = v.households[0].id })
   const list = sorter<any>('household-street', {
-    status: { label: 'How they are', get: (r) => RANK[r.status.state], kind: 'order' },
+    status: { label: 'Status', get: (r) => RANK[r.status.state], kind: 'order' },
     name: { label: 'Household', get: (r) => r.name },
     offers: { label: 'Can offer', get: (r) => r.offers.length },
-    needs: { label: 'Might need', get: (r) => r.needs.length },
-    heard: { label: 'Last told', get: (r) => r.status.t, kind: 'time' },
+    needs: { label: 'Needs', get: (r) => r.needs.length },
+    heard: { label: 'Last reported', get: (r) => r.status.t, kind: 'time' },
   }, 'status')
 
   async function start(e: Event) {
@@ -100,7 +100,7 @@
           <span class:bad={r.status.state === 'help'} class:okc={r.status.state === 'ok'}>{STATUS[r.status.state]}</span>
           {#if r.status.t}<span class="small soft">{stamp(r.status.t)}</span>{/if}</div>
         {#if r.offers.length || r.offers_text}<div class="small items"><span>Can offer:</span>{#each r.offers as o (o)}<span class="item">{OFFER[o]}</span>{/each}{#if r.offers_text}<span class="item" translate="no">{r.offers_text}</span>{/if}</div>{/if}
-        {#if r.needs.length || r.needs_text}<div class="small items"><span>Might need:</span>{#each r.needs as o (o)}<span class="item">{NEED[o]}</span>{/each}{#if r.needs_text}<span class="item" translate="no">{r.needs_text}</span>{/if}</div>{/if}
+        {#if r.needs.length || r.needs_text}<div class="small items"><span>Needs:</span>{#each r.needs as o (o)}<span class="item">{NEED[o]}</span>{/each}{#if r.needs_text}<span class="item" translate="no">{r.needs_text}</span>{/if}</div>{/if}
         <div class="small soft">{r.people === 1 ? '1 person' : `${r.people} people`}{#if r.phone}{' · '}<span translate="no">{r.phone}</span>{/if}{#if r.lat != null}{' · '}{r.rough ? 'roughly placed' : 'placed'}{' '}<button class="link" onclick={() => meshfu.map.focus({ lat: r.lat, lon: r.lon, name: r.name })}>Show</button>{/if}</div>
       </div>
     {/each}
@@ -113,12 +113,12 @@
           <b>We can offer</b>
           <div class="ticks">{#each Object.entries(OFFER) as [k, label] (k)}<label class="tick"><input type="checkbox" checked={e.offers.includes(k)} onchange={(x) => (e.offers = tick(e.offers, k, x.currentTarget.checked))} /> {label}</label>{/each}</div>
           <input bind:value={e.offers_text} maxlength="200" placeholder="Anything else we can offer" aria-label="Anything else we can offer" translate="no" />
-          <b>We might need</b>
+          <b>We need</b>
           <div class="ticks">{#each Object.entries(NEED) as [k, label] (k)}<label class="tick"><input type="checkbox" checked={e.needs.includes(k)} onchange={(x) => (e.needs = tick(e.needs, k, x.currentTarget.checked))} /> {label}</label>{/each}</div>
-          <input bind:value={e.needs_text} maxlength="200" placeholder="Anything else we might need" aria-label="Anything else we might need" translate="no" />
+          <input bind:value={e.needs_text} maxlength="200" placeholder="Other needs" aria-label="Other needs" translate="no" />
           <b>Who sees what</b>
           <label class="tick"><input type="checkbox" bind:checked={e.share.offers} /> Show what we can offer</label>
-          <label class="tick"><input type="checkbox" bind:checked={e.share.needs} /> Show what we might need</label>
+          <label class="tick"><input type="checkbox" bind:checked={e.share.needs} /> Show our needs</label>
           <label class="tick"><input type="checkbox" bind:checked={e.share.phone} /> Show our home phone</label>
           <label>Where we live<select bind:value={e.share.where}>{#each Object.entries(WHERE) as [k, label] (k)}<option value={k}>{label}</option>{/each}</select></label>
           <p class="small soft">Where you live comes from the position in your family plan. Your own household always sees everything here.</p>
@@ -132,7 +132,7 @@
       {#if shown[s.id]}<div class="qrs"><figure>{@html shown[s.id].qr}<figcaption>A neighbor scans this with their phone, or opens the link, and adds their household.</figcaption></figure></div>
         <input readonly value={shown[s.id].url} aria-label="Link" onfocus={(x) => x.currentTarget.select()} />
       {:else}<button onclick={() => showCode(s)}>Show the street's code</button>{/if}
-      {#if s.mine}<button onclick={() => showCode(s, true)}>Make a new code</button>{/if}
+      {#if s.mine}<button onclick={() => showCode(s, true)}>Generate new code</button>{/if}
     </details>
     <div class="row wrap">{#if mine}<button onclick={() => leave(s)}>Leave this street</button>{/if}{#if s.mine || v.me.role === 'admin'}<button class="danger" onclick={() => remove(s)}>Remove the street</button>{/if}</div>
   </div>

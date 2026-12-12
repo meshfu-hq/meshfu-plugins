@@ -94,12 +94,12 @@
           <select id="rw" bind:value={edit.when.type} onchange={() => { if (edit.when.type !== 'message' && edit.then.type === 'reply') edit.then.type = 'alert' }}>{#each WHEN as [id, t]}<option value={id}>{t}</option>{/each}</select>
           {#if edit.when.type !== 'alert'}<label for="rr">On radio</label><select id="rr" bind:value={edit.when.radio}><option value="">Any radio</option>{#each radios as r (r.id)}<option value={r.id}>{r.label || r.id}</option>{/each}</select>{/if}
           {#if edit.when.type === 'message'}
-            <label for="rh">Kind of message</label><select id="rh" bind:value={edit.when.where}><option value="any">Any</option><option value="direct">Direct messages only</option><option value="channel">One channel</option></select>
+            <label for="rh">Message type</label><select id="rh" bind:value={edit.when.where}><option value="any">Any</option><option value="direct">Direct messages only</option><option value="channel">One channel</option></select>
             {#if edit.when.where === 'channel'}<label for="rc">Channel number</label><input id="rc" type="number" min="0" max="255" bind:value={edit.when.channel} />{/if}
             <label for="rt">Containing (optional)</label><input id="rt" bind:value={edit.when.contains} maxlength="80" placeholder="any text" />
             <label for="rs">From a node whose name or identifier contains (optional)</label><input id="rs" bind:value={edit.when.sender} maxlength="80" placeholder="anyone" translate="no" />
           {:else if edit.when.type === 'enter' || edit.when.type === 'leave'}
-            <label for="ra">Area</label><select id="ra" bind:value={edit.when.area}>{#each v.areas as a (a.id)}<option value={a.id}>{a.name}</option>{:else}<option value="">Make an area below first</option>{/each}</select>
+            <label for="ra">Area</label><select id="ra" bind:value={edit.when.area}>{#each v.areas as a (a.id)}<option value={a.id}>{a.name}</option>{:else}<option value="">Create an area below first</option>{/each}</select>
           {:else if edit.when.type === 'battery'}
             <label for="rb">At or below (%)</label><input id="rb" type="number" min="1" max="99" bind:value={edit.when.below} />
           {:else if edit.when.type === 'reading'}
@@ -123,7 +123,7 @@
             <label for="rq">To</label><select id="rq" bind:value={edit.then.to}>{#each v.notify as n (n.id)}<option value={n.id}>{n.name}</option>{:else}<option value="">Add a notification address below first</option>{/each}</select>
           {/if}
           <label for="re">Text</label><input id="re" bind:value={edit.then.text} maxlength="180" required placeholder={'{node} ...'} />
-          <p class="small soft">Filled in when the rule fires: <code>{'{node}'}</code> <code>{'{id}'}</code> <code>{'{text}'}</code> <code>{'{area}'}</code> <code>{'{battery}'}</code> <code>{'{value}'}</code> <code>{'{radio}'}</code> <code>{'{time}'}</code>.</p>
+          <p class="small soft"><span>Variables are filled in when the rule fires. For example:</span> <code>{'{node}'}</code> <code>{'{text}'}</code> <code>{'{area}'}</code> <code>{'{value}'}</code> <code>{'{distance}'}</code> <code>{'{time}'}</code><br /><span>The whole list is under Help, Variables in messages.</span></p>
           <label for="rf">Rest after firing (seconds, 60 or more)</label><input id="rf" type="number" min="60" max="86400" bind:value={edit.rest_s} style="max-width:10em" />
           <div class="row"><button class="primary">Save rule</button><button type="button" onclick={() => (edit = null)}>Cancel</button></div>
         </form>
@@ -133,7 +133,7 @@
       <div class="row head"><h3 class="grow">Areas</h3>{#if v.areas.length}<SortPick s={areaSort} />{/if}</div>
       {#each areaSort.sort(v.areas) as a (a.id)}
         <div class="row line"><span class="grow"><strong translate="no">{a.name}</strong> <span class="small soft">· within {a.radius_m >= 1000 ? (a.radius_m / 1000).toFixed(1) + ' km' : a.radius_m + ' m'} of {a.lat.toFixed(4)}, {a.lon.toFixed(4)}</span></span>
-          <button class="danger" onclick={() => { if (confirm(`Delete the area "${a.name}"? Rules that use it are switched off.`)) put({ areas: v.areas.filter((x: any) => x.id !== a.id) }, 'Deleted.') }}>Delete</button></div>
+          <button class="danger" onclick={() => { if (confirm(`Delete the area "${a.name}"? Rules that use it are disabled.`)) put({ areas: v.areas.filter((x: any) => x.id !== a.id) }, 'Deleted.') }}>Delete</button></div>
       {:else}<p class="soft">No areas yet. An area is a circle; rules can act when a node enters or leaves it.</p>{/each}
       <form class="row wrap" onsubmit={addArea}>
         <input bind:value={area.name} placeholder="Name" maxlength="40" required aria-label="Area name" style="max-width:12em" />
@@ -151,7 +151,7 @@
       {#each notifySort.sort(v.notify) as n (n.id)}
         <div class="row line"><span class="grow" translate="no">{n.name}</span>
           <button onclick={async () => { if (await attempt(() => api(`/api/automation/notify/${n.id}/test`, 'POST'))) say('Test notification sent.') }}>Send a test</button>
-          <button class="danger" onclick={() => { if (confirm(`Delete "${n.name}"? Rules that notify it are switched off.`)) put({ notify: v.notify.filter((x: any) => x.id !== n.id) }, 'Deleted.') }}>Delete</button></div>
+          <button class="danger" onclick={() => { if (confirm(`Delete "${n.name}"? Rules that notify it are disabled.`)) put({ notify: v.notify.filter((x: any) => x.id !== n.id) }, 'Deleted.') }}>Delete</button></div>
       {:else}<p class="soft">None yet.</p>{/each}
       <form class="row wrap" onsubmit={addDest}><input bind:value={dest.name} placeholder="Name (for example My phone)" maxlength="40" required aria-label="Name" style="max-width:14em" />
         <input bind:value={dest.url} placeholder="service://…" required aria-label="Notification address" autocomplete="off" translate="no" /><button class="primary">Add</button></form>

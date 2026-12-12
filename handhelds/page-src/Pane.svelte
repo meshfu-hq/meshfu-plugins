@@ -347,7 +347,7 @@
   }
   async function saveImage(b: any) {
     if (!tab?.id || tab.dirty) { status = 'Save the list first.'; return }
-    if (await attempt(() => api('/api/handhelds/save-image', 'POST', { list: tab!.id, backup: b.file }))) { dialog = ''; follow('Making the radio image') }
+    if (await attempt(() => api('/api/handhelds/save-image', 'POST', { list: tab!.id, backup: b.file }))) { dialog = ''; follow('Building the radio image') }
   }
   let check: any = $state(null)
   async function checkDrivers() { check = await attempt(() => api('/api/handhelds/drivers/check', 'POST')) }
@@ -566,7 +566,7 @@
         {#if v?.drivers}<p class="small">{driversText(v.drivers)}</p>{/if}
         <div class="row"><button onclick={checkDrivers}>Check for an update</button>
           {#if check}{#if check.newer}<span class="small">CHIRP of {check.available.date} is available ({check.available.models} models, tested).</span><button class="primary" onclick={updateDrivers}>Update</button>{:else}<span class="small soft">These are the newest published drivers.</span>{/if}{/if}</div>
-        {#if v?.drivers?.previous}<button onclick={undoDrivers}>Go back to CHIRP of {v.drivers.previous.date}</button>{/if}
+        {#if v?.drivers?.previous}<button onclick={undoDrivers}>Revert to CHIRP {v.drivers.previous.date}</button>{/if}
         <p class="small soft">New drivers are tested here before they are used, and the ones before are kept so an update can be undone.</p>
         <div class="row end"><button onclick={() => (dialog = '')}>Close</button></div>
       {/if}

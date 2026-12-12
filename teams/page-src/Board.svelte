@@ -88,7 +88,7 @@
       <input bind:value={nodeQ} placeholder="Find a node by name or ID" aria-label="Find a node by name or ID" style="max-width:16em" />
     </div>
     {#each nodeHits as n (n.radio + n.id)}<button class="mini" onclick={() => { if (!edit.nodes.some((r: string[]) => r[0] === n.radio && r[1] === n.id)) edit.nodes = [...edit.nodes, [n.radio, n.id]]; nodeQ = '' }}><span translate="no">{n.name}</span> <span class="soft">{n.id}</span></button>{/each}
-    <div class="row wrap" style="margin-top:0.6em"><button class="primary" onclick={saveEdit} disabled={!edit.name.trim()}>Save</button><button onclick={() => (edit = null)}>Cancel</button>{#if edit.id}<span class="grow"></span><button class="danger" onclick={() => remove(edit)}>Take off the board</button>{/if}</div>
+    <div class="row wrap" style="margin-top:0.6em"><button class="primary" onclick={saveEdit} disabled={!edit.name.trim()}>Save</button><button onclick={() => (edit = null)}>Cancel</button>{#if edit.id}<span class="grow"></span><button class="danger" onclick={() => remove(edit)}>Remove from board</button>{/if}</div>
   </div>
 {/if}
 

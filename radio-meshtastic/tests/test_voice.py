@@ -156,7 +156,7 @@ def test_asking_a_node_for_its_key():
     kw["onResponse"]({"decoded": {"portnum": "NODEINFO_APP", "user": {"id": "!0000beef", "publicKey": "a2V5"}}})
     said = [e for k, e in events if k == "tool"][-1]
     assert said["ok"] and "key has arrived" in said["text"]
-    assert ("nodeinfo", "Ask for its key") in d.node_tools
+    assert ("nodeinfo", "Request its key") in d.node_tools
 
 
 def test_keys_for_direct_messages():

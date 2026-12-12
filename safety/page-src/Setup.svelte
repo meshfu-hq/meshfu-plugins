@@ -57,7 +57,7 @@
     e.preventDefault()
     const body: any = { ...watch, channel: watch.chRadio && watch.chIndex >= 0 ? { radio: watch.chRadio, index: watch.chIndex } : null }
     const out: any = await attempt(() => api('/api/safety/watch', 'POST', body))
-    if (out) { say(`${out.rules} rules made in Automation.`); watch.name = '' }
+    if (out) { say(`${out.rules} rules created in Automation.`); watch.name = '' }
   }
 </script>
 
@@ -71,7 +71,7 @@
         <div class="small soft">{`${c.members.length} people chosen`}</div>
         <input bind:value={filter} placeholder="Find a contact" aria-label="Find a contact" />
         <div class="pick">{#each contacts as p (p.id)}<label class="tick"><input type="checkbox" checked={c.members.includes(p.id)} onchange={(e) => toggle(c, p.id, e.currentTarget.checked)} /> <span translate="no">{p.name}</span>{#if !p.nodes}<span class="small soft">no radio</span>{/if}</label>{:else}<p class="small soft">No contacts. Add people under Contacts first.</p>{/each}</div>
-        <label>How to reach them<Hint text="A direct message reaches each person's radio on its own, and their radio confirms it arrived. A private channel sends one message that only radios with the channel's key can read." /><select value={c.channel ? 'channel' : 'direct'} onchange={(e) => (c.channel = e.currentTarget.value === 'channel' ? { radio: v.radios?.[0]?.id || '', index: privates(v.radios?.[0]?.id || '')[0]?.index ?? 0 } : null)}>
+        <label>Contact details<Hint text="A direct message reaches each person's radio on its own, and their radio confirms it arrived. A private channel sends one message that only radios with the channel's key can read." /><select value={c.channel ? 'channel' : 'direct'} onchange={(e) => (c.channel = e.currentTarget.value === 'channel' ? { radio: v.radios?.[0]?.id || '', index: privates(v.radios?.[0]?.id || '')[0]?.index ?? 0 } : null)}>
           <option value="direct">A direct message to each person's radio</option><option value="channel">One message on a private channel</option></select></label>
         {#if c.channel}
           <div class="row wrap"><label class="grow">Radio<select bind:value={c.channel.radio}>{#each v.radios || [] as r (r.id)}<option value={r.id} translate="no">{r.label}</option>{/each}</select></label>
@@ -80,7 +80,7 @@
         {#if sms}<label class="tick"><input type="checkbox" bind:checked={c.sms} /> Also by SMS, to each person's mobile number<Hint text="Also sends a text message through MeshFu's SMS radio (a cellular modem). Text messages leave the mesh and are not end-to-end encrypted." /></label>{/if}
         {#if v.automation}<label>Also notify outside<select bind:value={c.notify}><option value="">No</option>{#each v.addresses || [] as a (a.id)}<option value={a.id} translate="no">{a.name}</option>{/each}</select></label>{/if}
         <div class="row wrap"><button class="primary" onclick={saveCircles}>Save circles</button><button onclick={() => { circles = circlesNow(); editing = null }}>Cancel</button>
-          <button class="danger" onclick={() => { if (confirm('Remove this circle? Geofences that use it are switched off.')) { circles = circles.filter((x) => x.id !== c.id); saveCircles() } }}>Remove</button></div>
+          <button class="danger" onclick={() => { if (confirm('Remove this circle? Geofences that use it are disabled.')) { circles = circles.filter((x) => x.id !== c.id); saveCircles() } }}>Remove</button></div>
       {:else}
         <div class="row wrap"><strong class="grow" translate="no">{c.name}</strong><button class="mini" onclick={() => (editing = c.id)}>Edit</button></div>
         <div class="small soft" translate="no">{c.members.map(contactName).join(', ')}</div>
@@ -104,7 +104,7 @@
 
 <div class="card">
   <div class="row head wrap"><h3 class="grow">Geofences</h3>{#if fences.length}<SortPick s={fenceSort} />{/if}</div>
-  {#if !v.automation}<p class="soft">Geofences use the areas of the Automation plugin. Switch Automation on to use them.</p>
+  {#if !v.automation}<p class="soft">Geofences use the areas of the Automation plugin. Enable Automation to use them.</p>
   {:else}
     <p class="small soft">Tell a circle when one of a circle's people enters or leaves an area. The areas are the Automation plugin's, shared with its rules.</p>
     {#each fenceSort.sort(fences) as f, i (i)}
@@ -112,7 +112,7 @@
         <div class="row wrap"><label class="grow">Area<select bind:value={f.area}>{#each v.areas as a (a.id)}<option value={a.id} translate="no">{a.name}</option>{/each}</select></label>
           <label class="grow">When<select bind:value={f.when}><option value="both">Entering or leaving</option><option value="enter">Entering</option><option value="leave">Leaving</option></select></label></div>
         <div class="row wrap"><label class="grow">Whose<select bind:value={f.people}>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
-          <label class="grow">Tell<select bind:value={f.tell}>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label></div>
+          <label class="grow">Notify<select bind:value={f.tell}>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label></div>
         <div class="row wrap"><label class="tick grow"><input type="checkbox" bind:checked={f.on} /> On</label><button class="mini danger" onclick={() => (fences = fences.filter((x) => x !== f))}>Remove</button></div>
       </div>
     {:else}<p class="soft">No geofences yet.</p>{/each}
@@ -131,8 +131,8 @@
   <p class="small soft">When the radio of someone in a circle falls to a level: shown here, and if chosen told to their own radio and to a circle. Said once until it is charged again.</p>
   <label class="tick"><input type="checkbox" bind:checked={nudge.on} /> Nudge about low batteries</label>
   <label>At or below<select bind:value={nudge.below}>{#each [10, 15, 20, 25, 30] as b}<option value={b}>{`${b}%`}</option>{/each}</select></label>
-  <label class="tick"><input type="checkbox" bind:checked={nudge.self} /> Tell the person's own radio<Hint text="Sends the reminder to the radio that is running low, so its owner sees it." /></label>
-  <label>Also tell<select bind:value={nudge.circle}><option value="">Nobody else</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
+  <label class="tick"><input type="checkbox" bind:checked={nudge.self} /> Notify the person's radio<Hint text="Sends the reminder to the radio that is running low, so its owner sees it." /></label>
+  <label>Also notify<select bind:value={nudge.circle}><option value="">Nobody else</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
   <div><button class="primary" onclick={() => put({ nudge }, 'Saved.')}>Save</button></div>
 </div>
 
@@ -156,12 +156,12 @@
 
 <div class="card">
   <h3>Cabin and vehicle watch</h3>
-  {#if !v.automation}<p class="soft">Cabin and vehicle watch makes rules in the Automation plugin. Switch Automation on to use it.</p>
+  {#if !v.automation}<p class="soft">Cabin and vehicle watch makes rules in the Automation plugin. Enable Automation to use it.</p>
   {:else}
     <p class="small soft">Ready-made rules, made in the Automation plugin, where they can be changed or removed. Each shows an alert on the page, and if chosen also notifies outside or sends to a private channel.</p>
     <form class="form" onsubmit={addWatch}>
       <label>Watch for<select bind:value={watch.kind}>{#each WATCH as [k, t]}<option value={k}>{t}</option>{/each}</select></label>
-      <label>{watch.kind === 'visitor' ? 'The radio at the cabin' : 'Radio that hears it'}<select bind:value={watch.radio}>{#each v.radios || [] as r (r.id)}<option value={r.id} translate="no">{r.label}</option>{/each}</select></label>
+      <label>{watch.kind === 'visitor' ? 'The radio at the cabin' : 'Receiving radio'}<select bind:value={watch.radio}>{#each v.radios || [] as r (r.id)}<option value={r.id} translate="no">{r.label}</option>{/each}</select></label>
       {#if watch.kind !== 'visitor'}
         <label>Node<select bind:value={watch.node} required><option value="">Choose…</option>{#each nodesOf(watch.radio) as n (n.id)}<option value={n.id} translate="no">{n.name}</option>{/each}</select></label>
         {#if watch.kind === 'vehicle'}<p class="small soft">Only nodes with a position are listed: the place it is parked now becomes an area.</p>{/if}
@@ -174,7 +174,7 @@
       <label>Also notify outside<select bind:value={watch.notify}><option value="">No</option>{#each v.addresses || [] as a (a.id)}<option value={a.id} translate="no">{a.name}</option>{/each}</select></label>
       <div class="row wrap"><label class="grow">Also send to<select bind:value={watch.chRadio}><option value="">No channel</option>{#each v.radios || [] as r (r.id)}<option value={r.id} translate="no">{r.label}</option>{/each}</select></label>
         {#if watch.chRadio}<label class="grow">Private channel<select bind:value={watch.chIndex}><option value={-1}>Choose…</option>{#each privates(watch.chRadio) as ch (ch.index)}<option value={ch.index} translate="no">{ch.name || `Channel ${ch.index}`}</option>{/each}</select></label>{/if}</div>
-      <div class="row"><button class="primary">Make the rules</button></div>
+      <div class="row"><button class="primary">Create rules</button></div>
     </form>
   {/if}
 </div>

@@ -77,7 +77,7 @@
         {/each}
         <tr class="total"><td>Together</td><td></td><td class="num">{pct(meshfuCpu)}</td><td class="num">{mb(meshfuMb)}</td><td class="barcol"><span class="bar" style="width:{share(meshfuMb)}%"></span></td></tr>
       </tbody></table>
-      <p class="small soft">A kind of radio that is switched off, or has no radio added, runs nothing and is not in this list.</p>
+      <p class="small soft">A kind of radio that is disabled, or has no radio added, runs nothing and is not in this list.</p>
     </div>
 
     <div class="card">

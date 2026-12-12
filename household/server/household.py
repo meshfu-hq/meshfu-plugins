@@ -170,7 +170,7 @@ class Household:
     def house_add(self, who, body):
         name = text(body.get("name"), 60)
         if not name:
-            raise HouseholdError("Give the household a name.")
+            raise HouseholdError("Enter a household name.")
         accounts = [who["name"]] if not is_admin(who) or body.get("join") else []
         h = {"id": "h" + secrets.token_hex(5), "name": name, "accounts": accounts, "members": [], "meet": {k: place({}) for k in MEET},
              "home": place({}), "phone": "", "call": [], "notes": "", "channel": None, "settings": {"lang": "", "units": ""}, "updated": time.time()}
@@ -467,7 +467,7 @@ class Household:
     def group_add(self, who, body):
         name = text(body.get("name"), 60)
         if not name:
-            raise HouseholdError("Give the group a name.")
+            raise HouseholdError("Enter a group name.")
         now = time.time()
         ends = self._ends(body.get("ends"), now)
         keep = int(body.get("keep_days", 7)) if str(body.get("keep_days", 7)).isdigit() and int(body.get("keep_days", 7)) in KEEP_DAYS else 7
@@ -589,7 +589,7 @@ class Household:
             table = "groups"
         ch = owner.get("channel")
         if not ch:
-            raise HouseholdError("Make the household's channel first.")
+            raise HouseholdError("Create the household's channel first.")
         r = next((x for x in self.radios() if x["id"] == radio), None)
         if not r:
             raise HouseholdError("That radio is not a Meshtastic or MeshCore radio on this server.")

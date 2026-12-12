@@ -20,7 +20,7 @@ except ImportError:                                  # loaded on its own (as som
 # travel modes: the routing engine's profiles, and "direct", which is worked out here without any road data
 PROFILES = (("car-fast", "Driving (fastest)"), ("car-eco", "Driving (economical)"), ("moped", "Moped or small motorcycle"), ("fastbike", "Cycling (roads)"),
             ("trekking", "Hiking or touring bike (trails)"), ("hiking-mountain", "Hiking (mountain paths)"), ("mtb", "Mountain bike"), ("gravel", "Gravel bike"),
-            ("shortest", "Shortest route (any way)"), ("direct", "Direct (off-road, straight lines)"))
+            ("shortest", "Shortest route (any road)"), ("direct", "Direct (off-road, straight lines)"))
 PROFILE_GROUPS = (("On road", ("car-fast", "car-eco", "moped", "fastbike")), ("Trails and off road", ("trekking", "hiking-mountain", "mtb", "gravel", "shortest", "direct")))
 DIRECT_KMH = 4.0                        # walking pace across country, before climbing is counted
 PAVED = ("asphalt", "paved", "concrete", "paving_stones", "sett", "chipseal", "concrete:plates", "concrete:lanes", "metal", "wood")

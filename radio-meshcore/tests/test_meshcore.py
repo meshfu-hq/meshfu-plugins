@@ -210,4 +210,4 @@ def test_a_missing_contact_on_a_radio_that_adds_contacts_by_hand():
     d.mc.commands.__class__ = type("Refusing", (_Commands,), {"__getattr__": lambda self, n: (lambda *a: refuse(n, *a))})
     with pytest.raises(RadioError) as e:
         d.send_text("hello", peer="ab" * 32)
-    assert str(e.value) == NO_CONTACT_MANUAL and "by hand" in str(e.value)
+    assert str(e.value) == NO_CONTACT_MANUAL and "manually" in str(e.value)

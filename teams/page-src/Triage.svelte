@@ -51,7 +51,7 @@
     <a href="/api/teams/patients.csv" download class:off={!v.patients.length}>Download as CSV</a>
   </div>
   <p class="small soft">Private: only operators and administrators see this list. Only the tag, the color and the places go over the mesh, never the note. The list is deleted when the incident is closed.</p>
-  <div class="row wrap">{#each counts as [c, n] (c)}<span class="chip tc-{c}">{COLOR[c].split(':')[0]} <b>{n}</b></span>{/each}<span class="chip">Taken away <b>{away}</b></span></div>
+  <div class="row wrap">{#each counts as [c, n] (c)}<span class="chip tc-{c}">{COLOR[c].split(':')[0]} <b>{n}</b></span>{/each}<span class="chip">Removed <b>{away}</b></span></div>
 </div>
 
 <div class="card">
@@ -88,7 +88,7 @@
 
 {#if cur}
   <div class="card">
-    <div class="row wrap"><h3 class="grow" style="margin:0">Tag <span translate="no">{cur.tag}</span></h3><button class="danger" onclick={remove}>Take off the list</button></div>
+    <div class="row wrap"><h3 class="grow" style="margin:0">Tag <span translate="no">{cur.tag}</span></h3><button class="danger" onclick={remove}>Remove from list</button></div>
     {#if cur.note}<p translate="no">{cur.note}</p>{/if}
     {#if cur.lat != null}<button class="link" onclick={() => meshfu.map.focus({ lat: cur.lat, lon: cur.lon, name: cur.tag })}>Show on the map</button>{/if}
     <div class="colors">{#each ORDER as c (c)}<button class="tc tc-{c}" class:picked={cur.color === c} onclick={() => change({ color: c })}>{COLOR[c]}</button>{/each}</div>

@@ -295,7 +295,7 @@ class Contours:
     def remove(self, code):
         code = str(code or "").lower()
         if not CODE.match(code):
-            raise ContourError("No such dataset.")
+            raise ContourError("Dataset not found.")
         for ext in (".pmtiles", ".json"):
             p = os.path.join(self.folder, code + ext)
             if os.path.exists(p):
@@ -361,7 +361,7 @@ class Contours:
     def get(self, code):
         row = next((r for r in self.offered() if r["code"] == code), None)
         if not row:
-            self.job.update(step="failed", error="Contournado has no such dataset.")
+            self.job.update(step="failed", error="Dataset not found on Contournado.")
             raise ContourError("no such dataset")
         self.job.update(total=row["bytes"])
         url = row["url"]

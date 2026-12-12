@@ -330,7 +330,7 @@
     {:else}
     <h3>Map printer</h3>
     <p class="small soft">Move the map to the area you want on paper, choose a scale, and print. To have a route drawn on the map, choose one under Saved routes below.{#if shownRoute} Chosen: <strong translate="no">{shownRoute.name}</strong> <button class="link" onclick={clear}>remove</button>{/if}</p>
-    {#if m.printer}<label class="row small made">Made by <select bind:value={engine}><option value="service">The print service</option><option value="builtin">MeshFu itself</option></select></label>{/if}
+    {#if m.printer}<label class="row small made">Created by <select bind:value={engine}><option value="service">The print service</option><option value="builtin">MeshFu itself</option></select></label>{/if}
     {#if eng === 'builtin' && !(m.base_maps || []).length}<p class="small soft">There is no base map to print on. Add one under Map layers first.</p>
     {:else}
       {#if eng === 'builtin'}
@@ -344,7 +344,7 @@
         <div class="row"><select bind:value={scale} aria-label="Scale">{#each m.scales as sc}<option value={sc}>1:{sc.toLocaleString()}</option>{/each}</select>
           <select bind:value={base} aria-label="Base map">{#each m.bases as [id, title]}<option value={id}>{title}</option>{/each}</select></div>
         <div class="small checks">{#each m.overlays as [id, title]}<label class="row"><input type="checkbox" bind:checked={overlays[id]} style="width:auto" /> {title}</label>{/each}</div>
-        {#if m.contours}<label class="row small soft" title="The print service can't draw them: choose MeshFu itself under Made by."><input type="checkbox" disabled style="width:auto" /> <span>Contour lines</span> <span>(only when made by MeshFu itself)</span></label>{/if}
+        {#if m.contours}<label class="row small soft" title="The print service can't draw them: choose MeshFu itself under Made by."><input type="checkbox" disabled style="width:auto" /> <span>Contour lines</span> <span>(only when created by MeshFu)</span></label>{/if}
       {/if}
       <div class="row"><button class="primary" onclick={printHere} disabled={!can}>Print the area in view</button><button onclick={printRoute} disabled={!shownRoute || !can} title="A map sheet for each part of the chosen route, with the route drawn on it">Print the chosen route</button></div>
       {#if job}

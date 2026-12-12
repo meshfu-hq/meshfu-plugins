@@ -115,7 +115,7 @@
       {/if}
       {#if needsKey || form.key_set}
         <label for="ws-key">Key</label>
-        <input id="ws-key" type="password" autocomplete="off" bind:value={form.key} placeholder={form.key_set ? 'Saved. Type a new one to replace it.' : 'The key the service gave you'} />
+        <input id="ws-key" type="password" autocomplete="off" bind:value={form.key} placeholder={form.key_set ? 'Saved. Type a new one to replace it.' : 'Your key from the service'} />
         {#if form.key_set}<label class="check"><input type="checkbox" bind:checked={form.forget_key} /> Forget the saved key</label>{/if}
         <p class="small soft">The key is kept encrypted on this server and never shown again.</p>
       {/if}

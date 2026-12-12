@@ -387,7 +387,7 @@
         <p class="small soft">Places may not reach github.com yet. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>
       {:else}
         <div class="row wrap">
-          <button onclick={askFiles} disabled={asking}>{asking ? 'Asking…' : 'Ask the MeshFu project'}</button>
+          <button onclick={askFiles} disabled={asking}>{asking ? 'Requesting…' : 'Ask the MeshFu project'}</button>
           {#if files?.length}
             <AreaPick items={fileItems} bind:value={pickFile} label="Place files offered by the MeshFu project" />
             <button class="primary" onclick={getFile} disabled={!pickFile || running()}>Download</button>
@@ -418,7 +418,7 @@
           </details>
         {/if}
         {#if report.not_placed?.length}
-          <details><summary class="small">Left out</summary>{#each report.not_placed as n, i (i)}<div class="small">{n}</div>{/each}</details>
+          <details><summary class="small">Skipped</summary>{#each report.not_placed as n, i (i)}<div class="small">{n}</div>{/each}</details>
           {#if !report.towns}<p class="small soft">To put rows at their town, allow Places to look up place names. <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button></p>{/if}
         {/if}
       {/if}
@@ -429,7 +429,7 @@
       <p class="small soft">Schools, fire and police stations, hospitals, government buildings and campgrounds from the USGS National Structures Dataset (no phone numbers), and FEMA building outlines if you want them.</p>
       {#if data?.dark}<p class="small soft">MeshFu is dark, so nothing is downloaded. You can add a state from a file below.</p>
       {:else if offerError}<p class="small bad">{offerError}</p>
-      {:else if !offered}<p class="small soft">Asking USGS…</p>
+      {:else if !offered}<p class="small soft">Contacting USGS…</p>
       {:else}
         <div class="row"><select bind:value={pick} aria-label="State"><option value="">Choose a state</option>{#each offered as o (o.state)}<option value={o.state}>{o.state}</option>{/each}</select>
           <button class="primary" onclick={getState} disabled={!pick || running()}>Download</button></div>

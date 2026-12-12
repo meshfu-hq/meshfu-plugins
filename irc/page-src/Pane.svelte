@@ -16,11 +16,11 @@
 
 <div class="page">
   <h2>Chat apps (IRC)</h2>
-  {#if !admin}<p class="soft">An administrator switches this on. Ask them for the address and port, then add an IRC account in your chat app with your MeshFu name as the nickname and your MeshFu password as the server password.</p>
+  {#if !admin}<p class="soft">An administrator enables this. Ask them for the address and port, then add an IRC account in your chat app with your MeshFu name as the nickname and your MeshFu password as the server password.</p>
   {:else if !v}<p class="soft">Loading…</p>
   {:else}
     <div class="card">
-      <label class="row check"><input type="checkbox" checked={v.conf.on} onchange={(e) => save({ on: e.currentTarget.checked, port })} style="width:auto" /> Let chat apps connect</label>
+      <label class="row check"><input type="checkbox" checked={v.conf.on} onchange={(e) => save({ on: e.currentTarget.checked, port })} style="width:auto" /> Allow chat apps to connect</label>
       <div class="row"><label class="row" style="margin:0">Port <input type="number" bind:value={port} style="width:7em" /></label><button onclick={() => save({ port })}>Save port</button><span class="small soft">{v.note}</span></div>
       <p class="small soft">The connection is not encrypted, so use it on a network you trust. People signed in now: {v.people.length ? v.people.join(', ') : 'none'}.</p>
     </div>

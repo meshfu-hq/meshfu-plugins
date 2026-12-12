@@ -55,7 +55,7 @@
       <div class="line">
         <div class="row wrap"><span class="soft small">{`${x.n}.`}</span><span class="grow" translate="no">{x.station}{x.name && x.name !== x.station ? ' · ' + x.name : ''}</span><span class="small soft">{time(x.t)}</span></div>
         {#if x.remarks}<div class="small" translate="no">{x.remarks}</div>{/if}
-        <div class="row wrap small soft">{#if x.traffic}<span>Has traffic</span>{/if}<span>{x.how === 'message' ? 'by message' : 'by hand'}</span><button class="mini" onclick={() => unlog(n, x)}>Take out</button></div>
+        <div class="row wrap small soft">{#if x.traffic}<span>Has traffic</span>{/if}<span>{x.how === 'message' ? 'by message' : 'manually'}</span><button class="mini" onclick={() => unlog(n, x)}>Remove</button></div>
       </div>
     {:else}<p class="soft">Nobody logged yet.</p>{/each}
     <div class="row wrap"><a class="button" href={`/api/safety/nets/${n.id}/csv`} download>Export (CSV)</a><button class="danger" onclick={() => close(n)}>Close the net</button></div>
@@ -67,8 +67,8 @@
   <p class="small soft">A roll call as on a voice net: log each station as it checks in. Messages heard on a channel can be logged by themselves.</p>
   <form class="form" onsubmit={openNet}>
     <label>Name<input bind:value={form.name} maxlength="60" required placeholder="for example: Tuesday evening net" /></label>
-    <label>Expected (optional)<select bind:value={form.circle}><option value="">Nobody in particular</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
-    <label>Radio (optional)<select bind:value={form.radio}><option value="">None: voice or by hand only</option>{#each v.radios || [] as r (r.id)}<option value={r.id} translate="no">{r.label}</option>{/each}</select></label>
+    <label>Expected (optional)<select bind:value={form.circle}><option value="">No one in particular</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
+    <label>Radio (optional)<select bind:value={form.radio}><option value="">None: voice or manual only</option>{#each v.radios || [] as r (r.id)}<option value={r.id} translate="no">{r.label}</option>{/each}</select></label>
     {#if radio}
       <label>Channel<select bind:value={form.channel}>{#each radio.channels as c (c.index)}<option value={c.index} translate="no">{c.name || `Channel ${c.index}`}</option>{/each}</select></label>
       <label class="tick"><input type="checkbox" bind:checked={form.auto} /> Log messages heard on this channel</label>

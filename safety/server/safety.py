@@ -257,7 +257,7 @@ class Safety:
             return True
         if p["code"] and self._matches_exact(p["code"], code or ""):
             return False
-        raise SafetyError("That code is not right.")
+        raise SafetyError("Incorrect code.")
 
     def _matches_exact(self, c, text):
         w = words_of(text)
@@ -648,7 +648,7 @@ class Safety:
     def sweep_start(self, who, cid, question="", drill=False, by_practice=False):
         c = self.circle(cid)
         if not c:
-            raise SafetyError("Choose the circle to ask.")
+            raise SafetyError("Choose a circle.")
         if any(s["circle"] == cid for s in self._rows("sweeps", "state='open'")):
             raise SafetyError("A sweep of this circle is still open. Close it first.")
         q = " ".join(str(question or "").split())[:140] or "Are you OK? Answer OK, HELP or PICK UP."
@@ -750,7 +750,7 @@ class Safety:
     def net_open(self, who, body):
         name = " ".join(str(body.get("name") or "").split())[:60]
         if not name:
-            raise SafetyError("Give the net a name.")
+            raise SafetyError("Enter a net name.")
         radio, channel = str(body.get("radio") or ""), body.get("channel")
         if radio and not any(r["id"] == radio for r in self.ctx.radios()):
             raise SafetyError("That radio no longer exists.")
@@ -1026,7 +1026,7 @@ class Safety:
             for x in (body["circles"] or [])[:MAX_CIRCLES]:
                 name = " ".join(str(x.get("name") or "").split())[:40]
                 if not name:
-                    raise SafetyError("Give each circle a name.")
+                    raise SafetyError("Enter a name for each circle.")
                 members = []
                 for pid in (x.get("members") or [])[:MAX_MEMBERS]:
                     try:
@@ -1221,7 +1221,7 @@ class Safety:
     # ---- cabin and vehicle watch: ready-made rules in the Automation plugin
     def watch(self, who, body):
         if not self.ctx.has("automation"):
-            raise SafetyError("Cabin and vehicle watch makes rules in the Automation plugin: switch it on first.")
+            raise SafetyError("Cabin and vehicle watch makes rules in the Automation plugin: enable it first.")
         kind = body.get("kind")
         if kind not in ("vehicle", "freezer", "door", "visitor"):
             raise SafetyError("Choose what to watch.")

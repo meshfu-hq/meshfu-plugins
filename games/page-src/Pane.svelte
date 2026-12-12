@@ -105,7 +105,7 @@
         <select bind:value={radio} aria-label="Radio" onchange={() => (peer = '')}><option value="">Radio…</option>{#each radios as r (r.id)}<option value={r.id}>{r.label || r.id}</option>{/each}</select>
         <select bind:value={peer} aria-label="Node to play against" disabled={!radio} translate="no"><option value="">Node to play against…</option>{#each nodes as n (n.node_id)}<option value={n.node_id}>{nodeName(radio, n.node_id)}</option>{/each}</select>
         <button class="primary" disabled={!peer || busy} onclick={invite}>Send invitation</button>
-        <p class="small soft">{kind === 'tictactoe' ? 'The other player can use MeshFu or the Mesh-Tac-Toe app. That app closes an invitation after one minute. Every move is one direct message.' : 'The other player needs MeshFu with this plugin switched on. Every move is one direct message.'}</p>
+        <p class="small soft">{kind === 'tictactoe' ? 'The other player can use MeshFu or the Mesh-Tac-Toe app. That app closes an invitation after one minute. Every move is one direct message.' : 'The other player needs MeshFu with this plugin enabled. Every move is one direct message.'}</p>
       </div>
     {/if}
     {#if games.length > 1}<div class="row"><span class="grow"></span><SortPick s={gameSort} /></div>{/if}

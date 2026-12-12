@@ -163,7 +163,7 @@ class Structures:
                 with zipfile.ZipFile(path) as z:
                     member = next((n for n in z.namelist() if n.lower().endswith(".gpkg") and "/" not in n.strip("/")), None)
                     if not member:
-                        raise NSDError("That zip holds no GeoPackage.")
+                        raise NSDError("No GeoPackage found in that zip.")
                     with z.open(member) as src, open(gpkg + ".part", "wb") as dst:
                         while True:
                             block = src.read(1 << 20)

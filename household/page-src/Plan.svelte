@@ -59,7 +59,7 @@
   }
   async function channel(again: boolean) {
     if (again && !confirm('Make a new key for the household channel? Phones and radios with the old one stop hearing the household until they get the new one, and every card made so far stops working.')) return
-    if (await attempt(() => api(`/api/household/households/${ed.id}/channel`, 'POST', {}))) { say(again ? 'New key made.' : 'Channel made.'); reload() }
+    if (await attempt(() => api(`/api/household/households/${ed.id}/channel`, 'POST', {}))) { say(again ? 'New key generated.' : 'Channel created.'); reload() }
   }
   async function setUp() {
     busy = true
@@ -133,7 +133,7 @@
         <div class="row wrap"><input class="grow" bind:value={m.name} oninput={touch} maxlength="60" placeholder="Name" aria-label="Name" translate="no" />
           <select bind:value={m.kind} onchange={touch} aria-label="Who">{#each Object.entries(KIND) as [k, label] (k)}<option value={k}>{label}</option>{/each}</select></div>
         {#if m.kind !== 'pet'}<input bind:value={m.phone} oninput={touch} maxlength="30" inputmode="tel" placeholder="Phone" aria-label="Phone" translate="no" />{/if}
-        <input bind:value={m.takes} oninput={touch} maxlength="300" placeholder={m.kind === 'pet' ? 'Who takes them, and what (leash, carrier, food)' : 'What they take (for example: radio, water, medicines)'} aria-label="What they take" translate="no" />
+        <input bind:value={m.takes} oninput={touch} maxlength="300" placeholder={m.kind === 'pet' ? 'Who takes them, and what (leash, carrier, food)' : 'What they take (for example: radio, water, medicines)'} aria-label="Items to take" translate="no" />
         <textarea bind:value={m.notes} oninput={touch} maxlength="2000" rows="2" placeholder="Private notes: medicines, allergies, what helps" aria-label="Private notes" translate="no"></textarea>
         <div class="row wrap">
           {#if m.id && m.kind !== 'pet'}<button type="button" onclick={() => makeCard(m)}>Card for their phone</button>
@@ -175,11 +175,11 @@
     <h3>Household channel</h3>
     {#if !house.channel}
       <p>A private channel only your household's radios and phones can read. It is made with a random key; a person's card brings it to their phone.</p>
-      <div><button class="primary" onclick={() => channel(false)}>Make the channel</button></div>
+      <div><button class="primary" onclick={() => channel(false)}>Create channel</button></div>
     {:else}
-      <p>Channel: <b translate="no">{house.channel.name}</b></p><p class="small soft">Made {stamp(house.channel.made)}.</p>
+      <p>Channel: <b translate="no">{house.channel.name}</b></p><p class="small soft">Created {stamp(house.channel.made)}.</p>
       <label class="tick"><input type="checkbox" checked={house.channel.precision > 0} onchange={async (e) => { if (await attempt(() => api(`/api/household/households/${ed.id}`, 'PUT', { share_positions: e.currentTarget.checked }))) reload() }} /> Phones that add it share their exact position on it</label>
-      <div class="row wrap"><button onclick={() => (showQr = !showQr)}>{showQr ? 'Hide the codes' : 'Show the codes to add it'}</button><button onclick={() => channel(true)}>Make a new key</button></div>
+      <div class="row wrap"><button onclick={() => (showQr = !showQr)}>{showQr ? 'Hide the codes' : 'Show the codes to add it'}</button><button onclick={() => channel(true)}>Generate new key</button></div>
       {#if showQr}<div class="qrs"><figure>{@html house.channel.meshtastic_qr}<figcaption>Meshtastic app</figcaption></figure>{#if house.channel.meshcore_qr}<figure>{@html house.channel.meshcore_qr}<figcaption>MeshCore app</figcaption></figure>{/if}</div>{/if}
     {/if}
   </div>

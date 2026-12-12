@@ -141,7 +141,7 @@ def setup(ctx):
     def area_add(body: dict = Body(...), who=admin):
         """A new area for geofences, kept by the Automation plugin: {name, lat, lon, radius_m}."""
         if not ctx.has("automation"):
-            raise HTTPException(400, "Areas are kept by the Automation plugin: switch it on first.")
+            raise HTTPException(400, "Areas are kept by the Automation plugin: enable it first.")
         try:
             out = ctx.use("automation.add_area", name=body.get("name"), lat=body.get("lat"), lon=body.get("lon"), radius_m=body.get("radius_m"))
         except Exception as e:

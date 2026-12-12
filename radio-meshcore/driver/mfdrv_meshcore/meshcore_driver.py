@@ -15,7 +15,7 @@ REFUSALS = {1: "The radio's firmware does not support this.", 3: "The radio's li
             5: "The radio could not read or write its storage.", 6: "The radio did not accept these values."}
 NO_CHANNEL = "This radio has no channel {0}. Add one under Radios, Channels, for example the Public channel."
 NO_CONTACT = "This contact is no longer in the radio's contact list, which holds a limited number. It returns when the radio next hears from them."
-NO_CONTACT_MANUAL = ("This contact is not in the radio's contact list, and the radio is set to add contacts by hand (\"Add contacts manually only\" in its settings). Add the contact, or switch that setting off so it is added when the radio next hears from them.")
+NO_CONTACT_MANUAL = ("This contact is not in the radio's contact list, and the radio is set to add contacts by hand (\"Add contacts manually only\" in its settings). Add the contact, or disable that setting so it is added when the radio next hears from them.")
 PUBLIC_KEY = bytes.fromhex("8b3387e9c5cdea6ac9e5edbaa115cd72")  # the well-known key of the "Public" channel
 TYPES = {1: "companion", 2: "repeater", 3: "room server", 4: "sensor"}
 

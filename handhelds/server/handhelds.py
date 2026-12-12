@@ -243,20 +243,20 @@ class Handhelds:
 
     def get(self, lid):
         if not ID.match(str(lid)) or lid not in self._index():
-            raise HandheldError("No such list.")
+            raise HandheldError("List not found.")
         rows = parse_csv(open(self._p("lists", lid + ".csv"), encoding="utf-8").read()) if os.path.getsize(self._p("lists", lid + ".csv")) > 30 else []
         return {"id": lid, **self._index()[lid], "rows": rows}
 
     def save(self, lid, name, rows, who=""):
         name = " ".join(str(name or "").split())[:60]
         if not name:
-            raise HandheldError("Give the list a name.")
+            raise HandheldError("Enter a list name.")
         rows = check_rows([clean_row(r, i + 1) for i, r in enumerate(rows or [])])
         idx = self._index()
         if lid is None:
             lid = secrets.token_hex(6)
         elif not ID.match(str(lid)) or lid not in idx:
-            raise HandheldError("No such list.")
+            raise HandheldError("List not found.")
         path = self._p("lists", lid + ".csv")
         os.makedirs(self._p("lists", ".history"), exist_ok=True)
         if os.path.exists(path):                                     # the previous version is kept
@@ -283,7 +283,7 @@ class Handhelds:
     def delete(self, lid):
         idx = self._index()
         if lid not in idx:
-            raise HandheldError("No such list.")
+            raise HandheldError("List not found.")
         idx.pop(lid)
         self._save_index(idx)
         try:
@@ -545,7 +545,7 @@ class Handhelds:
 
     def backup_path(self, name):
         if not re.fullmatch(r"\d{8}-\d{6}-[A-Za-z0-9_.-]+\.img", str(name)) or not os.path.isfile(self._p("backups", name)):
-            raise HandheldError("No such backup.")
+            raise HandheldError("Backup not found.")
         return self._p("backups", name)
 
     def read(self, model, port, list_name, who="", image=None):

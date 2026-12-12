@@ -240,7 +240,7 @@ class Sources:
         b = dict(old or {}, **{k: v for k, v in body.items() if k not in ("id", "host", "key")})
         name = " ".join(str(b.get("name") or "").split())[:80]
         if not name:
-            raise WeatherError("Give the source a name.")
+            raise WeatherError("Enter a source name.")
         kind = b.get("kind")
         if kind not in KINDS:
             raise WeatherError("Choose map tiles (XYZ) or a map service (WMS).")
@@ -274,7 +274,7 @@ class Sources:
                 raise WeatherError("A map service needs the names of its layers (letters, digits, and _ . : , -), separated by commas.")
         loop = b.get("loop") or "none"
         if loop not in LOOPS:
-            raise WeatherError("Unknown kind of loop.")
+            raise WeatherError("Unknown loop type.")
         if loop == "wms" and kind != "wms":
             raise WeatherError("Times from a map service are for a map service (WMS) source.")
         if loop == "rainviewer" and (kind != "xyz" or bare.hostname != "tilecache.rainviewer.com" or "time" not in fields):

@@ -100,7 +100,7 @@ class Board:
     def post(self, board, text, who, via="page", radio_id=None, node_id=None):
         board, text = self._board(board), " ".join(str(text or "").split())[:MAX_TEXT]
         if not text:
-            raise BoardError("Write something to post.")
+            raise BoardError("Enter a message to post.")
         if via != "page" and board not in self.conf()["boards"]:
             raise BoardError("There is no board named %s." % board)       # only people on the page start new boards
         now = time.time()

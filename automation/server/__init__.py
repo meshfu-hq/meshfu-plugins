@@ -23,8 +23,9 @@ What keeps this from becoming a nuisance on the air:
     airtime gate as automatic traffic;
   - while MeshFu is dark nothing is sent and nothing is notified.
 
-In a text, {node} is the name of the node concerned, {id} its identifier, {text} the message, {area} the area,
-{battery} the level, {value} the reading, {radio} the radio, {time} the time.
+A text may hold variables, {node} or <node>, from the one list every message MeshFu fills in uses (the core's
+services/variables.py; Help, Variables in messages): the node concerned, its message, this server and radio, the
+time. What the rule itself knows goes first: {node}, {id}, {text}, {area}, {battery} (the level), {value} (the reading).
 
 Other plugins (that list automation in their manifest's uses) may read the areas, add one, add rules made ready for
 them (the Safety plugin's cabin and vehicle watch), and send a notification to one of the outside addresses:
@@ -160,7 +161,7 @@ class Automation:
             raise AutomationError("Choose what the rule waits for and what it then does.")
         name = str(body.get("name") or "").strip()[:60]
         if not name:
-            raise AutomationError("Give the rule a name.")
+            raise AutomationError("Enter a rule name.")
         w = {"type": when["type"], "radio": str(when.get("radio") or "")[:20], "who": when.get("who") if when.get("who") in ("ours", "all") else "all"}
         if w["radio"] and not self._radio(w["radio"]):
             raise AutomationError("That radio no longer exists.")
@@ -225,7 +226,7 @@ class Automation:
             for n in (body["notify"] or [])[:MAX_NOTIFY]:
                 nid, name, url = str(n.get("id") or ""), str(n.get("name") or "").strip()[:40], str(n.get("url") or "").strip()
                 if not name:
-                    raise AutomationError("Give the notification address a name.")
+                    raise AutomationError("Enter a name for the notification address.")
                 if url:
                     if not re.match(r"^[a-z][a-z0-9+]{1,20}://\S+$", url) or len(url) > 600:
                         raise AutomationError("A notification address looks like service://... (see the Apprise list of services).")
@@ -403,8 +404,15 @@ class Automation:
         if now - self._fired.get(r["id"], 0) < max(MIN_REST_S, r["rest_s"]):
             return
         self._fired[r["id"]] = now
-        words = dict(facts, radio=radio_id or "", time=time.strftime("%H:%M"))
-        text = re.sub(r"\{(\w+)\}", lambda m: str(words.get(m.group(1), m.group(0))), r["then"]["text"])[:200]
+        words = {k: v for k, v in dict(facts, time=time.strftime("%H:%M")).items() if k != "ours" and v not in (None, "")}
+        template, mid = r["then"]["text"], (message or {}).get("id")
+        try:
+            # the one list of variables every message uses (Help, Variables in messages); what the rule itself knows goes first
+            text = self.ctx.fill(template, radio=radio_id or None, node=facts.get("id") or None, message=mid if isinstance(mid, int) else None, given=words)["text"][:200]
+        except Exception:
+            # a MeshFu without that list: the few this plugin always had
+            words["radio"] = radio_id or ""
+            text = re.sub(r"\{(\w+)\}", lambda m: str(words.get(m.group(1), m.group(0))), template)[:200]
         self._loop.call_soon_threadsafe(lambda: self._loop.create_task(self._do(r, radio_id, text, message)))
 
     def _note(self, rule, what):

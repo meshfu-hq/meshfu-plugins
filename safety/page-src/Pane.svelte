@@ -51,7 +51,7 @@
     if (await attempt(() => api(`/api/safety/timers/${t.id}/checkin`, 'POST', { code: inCode || undefined, ...(pos || {}) }))) { inCode = ''; say('Checked in.'); load() }
   }
   async function later(t: any, minutes: number) { if (await attempt(() => api(`/api/safety/timers/${t.id}/extend`, 'POST', { due: Math.max(t.due, Date.now() / 1000) + minutes * 60 }))) { say('Moved.'); load() } }
-  async function cancel(t: any) { if (confirm('Cancel this check-in? Nobody is told.') && (await attempt(() => api(`/api/safety/timers/${t.id}`, 'DELETE')))) { say('Cancelled.'); load() } }
+  async function cancel(t: any) { if (confirm('Cancel this check-in? Nobody is notified.') && (await attempt(() => api(`/api/safety/timers/${t.id}`, 'DELETE')))) { say('Cancelled.'); load() } }
 
   // ---- my settings
   let duress = $state(''), checkCode = $state('')
@@ -74,14 +74,14 @@
       {#if !v.circles.length}<p class="soft">No circles yet. An administrator makes circles of people (Household, Our street) under Setup; then you can tell them.</p>{/if}
       {#if asks.length}<div class="card ask"><p class="big1">{asks[0].drill ? 'Drill: are you OK?' : 'Are you OK?'}</p><p class="small soft">Answer with the buttons below.</p></div>{/if}
       <div class="card">
-        <h3>Tell people how you are</h3>
+        <h3>Share your status</h3>
         <div class="three">
           <button class="big ok" disabled={busy || !circle} onclick={() => press('ok')}>I'm OK</button>
           <button class="big help" disabled={busy || !circle} onclick={() => press('help')}>I need help</button>
           <button class="big pick" disabled={busy || !circle} onclick={() => press('pickup')}>Pick me up</button>
         </div>
         <div class="row wrap">
-          <label class="grow">Tell<select bind:value={circle}>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{:else}<option value="">No circle yet</option>{/each}</select></label>
+          <label class="grow">Notify<select bind:value={circle}>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{:else}<option value="">No circle yet</option>{/each}</select></label>
           <label class="grow">Note (optional)<input bind:value={note} maxlength="80" placeholder="for example: at the north gate" /></label>
         </div>
         {#if v.me.ask_code}<label>Your check-in code<input type="password" bind:value={code} autocomplete="off" inputmode="text" /></label>{/if}
@@ -114,7 +114,7 @@
               <label class="grow">Grace time<select bind:value={plan.grace_min}>{#each [0, 15, 30, 60, 120] as m}<option value={m}>{m ? `${m} minutes` : 'None'}</option>{/each}</select></label>
               <label class="grow">Remind my radio<select bind:value={plan.remind_min}><option value={0}>No reminder</option>{#each [15, 30, 60] as m}<option value={m}>{`${m} minutes before`}</option>{/each}</select></label>
             </div>
-            <label>Tell<select bind:value={plan.circle}>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
+            <label>Notify<select bind:value={plan.circle}>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
             <label class="tick"><input type="checkbox" bind:checked={plan.drill} /> This is a drill</label>
             <div class="row"><button class="primary">Set the check-in</button><button type="button" onclick={() => (plan = null)}>Cancel</button></div>
           </form>
@@ -124,14 +124,14 @@
       <div class="card">
         <h3>Your settings</h3>
         {#if v.me.person != null}<p class="small soft">{`You are ${v.me.person_name} in the contacts.`}</p>{:else}<p class="small soft">Your account is not linked to a contact yet. An administrator links it under Setup, so that your radio's position and answers count as yours.</p>{/if}
-        <label>Tell by default<Hint text="The circle of people told when you press I'm OK, I need help or Pick me up, and when you miss a check-in." /><select value={v.me.circle} onchange={(e) => saveMe({ circle: e.currentTarget.value })}><option value="">The first circle I am in</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
+        <label>Notify by default<Hint text="The circle of people told when you press I'm OK, I need help or Pick me up, and when you miss a check-in." /><select value={v.me.circle} onchange={(e) => saveMe({ circle: e.currentTarget.value })}><option value="">The first circle I am in</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
         <h4>Duress code</h4>
         <p class="small soft">A word, phrase or PIN that only you know. Put it in a message from your radio or from this page, or give it in place of your check-in code: everything looks as usual on your screen, while the people you choose are told quietly, with your position.</p>
         <p class="small">{v.me.has_duress ? 'Your duress code is set.' : 'No duress code set.'}</p>
         <div class="row wrap"><input class="grow" type="password" bind:value={duress} placeholder="New duress code" aria-label="New duress code" autocomplete="off" />
           <button onclick={async () => { if (await saveMe({ duress }, 'Duress code saved.')) duress = '' }} disabled={!duress}>Save</button>
           {#if v.me.has_duress}<button class="danger" onclick={() => saveMe({ duress: '' }, 'Duress code removed.')}>Remove</button>{/if}</div>
-        <label>Tell on duress<Hint text="Who is told quietly when your duress code is used. They get your position; nothing shows on your own screen." /><select value={v.me.duress_circle} onchange={(e) => saveMe({ duress_circle: e.currentTarget.value })}><option value="">The circle I tell by default</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
+        <label>Notify on duress<Hint text="Who is told quietly when your duress code is used. They get your position; nothing shows on your own screen." /><select value={v.me.duress_circle} onchange={(e) => saveMe({ duress_circle: e.currentTarget.value })}><option value="">My default circle</option>{#each v.circles as c (c.id)}<option value={c.id} translate="no">{c.name}</option>{/each}</select></label>
         <h4>Check-in code</h4>
         <p class="small soft">If you want, checking in and the buttons above ask for a code. Your duress code then works in its place.</p>
         <p class="small">{v.me.has_code ? 'Your check-in code is set.' : 'No check-in code set.'}</p>

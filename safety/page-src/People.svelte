@@ -43,7 +43,7 @@
 </script>
 
 <div class="card">
-  <div class="row head wrap"><h3 class="grow">How everyone is</h3>{#if rows.length}<SortPick s={board} />{/if}</div>
+  <div class="row head wrap"><h3 class="grow">Everyone's status</h3>{#if rows.length}<SortPick s={board} />{/if}</div>
   {#each board.sort(rows) as r (r.key)}
     <div class="line">
       <div class="row wrap"><span class="grow" translate="no">{r.name}</span><span class="st {r.state}">{STATE[r.state]}</span></div>

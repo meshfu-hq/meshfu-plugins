@@ -60,7 +60,7 @@
     let hash = ''
     try { hash = frame?.contentWindow?.location.hash || '' } catch { /* the planner is still loading */ }
     if (!/lonlats=[^&]*;/.test(decodeURIComponent(hash))) return say('Set at least a start and an end in the planner first.')
-    if (!name.trim()) return say('Give the route a name.')
+    if (!name.trim()) return say('Enter a route name.')
     busy = true
     const out = await attempt(() => api('/api/routes/from-planner', 'POST', { hash, name: name.trim(), id: asNew || !editing ? undefined : editing.id }))
     busy = false
