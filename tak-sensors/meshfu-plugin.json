@@ -1,0 +1,43 @@
+{
+  "manifest": 2,
+  "id": "tak-sensors",
+  "name": "Sensors to TAK",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99.1.3",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-sensors",
+  "about": "Shows the readings MeshFu collects (battery, temperature, humidity and more, from mesh nodes and wireless sensors) as sensor markers on the maps of the TAK devices connected to this server",
+  "icon": "📟",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-sensors"
+  ],
+  "requires": [
+    "metrics:read",
+    "nodes:read",
+    "tak:write"
+  ],
+  "optional": [
+    {
+      "scope": "positions:read@all?precision=exact",
+      "why": "place each sensor's marker at its node's reported position (without this, only sensors you place by hand are shown)"
+    },
+    {
+      "scope": "radios:read",
+      "why": "name the radios in the settings, the list and the markers (without this, their IDs are used)"
+    }
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}
