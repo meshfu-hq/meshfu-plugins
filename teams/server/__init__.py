@@ -57,6 +57,14 @@ def setup(ctx):
     ctx.overlay("teams", "Teams (status board)", "live", shapes=lambda view: tm.unit_layer(view), color="#2563eb")
     ctx.overlay("triage", "Triage tags (tag and color only)", "live", shapes=lambda view: tm.triage_layer(view), color="#dc2626")
 
+    # ---- for other plugins (one that lists this one in its manifest's uses or depends): reading the patients and the
+    # forms, and adding a patient. A patient is only ever added: no service changes or removes one that is listed.
+    ctx.offer("patients", lambda: tm.offered_patients())
+    ctx.offer("patient_add", lambda tag, color, lat=None, lon=None, where="", dest="", note="", by="", via="":
+              tm.offered_patient_add(tag, color, lat, lon, where, dest, note, by, via))
+    ctx.offer("forms", lambda: tm.offered_forms())
+    ctx.offer("form", lambda id, tz=0: tm.offered_form(id, tz))
+
     def go(fn):
         try:
             return fn()

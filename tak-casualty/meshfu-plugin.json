@@ -1,0 +1,41 @@
+{
+  "manifest": 2,
+  "id": "tak-casualty",
+  "name": "Casualty and ICS to TAK",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99.1.3",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-casualty",
+  "about": "Keeps the casualty reports that TAK devices send, shows the patients of Teams and incidents on the TAK devices' maps, and shares ICS forms with them as files",
+  "icon": "🚑",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-casualty"
+  ],
+  "requires": [
+    "tak:read",
+    "tak:write"
+  ],
+  "optional": [
+    {
+      "scope": "places:read",
+      "why": "name the place of a casualty report in the list, from this server's own place names (without this, only its coordinates are shown)"
+    }
+  ],
+  "uses": [
+    "teams"
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}

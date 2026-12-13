@@ -231,3 +231,98 @@ def rows_from_handhelds(lst):
                               "rx": "%.4f %s" % (rx, width), "rx_tone": rx_tone, "tx": "" if tx is None else "%.4f %s" % (tx, width),
                               "tx_tone": tx_tone, "remarks": "; ".join(x for x in (remarks, r.get("Comment") or "") if x)[:120]}))
     return out
+
+
+# ---- the forms as sheets, for another plugin to make a file of (offered as the service teams.form)
+# A sheet is FEMA's form in plain values: {"kind", "title", "name", "landscape", "footer", "zone", "parts"}. A part is
+# a box, {"label", "value", "lines"} (lines: the room an empty box keeps), or a table, {"label", "columns": [[heading,
+# relative width], ...], "rows": [[cell, ...], ...]}. Box numbers and headings are FEMA's, in English as FEMA prints
+# them (the same as the page prints: page-src/print.ts).
+SHEET_LOG_MOST = 1500                                 # the newest lines of a long activity log
+
+
+def zone_name(tz):
+    """Minutes east of UTC -> "UTC", "UTC-05:00", "UTC+05:30"."""
+    tz = int(tz or 0)
+    return "UTC" if not tz else "UTC%s%02d:%02d" % ("+" if tz > 0 else "-", abs(tz) // 60, abs(tz) % 60)
+
+
+def _when(t, tz):
+    """Seconds since 1970 -> (date, time) on a clock tz minutes east of UTC: ("2026-12-11", "0600"); empty when not known."""
+    import time
+    if not t:
+        return "", ""
+    g = time.gmtime(float(t) + int(tz or 0) * 60)
+    return time.strftime("%Y-%m-%d", g), time.strftime("%H%M", g)
+
+
+def _period(text):
+    """An operational period as typed in a date and time box ("2026-12-11T06:00") -> (date, time)."""
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})(?:T(\d{2}):(\d{2}))?", str(text or ""))
+    return (m.group(1), (m.group(2) + m.group(3)) if m.group(2) else "") if m else (str(text or ""), "")
+
+
+def _period_box(n, incident):
+    df, tf = _period(incident.get("period_from"))
+    dt, tt = _period(incident.get("period_to"))
+    return {"label": "%d. Operational Period:" % n, "value": "Date From: %s   Date To: %s\nTime From: %s   Time To: %s" % (df, dt, tf, tt)}
+
+
+def sheet_205(incident, now, tz=0):
+    """ICS 205, the incident's radio plan."""
+    p = incident.get("plan") or {}
+    rows = [[str(r.get(k) if r.get(k) is not None else "") for k in ROW_KEYS] for r in (p.get("rows") or [])[:80] if isinstance(r, dict)]
+    by = "Name: %s%s      Signature: ____________________" % (p.get("prepared_by") or "", (" (%s)" % p["prepared_position"]) if p.get("prepared_position") else "")
+    return {"kind": "ICS 205", "title": "INCIDENT RADIO COMMUNICATIONS PLAN (ICS 205)", "name": "ICS 205 %s" % (incident.get("name") or ""), "landscape": True,
+            "footer": "ICS 205", "zone": zone_name(tz), "parts": [
+                {"label": "1. Incident Name:", "value": incident.get("name") or ""},
+                {"label": "2. Date/Time Prepared:", "value": "Date: %s   Time: %s" % _when(now, tz)},
+                _period_box(3, incident),
+                {"label": "4. Basic Radio Channel Use:", "columns": [["Zone Grp.", 9], ["Ch #", 5], ["Function", 9], ["Channel Name/Trunked Radio System Talkgroup", 16], ["Assignment", 10],
+                                                                    ["RX Freq N or W", 9], ["RX Tone/NAC", 7], ["TX Freq N or W", 9], ["TX Tone/NAC", 7], ["Mode (A, D, or M)", 6], ["Remarks", 13]],
+                 "rows": rows},
+                {"label": "5. Special Instructions:", "value": str(p.get("special") or ""), "lines": 4},
+                {"label": "6. Prepared by (Communications Unit Leader):", "value": by}]}
+
+
+def sheet_213(form, incident_name, tz=0):
+    """ICS 213, one general message (a row of the forms table) with its reply."""
+    import json
+    try:
+        a = json.loads(form.get("approved") or "{}") if isinstance(form.get("approved"), str) else (form.get("approved") or {})
+    except ValueError:
+        a = {}
+    date, clock = _when(form.get("sent") or form.get("t"), tz)
+    replied = "%s %s" % _when(form.get("reply_t"), tz) if form.get("reply_t") else ""
+    how = ", received over the mesh" if form.get("dir") == "in" else ", sent over the mesh" if form.get("sent") else ""
+    number = form.get("number") or 0
+    words = " ".join(str(form.get("subject") or "").split())[:40]
+    return {"kind": "ICS 213", "title": "GENERAL MESSAGE (ICS 213)", "name": ("ICS 213 #%d %s" % (number, words)).strip(), "landscape": False,
+            "footer": "ICS 213 #%d%s" % (number, how), "zone": zone_name(tz), "parts": [
+                {"label": "1. Incident Name (Optional):", "value": incident_name or ""},
+                {"label": "2. To (Name and Position):", "value": form.get("to_") or ""},
+                {"label": "3. From (Name and Position):", "value": form.get("from_") or form.get("node_name") or ""},
+                {"label": "4. Subject:", "value": form.get("subject") or ""},
+                {"label": "5. Date:", "value": date},
+                {"label": "6. Time:", "value": clock},
+                {"label": "7. Message:", "value": str(form.get("message") or ""), "lines": 10},
+                {"label": "8. Approved by:", "value": "Name: %s      Signature: ____________________      Position/Title: %s" % (a.get("name") or "", a.get("position") or "")},
+                {"label": "9. Reply:", "value": str(form.get("reply") or ""), "lines": 5},
+                {"label": "10. Replied by:", "value": "Name: %s      Position/Title: ______________      Signature: ______________      Date/Time: %s" % (form.get("reply_by") or "", replied)}]}
+
+
+def sheet_214(incident, log, tz=0):
+    """ICS 214, the incident's activity log (its newest SHEET_LOG_MOST lines)."""
+    h = incident.get("header") or {}
+    res = [[str(r.get(k) or "") for k in ("name", "position", "agency")] for r in (h.get("resources") or [])[:40] if isinstance(r, dict)]
+    lines = [["%s %s" % _when(e.get("t"), tz), "%s%s" % (e.get("text") or "", (" (%s)" % e["who"]) if e.get("who") else "")] for e in list(log)[-SHEET_LOG_MOST:]]
+    return {"kind": "ICS 214", "title": "ACTIVITY LOG (ICS 214)", "name": "ICS 214 %s" % (incident.get("name") or ""), "landscape": False,
+            "footer": "ICS 214", "zone": zone_name(tz), "parts": [
+                {"label": "1. Incident Name:", "value": incident.get("name") or ""},
+                _period_box(2, incident),
+                {"label": "3. Name:", "value": h.get("name") or ""},
+                {"label": "4. ICS Position:", "value": h.get("position") or ""},
+                {"label": "5. Home Agency (and Unit):", "value": h.get("agency") or ""},
+                {"label": "6. Resources Assigned:", "columns": [["Name", 34], ["ICS Position", 33], ["Home Agency (and Unit)", 33]], "rows": res},
+                {"label": "7. Activity Log:", "columns": [["Date/Time", 22], ["Notable Activities", 78]], "rows": lines},
+                {"label": "8. Prepared by:", "value": "Name: %s      Position/Title: %s      Signature: ____________________" % (h.get("prepared_by") or "", h.get("prepared_position") or "")}]}

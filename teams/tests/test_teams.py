@@ -280,3 +280,86 @@ def test_a_send_that_stops_partway_goes_on_with_the_rest(tmp_path, monkeypatch):
         assert len(sent) == n and len(set(sent)) == n and tm.form(f["id"])["state"] == "sent"     # each part once
     finally:
         c.__exit__(None, None, None)
+
+
+# ---- what other plugins are offered (ctx.offer): reading the patients and the forms, and adding a patient
+def offered(c, name):
+    return c.app.state.phost.services[("teams", name)]
+
+
+def test_other_plugins_read_the_patients_and_only_ever_add_one(tmp_path):
+    c, tm = start(tmp_path)
+    try:
+        patients, add = offered(c, "patients"), offered(c, "patient_add")
+        assert patients() == {"incident": None, "patients": []}
+        assert add(tag="K1", color="red", via="tak-casualty") == {"ok": False, "error": "Start an incident first."}
+        i = c.post("/api/teams/incidents", json={"name": "River flood"}, headers=H).json()
+        mine = c.post("/api/teams/patients", json={"tag": "a1", "color": "red", "where": "Bridge", "note": "adult, leg"}, headers=H).json()
+        # a tag a person entered: refused, and the row stays exactly as it was
+        out = add(tag="a1", color="green", lat=44.5, lon=-72.5, where="Elsewhere", note="other words", by="TAK device Alpha", via="tak-casualty")
+        assert out == {"ok": False, "error": "Tag A1 is on the list already."} and tm.patient(mine["id"]) == mine
+        # a new tag: one new row, with who added it and how
+        out = add(tag="k1", color="Yellow", lat=44.5, lon=-72.5, where="North lot", note="from a report", by="TAK device Alpha", via="tak-casualty")
+        assert out["ok"] and out["incident"] == i["id"]
+        p = out["patient"]
+        assert (p["tag"], p["color"], p["lat"], p["lon"], p["where"], p["note"], p["via"], p["by"], p["dest"]) == ("K1", "yellow", 44.5, -72.5, "North lot", "from a report", "tak-casualty", "TAK device Alpha", "")
+        # the same tag again, also from the plugin that added it: refused, nothing changed
+        assert add(tag="K1", color="red", via="tak-casualty")["ok"] is False and tm.patient(p["id"])["color"] == "yellow" and tm.patient(p["id"])["changed"] == p["changed"]
+        for bad in ({"via": ""}, {"via": "page"}, {"via": "mesh"}, {"via": "Two Words"}, {"color": "purple"}, {"tag": "no good"}, {"lat": 91, "lon": 0}, {"lat": "x", "lon": "y"}):
+            assert add(**dict({"tag": "K2", "color": "red", "via": "tak-casualty"}, **bad))["ok"] is False
+        got = patients()
+        assert got["incident"] == {"id": i["id"], "name": "River flood"} and [(x["tag"], x["color"], x["via"]) for x in got["patients"]] == [("A1", "red", "page"), ("K1", "yellow", "tak-casualty")]
+        assert got["patients"][0]["note"] == "adult, leg" and got["patients"][0]["where"] == "Bridge" and got["patients"][1]["id"] == p["id"]
+        # the page and the mesh work as before, also on a row a plugin added
+        assert [x["tag"] for x in c.get("/api/teams", headers=H).json()["patients"]] == ["A1", "K1"]
+        assert c.put("/api/teams/patients/%d" % p["id"], json={"color": "green"}, headers=H).json()["color"] == "green"
+        texts = [x["text"] for x in tm.log(i["id"])]
+        assert texts.count("A patient was listed") == 2 and not [t for t in texts if "K1" in t or "North lot" in t]       # the log never has the tag or the place
+        assert next(x for x in tm.log(i["id"]) if x["who"] == "TAK device Alpha")["text"] == "A patient was listed"
+        c.post("/api/teams/incidents/%d/close" % i["id"], headers=H)
+        assert patients() == {"incident": None, "patients": []} and add(tag="K3", color="red", via="tak-casualty")["ok"] is False
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_other_plugins_read_the_forms_as_sheets(tmp_path):
+    c, tm = start(tmp_path)
+    try:
+        forms, form = offered(c, "forms"), offered(c, "form")
+        assert forms() == {"incident": None, "forms": []} and form(id="214") is None
+        i = c.post("/api/teams/incidents", json={"name": "River flood", "period_from": "2026-12-11T06:00", "period_to": "2026-12-11T18:00"}, headers=H).json()
+        f = c.post("/api/teams/forms", json={"to": "Ops", "from": "Div A", "subject": "Water", "message": "Need 20 cases\nat staging", "approved": {"name": "Kim", "position": "Lead"}}, headers=H).json()
+        c.put("/api/teams/incidents/%d" % i["id"], json={"plan": {"rows": [{"zone": "Mesh", "ch": 0, "name": "LongFast", "mode": "D", "remarks": "Meshtastic, open"}], "special": "Net at :00", "prepared_by": "Lee"},
+                                                       "header": {"name": "Kim", "position": "Comms", "agency": "County", "resources": [{"name": "Lee", "position": "Runner"}]}}, headers=H)
+        c.post("/api/teams/patients", json={"tag": "A1", "color": "red", "where": "Bridge"}, headers=H)
+        c.post("/api/teams/log", json={"text": "Briefing done"}, headers=H)
+        got = forms()
+        assert got["incident"] == {"id": i["id"], "name": "River flood", "closed": False}
+        assert [(x["id"], x["kind"], x["title"], x["count"], x["state"]) for x in got["forms"]] == [("205", "ICS 205", "Incident Radio Communications Plan", 1, ""), ("214", "ICS 214", "Activity Log", 3, ""),
+                                                                                                  ("213-%d" % f["id"], "ICS 213", "#1 Water", None, "draft")]
+        # ICS 213: FEMA's boxes, the date and time on the clock asked for
+        s = form(id="213-%d" % f["id"], tz=-300)
+        box = {p["label"]: p.get("value") for p in s["parts"]}
+        assert (s["kind"], s["title"], s["name"], s["landscape"], s["footer"], s["zone"]) == ("ICS 213", "GENERAL MESSAGE (ICS 213)", "ICS 213 #1 Water", False, "ICS 213 #1", "UTC-05:00")
+        assert box["1. Incident Name (Optional):"] == "River flood" and box["2. To (Name and Position):"] == "Ops" and box["3. From (Name and Position):"] == "Div A" and box["4. Subject:"] == "Water"
+        assert box["7. Message:"] == "Need 20 cases\nat staging" and "Name: Kim" in box["8. Approved by:"] and "Position/Title: Lead" in box["8. Approved by:"] and box["9. Reply:"] == ""
+        assert (box["5. Date:"], box["6. Time:"]) == F._when(f["t"], -300) and F._when(86400 + 3600, -300) == ("1970-01-01", "2000") and F._when(None, 0) == ("", "")
+        assert [F.zone_name(z) for z in (0, -300, 330, 840)] == ["UTC", "UTC-05:00", "UTC+05:30", "UTC+14:00"]
+        # ICS 205: the radio plan as a table
+        s = form(id="205")
+        table = next(p for p in s["parts"] if "columns" in p)
+        assert s["landscape"] and s["zone"] == "UTC" and len(table["columns"]) == 11 and table["columns"][3][0] == "Channel Name/Trunked Radio System Talkgroup"
+        assert table["rows"] == [["Mesh", "0", "", "LongFast", "", "", "", "", "", "D", "Meshtastic, open"]]
+        assert next(p for p in s["parts"] if p["label"] == "3. Operational Period:")["value"] == "Date From: 2026-12-11   Date To: 2026-12-11\nTime From: 0600   Time To: 1800"
+        assert next(p for p in s["parts"] if p["label"] == "5. Special Instructions:")["value"] == "Net at :00" and "Name: Lee" in s["parts"][-1]["value"]
+        # ICS 214: the log, which never has a patient's tag or place
+        s = form(id="214", tz="not a number")
+        tables = [p for p in s["parts"] if "columns" in p]
+        assert tables[0]["rows"] == [["Lee", "Runner", ""]] and [r[1] for r in tables[1]["rows"]] == ["Incident started: River flood (api)", "A patient was listed (api)", "Briefing done (api)"]
+        assert not [r for r in tables[1]["rows"] if "A1" in r[1] or "Bridge" in r[1]] and next(p for p in s["parts"] if p["label"] == "3. Name:")["value"] == "Kim"
+        assert form(id="999") is None and form(id="213-9999") is None and form(id="213-x") is None and form(id=None) is None
+        # after the close the newest incident's forms can still be read
+        c.post("/api/teams/incidents/%d/close" % i["id"], headers=H)
+        assert forms()["incident"]["closed"] is True and len(forms()["forms"]) == 3 and form(id="214")["parts"][-2]["rows"][-1][1].startswith("Incident closed")
+    finally:
+        c.__exit__(None, None, None)

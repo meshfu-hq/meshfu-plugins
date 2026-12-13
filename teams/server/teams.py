@@ -626,3 +626,82 @@ class Teams:
                                  "color": colors[p["color"]], "kind": "triage"}}
                  for p in self.patients(i["id"]) if p["lat"] is not None]
         return {"type": "FeatureCollection", "features": feats}
+
+    # ---- for other plugins (offered in __init__.py as teams.patients, teams.patient_add, teams.forms and teams.form):
+    # reading, and adding one patient. Nothing here changes or removes a row that is on a list already. Patient
+    # records are private (operators only, on the page): a plugin that reads them answers for whom it shows them to.
+    def offered_patients(self):
+        """The open incident's patient list: {"incident": {"id", "name"} or None, "patients": [{"id", "tag", "color",
+        "lat", "lon", "where", "dest", "note", "t", "changed", "via", "by"}]}. via: how the patient came to be listed
+        ("page": entered here by a person, "mesh": heard over the mesh, else the word the plugin that added it gave)."""
+        i = self.current()
+        if not i:
+            return {"incident": None, "patients": []}
+        return {"incident": {"id": i["id"], "name": i["name"]},
+                "patients": [{"id": p["id"], "tag": p["tag"], "color": p["color"], "lat": p["lat"], "lon": p["lon"], "where": p["where_"] or "", "dest": p["dest"] or "",
+                              "note": p["note"] or "", "t": p["t"], "changed": p["changed"], "via": p["via"] or "", "by": p["by"] or ""} for p in self.patients(i["id"])]}
+
+    def offered_patient_add(self, tag, color, lat=None, lon=None, where="", dest="", note="", by="", via=""):
+        """Add one patient to the open incident's list: only ever a new row. A tag that is on the list already is
+        refused, whoever listed it, so nothing a person entered is changed through here. via: one word for the plugin
+        that adds it (kept with the row; never "page" or "mesh", which are this plugin's own). Returns {"ok": True,
+        "incident": id, "patient": {...}} or {"ok": False, "error": words}."""
+        import re
+        via = str(via or "")
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", via) or via in ("page", "mesh"):
+            return {"ok": False, "error": "Say which plugin adds the patient (via: one lower-case word)."}
+        try:
+            with self.lock:                               # the check and the new row in one step
+                i = self._need_current()
+                tag = str(tag or "").strip().upper()
+                if F.TAG_RE.match(tag) and self._one("SELECT id FROM patients WHERE incident_id=? AND tag=?", (i["id"], tag)):
+                    raise TeamsError("Tag %s is on the list already." % tag)
+                body = {"tag": tag, "color": color, "lat": lat, "lon": lon, "where": where, "dest": dest, "note": note}
+                p = self._save_patient(body, _text(by, 60) or via, None, via)
+        except (TeamsError, F.FormError) as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "incident": i["id"],
+                "patient": {"id": p["id"], "tag": p["tag"], "color": p["color"], "lat": p["lat"], "lon": p["lon"], "where": p["where_"] or "", "dest": p["dest"] or "",
+                            "note": p["note"] or "", "t": p["t"], "changed": p["changed"], "via": p["via"] or "", "by": p["by"] or ""}}
+
+    def _sheet_incident(self):
+        """The incident whose forms are offered: the open one, else the newest."""
+        i = self.current() or self._one("SELECT * FROM incidents ORDER BY id DESC LIMIT 1")
+        return self.incident(i["id"]) if i else None
+
+    def offered_forms(self):
+        """The forms of the open incident (of the newest one when none is open) that teams.form gives: {"incident":
+        {"id", "name", "closed"} or None, "forms": [{"id", "kind", "title", "t", "count", "state"}]}. The ICS 205 radio
+        plan (count: its channels) and the ICS 214 activity log (count: its lines) are one each; every ICS 213 message
+        is a form of its own (state: received, sent or draft)."""
+        i = self._sheet_incident()
+        if not i:
+            return {"incident": None, "forms": []}
+        log = self._one("SELECT COUNT(*) AS n, MAX(t) AS t FROM log WHERE incident_id=?", (i["id"],))
+        rows = len((i["plan"] or {}).get("rows") or [])
+        out = [{"id": "205", "kind": "ICS 205", "title": "Incident Radio Communications Plan", "t": None, "count": rows, "state": ""},
+               {"id": "214", "kind": "ICS 214", "title": "Activity Log", "t": log["t"], "count": log["n"] or 0, "state": ""}]
+        for f in self._all("SELECT id, dir, number, t, sent, subject, message, state FROM forms WHERE incident_id=? ORDER BY t DESC, id DESC LIMIT 500", (i["id"],)):
+            out.append({"id": "213-%d" % f["id"], "kind": "ICS 213", "title": ("#%d %s" % (f["number"] or 0, f["subject"] or _text(f["message"], 40))).strip(),
+                        "t": f["sent"] or f["t"], "count": None, "state": "received" if f["dir"] == "in" else "sent" if f["sent"] else "draft"})
+        return {"incident": {"id": i["id"], "name": i["name"], "closed": bool(i["closed"])}, "forms": out}
+
+    def offered_form(self, id, tz=0):
+        """One of those forms as a sheet (forms.py: FEMA's boxes and tables in plain values), for a plugin that makes a
+        file of it. tz: minutes east of UTC of the clock its times are written on. None when there is no such form."""
+        i = self._sheet_incident()
+        try:
+            tz = max(-840, min(840, int(tz or 0)))
+        except (TypeError, ValueError):
+            tz = 0
+        fid = str(id or "")
+        if not i:
+            return None
+        if fid == "205":
+            return F.sheet_205(i, time.time(), tz)
+        if fid == "214":
+            return F.sheet_214(i, self.log(i["id"]), tz)
+        if fid.startswith("213-") and fid[4:].isdigit():
+            f = self._one("SELECT * FROM forms WHERE id=? AND incident_id=?", (int(fid[4:]), i["id"]))
+            return F.sheet_213(f, i["name"], tz) if f else None
+        return None
