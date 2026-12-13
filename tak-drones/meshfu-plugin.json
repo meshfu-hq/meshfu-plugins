@@ -1,0 +1,38 @@
+{
+  "manifest": 2,
+  "id": "tak-drones",
+  "name": "Drones",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99.1.3",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-drones",
+  "about": "Shows drones heard nearby by their Remote ID, and your own vehicle from its MAVLink telemetry, on the maps of the TAK devices connected to this server. One named pilot can send a few commands to that vehicle; control works only over the vehicle's own direct link, never over a mesh radio. Written without access to a vehicle",
+  "icon": "🚁",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-drones"
+  ],
+  "requires": [
+    "tak:write"
+  ],
+  "optional": [
+    {
+      "scope": "network:connect@local",
+      "why": "connect to your vehicle's telemetry at the one address you enter (this machine or your local network only)"
+    },
+    {
+      "scope": "web:public",
+      "why": "let a Remote ID receiver, which is not signed in, post what it hears, with the key you make on the page"
+    }
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false
+}
