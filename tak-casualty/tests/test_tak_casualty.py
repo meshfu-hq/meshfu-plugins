@@ -100,7 +100,10 @@ def free_port():
 
 
 # ---- MeshFu with the plugin enabled
-def start(path, teams=True, tak_port=None, files_port=None, optional=()):
+PATIENTS = ("patients:read", "patients:write")
+
+
+def start(path, teams=True, tak_port=None, files_port=None, optional=PATIENTS):
     c = TestClient(create_app(Config(data_dir=str(path), demo=True, token="tok")))
     c.__enter__()
     try:
@@ -561,7 +564,7 @@ def test_without_teams_the_plugin_keeps_its_own_list(tmp_path):
 
 
 def test_a_place_is_named_only_with_the_permission(tmp_path):
-    c = start(tmp_path, teams=False, optional=["places:read"])
+    c = start(tmp_path, teams=False, optional=["places:read", *PATIENTS])
     try:
         put(c, **{"in": True})
         asked = []
@@ -836,3 +839,16 @@ def test_settings_are_checked_and_reports_and_patients_are_for_operators(server)
     assert server.put("/api/plugins/v2/" + PID, json={"enabled": False}, headers=H).json()["enabled"] is False
     assert things(server) == {} and b'<link uid="%sp%d"' % (MINE.encode(), p["id"]) in b"".join(a.read()) and server.get("/api/tak-casualty", headers=H).status_code == 404
     a.close()
+
+
+def test_without_the_patients_permission_teams_gives_nothing(tmp_path):
+    """Teams' patients and forms are sensitive: MeshFu lets only a plugin that holds the patients permission itself
+    read them or add a patient. Without it this plugin keeps its own list and Teams is not reached."""
+    c = start(tmp_path, optional=[])
+    try:
+        with pytest.raises(Exception):
+            c.app.state.phost.ctxs[PID].use("teams.patients")
+        assert c.cas._teams("patients") is None and c.cas._teams("patient_add", tag="T1", color="red", via="tak-casualty") is None
+        assert c.tm.patients(c.tm.current()["id"]) == [] if c.tm.current() else True
+    finally:
+        c.__exit__(None, None, None)

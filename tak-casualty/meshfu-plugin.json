@@ -25,6 +25,14 @@
   ],
   "optional": [
     {
+      "scope": "patients:read",
+      "why": "read the patients and the incident forms Teams keeps, to show patients on the TAK maps and share forms (without this, only the plugin's own list is used)"
+    },
+    {
+      "scope": "patients:write",
+      "why": "add a patient to Teams' list for each casualty a TAK report counts (nothing already on the list is changed)"
+    },
+    {
       "scope": "places:read",
       "why": "name the place of a casualty report in the list, from this server's own place names (without this, only its coordinates are shown)"
     }

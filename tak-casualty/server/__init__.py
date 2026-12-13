@@ -509,8 +509,12 @@ class Casualty:
         now, c = now or time.time(), self.conf()
         staff = role in ("admin", "operator")
         teams, dark = self.teams_on(), bool(self.ctx.dark())
+        try:
+            mine = {str(g).partition("?")[0] for g in self.ctx.granted()}
+        except Exception:
+            mine = set()
         counts = {r["state"]: r["n"] for r in self._all("SELECT state, COUNT(*) AS n FROM reports GROUP BY state")}
-        out = {"conf": c, "staff": staff, "dark": dark, "teams": teams, "counts": {"open": counts.get("open", 0), "closed": counts.get("closed", 0)},
+        out = {"conf": c, "staff": staff, "dark": dark, "teams": teams, "patients_read": "patients:read" in mine, "patients_write": "patients:write" in mine, "counts": {"open": counts.get("open", 0), "closed": counts.get("closed", 0)},
                "shown": len(self.shown), "out_at": self.out_at, "out_note": self.out_note, "in_note": self.in_note, "most": MOST_REPORTS,
                "stale_min": STALE_S // 60, "keep_days": KEEP_FILES_S // 86400, "per_report": MOST_PER_REPORT, "most_added": MOST_ADDED,
                "reports": [], "patients": [], "why": "", "incident": None, "forms": {"incident": None, "list": []}, "files": self.files()}

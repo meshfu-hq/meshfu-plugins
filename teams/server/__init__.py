@@ -59,11 +59,12 @@ def setup(ctx):
 
     # ---- for other plugins (one that lists this one in its manifest's uses or depends): reading the patients and the
     # forms, and adding a patient. A patient is only ever added: no service changes or removes one that is listed.
-    ctx.offer("patients", lambda: tm.offered_patients())
+    # patients and incident forms are sensitive: MeshFu lets only a plugin that holds the permission itself use these
+    ctx.offer("patients", lambda: tm.offered_patients(), needs="patients:read")
     ctx.offer("patient_add", lambda tag, color, lat=None, lon=None, where="", dest="", note="", by="", via="":
-              tm.offered_patient_add(tag, color, lat, lon, where, dest, note, by, via))
-    ctx.offer("forms", lambda: tm.offered_forms())
-    ctx.offer("form", lambda id, tz=0: tm.offered_form(id, tz))
+              tm.offered_patient_add(tag, color, lat, lon, where, dest, note, by, via), needs="patients:write")
+    ctx.offer("forms", lambda: tm.offered_forms(), needs="patients:read")
+    ctx.offer("form", lambda id, tz=0: tm.offered_form(id, tz), needs="patients:read")
 
     def go(fn):
         try:

@@ -139,7 +139,9 @@
   {#if !v || !f}<p class="soft">Loading…</p>
   {:else}
     {#if v.dark}<p class="note">MeshFu is dark: no patient markers are shown and no forms are shared.</p>{/if}
-    {#if !v.teams}<p class="note">Teams and incidents is not enabled. Casualty reports from TAK devices are still listed here. Patients on the TAK maps and ICS forms need Teams and incidents.</p>{/if}
+    {#if !v.teams}<p class="note">Teams and incidents is not enabled. Casualty reports from TAK devices are still listed here. Patients on the TAK maps and ICS forms need Teams and incidents.</p>
+    {:else if !v.patients_read}<p class="note">Reading Teams' patients and forms is not allowed yet. An administrator allows it in the Plugin manager (Casualty and ICS to TAK, Permissions).</p>
+    {:else if !v.patients_write && v.conf.to_teams}<p class="note">Adding patients to Teams' list is not allowed yet. An administrator allows it in the Plugin manager (Casualty and ICS to TAK, Permissions).</p>{/if}
 
     <div class="card">
       <h3>Settings</h3>
