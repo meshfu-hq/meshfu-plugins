@@ -1,0 +1,51 @@
+{
+  "manifest": 2,
+  "id": "tak-contacts",
+  "name": "Contacts beyond the mesh",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-contacts",
+  "about": "Puts people who are not on TAK into the TAK apps' contact lists: a mesh node, a phone reached by SMS, an email address. A TAK user writes to one like to any other contact, and the answer comes back into that chat",
+  "icon": "📇",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-contacts"
+  ],
+  "requires": [
+    "radios:read",
+    "tak:read",
+    "tak:write"
+  ],
+  "optional": [
+    {
+      "scope": "messages:send?rate=lora:60/h,hf:12/h,ip:120/h,other:60/h",
+      "why": "send what TAK users write to the contacts"
+    },
+    {
+      "scope": "messages:read",
+      "why": "pass the contacts' answers back to TAK users"
+    },
+    {
+      "scope": "nodes:read",
+      "why": "list who was heard on each radio when you add a contact"
+    },
+    {
+      "scope": "positions:read@all?precision=exact",
+      "why": "show mesh node contacts at their position on TAK maps"
+    }
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}
