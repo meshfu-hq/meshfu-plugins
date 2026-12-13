@@ -71,7 +71,7 @@ def unpack(data, most=MOST_RAW):
     else:
         raw = data
     if side_of(len(raw)) is None:
-        raise HeightsError("That is not an elevation square this plugin takes: an .hgt file of 3601 by 3601 heights (1 arc second) or 1201 by 1201 (3 arc seconds).")
+        raise HeightsError("This plugin does not take that elevation file. It takes an .hgt file of 3601 by 3601 heights (1 arc second) or 1201 by 1201 (3 arc seconds).")
     return raw
 
 
@@ -79,7 +79,7 @@ def grid_from(raw):
     """(heights as an array of signed 16-bit numbers in this machine's order, heights along an edge)."""
     side = side_of(len(raw))
     if side is None:
-        raise HeightsError("That is not an elevation square.")
+        raise HeightsError("That is not an elevation file.")
     grid = array("h")
     grid.frombytes(raw)
     if sys.byteorder == "little":

@@ -66,7 +66,7 @@ def read_png(data):
         raise OverlayError("The coverage picture is damaged.")
     width, height, depth, color, _, _, lace = head
     if depth != 8 or color != 6 or lace != 0:
-        raise OverlayError("The coverage picture is not in the form the Coverage plugin writes.")
+        raise OverlayError("The coverage picture is not in the form the Coverage estimate plugin writes.")
     if width < 1 or height < 1 or width * height > MOST_PIXELS:
         raise OverlayError("The coverage picture is too large (%d by %d)." % (width, height))
     stride = width * 4
@@ -370,7 +370,9 @@ def legend_lines(result, nodes, levels, whole=True):
         lines.append("Assumed for each node (antenna height above the ground, transmit power, antenna gain):")
         lines += ["%s: %s m, %s dBm, %s dBi%s." % (n["name"], number(n["height_m"]), number(n["power_dbm"]), number(n["gain_dbi"]), "" if n.get("known_hw") else " (hardware not known: typical figures)")
                   for n in nodes[:MOST_LISTED]]
-        if len(nodes) > MOST_LISTED:
+        if len(nodes) == MOST_LISTED + 1:
+            lines.append("And 1 more node.")
+        elif len(nodes) > MOST_LISTED:
             lines.append("And %d more nodes." % (len(nodes) - MOST_LISTED))
         if higher:
             lines.append(higher.strip())
@@ -380,7 +382,8 @@ def legend_lines(result, nodes, levels, whole=True):
             lines.append("The position of %s is approximate (within about %d m), as the node reports it." % (n["name"], n["approximate"]))
     flat = int(result.get("no_terrain") or 0)
     if flat:
-        lines.append("No elevation data for this node: flat land was assumed." if one else "No elevation data for %d of the nodes: flat land was assumed around them." % flat)
+        lines.append("No elevation data for this node: flat land was assumed." if one else "No elevation data for 1 of the nodes: flat land was assumed around it." if flat == 1
+                     else "No elevation data for %d of the nodes: flat land was assumed around them." % flat)
     lines.append("Estimated out to %s km from %s." % (number(result["range_km"]), "the node" if one else "each node"))
     if not whole:
         lines.append("The frame is the stretch of map the estimate was made for: the signal may reach beyond it.")
@@ -458,7 +461,7 @@ def build(result, nodes, picture, uid, whole=True):
         raise OverlayError("The estimate comes without its list of colors.")
     bounds = [float(b) for b in result["bounds"]]
     if not (-180 <= bounds[0] < bounds[2] <= 180 and -90 <= bounds[1] < bounds[3] <= 90):
-        raise OverlayError("The estimate's bounds are not a stretch of map.")
+        raise OverlayError("The estimate's bounds are not valid map coordinates.")
     width, height, rows = read_png(picture)
     traced = trace(width, height, rows, [rgb(lv["color"]) for lv in levels], int(result.get("edge_alpha") or 1))
     shapes = [(lv, place(ring, bounds, width, height, traced["block"])) for lv, ring in traced["areas"]]
@@ -471,7 +474,7 @@ def build(result, nodes, picture, uid, whole=True):
     inner = kmz(doc, result["t"])
     pack = package(uid, name, "Computed %s. %s" % (when(result["t"]), NOT_MEASURED), stem + ".kmz", inner, result["t"])
     if len(pack) > MOST_PACKAGE:
-        raise OverlayError("The overlay is larger than this plugin hands over (%d KB at most)." % (MOST_PACKAGE // 1024))
+        raise OverlayError("The overlay is larger than this plugin shares (%d KB at most)." % (MOST_PACKAGE // 1024))
     return {"name": name, "file": stem.replace("_", " ") + ".zip", "kmz": inner, "kmz_name": stem + ".kmz", "package": pack, "polygons": len(shapes),
             "points": sum(len(r) for _, r in shapes), "block": traced["block"], "lines": lines, "levels": levels, "shapes": shapes, "rings": traced["areas"],
             "grid": traced["grid"], "size": (width, height)}

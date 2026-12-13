@@ -17,7 +17,7 @@ Map files   Offline map files MeshFu has made or holds that a TAK app opens as t
             with tiles): the exports of Plan and print and the files of this server's map layers.
 
 Everything a device gets is a data package kept for it with ctx.tak_file (the app lists it among the server's data
-packages) and can be taken back. Nothing is fetched, made or handed over until a person asks for it; nothing is
+packages) and can stop being shared. Nothing is fetched, made or shared until a person asks for it; nothing is
 fetched while MeshFu is dark; the online source and each third-party map have their own switch, disabled at first.
 """
 import asyncio, json, math, os, re, shutil, threading, time, uuid
@@ -93,9 +93,14 @@ def granted(have, want, target=None):
     return False
 
 
-def number(value, lo, hi, what):
+EDGE_WORDS = {"south": "The south edge is a number from %d to %d.", "north": "The north edge is a number from %d to %d.",
+              "west": "The west edge is a number from %d to %d.", "east": "The east edge is a number from %d to %d."}
+
+
+def number(value, lo, hi, edge):
+    """One edge of an area (edge: south, north, west or east) as a number from lo to hi, or TerrainError in words."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not lo <= value <= hi:
-        raise TerrainError("%s is a number from %d to %d." % (what, lo, hi))
+        raise TerrainError(EDGE_WORDS[edge] % (lo, hi))
     return float(value)
 
 
@@ -104,8 +109,8 @@ def cells_of(box):
     box: {"south", "west", "north", "east"} in degrees."""
     if not isinstance(box, dict):
         raise TerrainError("Give the area as a box: south, west, north and east, in degrees.")
-    s, n = number(box.get("south"), -90, 90, "South"), number(box.get("north"), -90, 90, "North")
-    w, e = number(box.get("west"), -180, 180, "West"), number(box.get("east"), -180, 180, "East")
+    s, n = number(box.get("south"), -90, 90, "south"), number(box.get("north"), -90, 90, "north")
+    w, e = number(box.get("west"), -180, 180, "west"), number(box.get("east"), -180, 180, "east")
     if not s < n or not w < e:
         raise TerrainError("North must be above south, and east must be right of west.")
     lats = range(int(math.floor(s)), int(math.ceil(n)))
@@ -160,19 +165,19 @@ class Terrain:
         """Change settings: {"fetch_elevation": true or false, "maps": {"usgs-topo": true or false, ...}}. What is left
         out stays; nothing is saved when any of it is refused."""
         if not isinstance(body, dict):
-            raise TerrainError("Settings are sent as a list of names and values.")
+            raise TerrainError("Settings are sent as names and values.")
         c = self.conf()
         unknown = sorted(str(k)[:40] for k in body if k not in ("fetch_elevation", "maps"))
         if unknown:
             raise TerrainError("Unknown setting: %s." % ", ".join(unknown[:5]))
         if "fetch_elevation" in body:
             if not isinstance(body["fetch_elevation"], bool):
-                raise TerrainError("Fetching elevation is enabled or disabled: true or false.")
+                raise TerrainError("Fetching elevation must be true or false.")
             c["fetch_elevation"] = body["fetch_elevation"]
         if "maps" in body:
             maps = body["maps"]
             if not isinstance(maps, dict) or any(k not in c["maps"] or not isinstance(v, bool) for k, v in maps.items()):
-                raise TerrainError("A map source is enabled or disabled by its name from the list: true or false.")
+                raise TerrainError("Each map source is given by its name from the list, set to true or false.")
             c["maps"].update(maps)
         with self._mu:
             self.ctx.db().execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('conf', ?)", (json.dumps(c),))
@@ -200,7 +205,7 @@ class Terrain:
         m = SQUARE_IN_NAME.match(base)
         at = HT.parse_name(m.group(1).upper()) if m else None
         if not at:
-            raise TerrainError("Name the file after its square, as its source does: N44W073.hgt for the square from 44 to 45 north and 73 to 72 west.")
+            raise TerrainError("Name the file after its cell, as its source does: N44W073.hgt for the cell from 44 to 45 north and 73 to 72 west.")
         square = HT.square_name(*at)
         try:
             raw = HT.unpack(data)
@@ -210,7 +215,7 @@ class Terrain:
         with self._mu:
             have = {r[0] for r in self.ctx.db().execute("SELECT name FROM squares")}
         if square not in have and len(have) >= MOST_SQUARES:
-            raise TerrainError("%d squares are kept here already. Remove one first." % MOST_SQUARES)
+            raise TerrainError("%d elevation files are kept here already. Remove one first." % MOST_SQUARES)
         self._room(len(raw))
         path = HT.store_path(self.squares_dir, square)
         with open(path + ".part", "wb") as fh:
@@ -223,7 +228,7 @@ class Terrain:
 
     def remove_square(self, name):
         if not HT.parse_name(name):
-            raise TerrainError("There is no such square here.", 404)
+            raise TerrainError("There is no such elevation file here.", 404)
         with self._mu:
             gone = self.ctx.db().execute("DELETE FROM squares WHERE name=?", (name,)).rowcount
         try:
@@ -231,7 +236,7 @@ class Terrain:
         except OSError:
             pass
         if not gone:
-            raise TerrainError("There is no such square here.", 404)
+            raise TerrainError("There is no such elevation file here.", 404)
 
     def can_fetch(self, have=None):
         """Why elevation cannot be fetched now, or "" when it can: its switch, the permission, and never while dark."""
@@ -344,10 +349,10 @@ class Terrain:
             raise TerrainError("That area is outside the map.")
         name = body.get("name", "")
         if not isinstance(name, str) or len(name) > 200:
-            raise TerrainError("A name is a short text.")
+            raise TerrainError("The name must be at most 200 characters.")
         name = P.file_stem(name) if name.strip() else "Elevation %s%s" % (D.title(*cells[0]), " and %d more" % (len(cells) - 1) if len(cells) > 1 else "")
         if self.running:
-            raise TerrainError("Another job is still working. Wait for it to finish.", 409)
+            raise TerrainError("Another job is still running. Wait for it to finish.", 409)
         if len(self.jobs()) >= MOST_JOBS:
             raise TerrainError("%d jobs are kept here already. Remove one first." % MOST_JOBS)
         kept = {s["name"]: s for s in self.squares()}
@@ -373,7 +378,7 @@ class Terrain:
                "state": "waiting", "step": "", "error": "", "bytes": 0, "by": str(by or "")[:60],
                "cells": [{"lat": la, "lon": lo, "title": D.title(la, lo), "state": "waiting", "why": ""} for la, lo in cells]}
         if not self._work.acquire(blocking=False):
-            raise TerrainError("Another job is still working. Wait for it to finish.", 409)
+            raise TerrainError("Another job is still running. Wait for it to finish.", 409)
         self.running = job["id"]
         self._save_job(job)
         self._thread = threading.Thread(target=self._run, args=(job,), name="tak-terrain-job", daemon=True)
@@ -477,7 +482,7 @@ class Terrain:
                 continue
             out.append("%s (%s): from %s; the data has a height every %s arc seconds, the file a post every %s (latitude) by %s (longitude); %s."
                        % (c["title"], c["file"], c["source_text"], arcsec(c["source_arcsec"]), c["lat_arcsec"], c["lon_arcsec"], how[c["method"]])
-                       + (" THIS LEVEL IS FINER THAN ITS DATA." if c["finer"] else "") + (" %d of %d posts are unknown." % (c["voids"], c["posts"]) if c["voids"] else ""))
+                       + (" THIS LEVEL IS FINER THAN ITS DATA." if c["finer"] else "") + (" 1 of %d posts is unknown." % c["posts"] if c["voids"] == 1 else " %d of %d posts are unknown." % (c["voids"], c["posts"]) if c["voids"] else ""))
         if credits & {ELEVATION["id"], "coverage"}:
             out += ["", "Terrain Tiles (%s) asks for this credit:" % ELEVATION["terms"], TERRAIN_CREDIT,
                     "", "That set has a height every arc second everywhere, but where its makers had only coarser surveys (beyond 60 degrees north and 56 degrees south, "
@@ -490,7 +495,7 @@ class Terrain:
         if not job:
             raise TerrainError("There is no such job.", 404)
         if job["id"] == self.running:
-            raise TerrainError("That job is still working.", 409)
+            raise TerrainError("That job is still running.", 409)
         for h in self.handed():                      # what the devices were given of it goes with it
             if h["kind"] == "job" and h["ref"] == jid:
                 self.take_back(h["hash"])
@@ -631,13 +636,13 @@ class Terrain:
         if size > DOOR_MOST:
             raise TerrainError("That file is %d MB. MeshFu keeps at most %d MB for TAK devices in one file." % (math.ceil(size / 1048576), DOOR_MOST // 1048576), 413)
         if len(self.handed()) >= MOST_HANDED:
-            raise TerrainError("%d files are handed to the devices already. Take one back first." % MOST_HANDED)
+            raise TerrainError("%d files are shared already. Stop sharing one first." % MOST_HANDED)
         try:
             row = self.ctx.tak_file(path, name=name, public=True)
         except Exception as e:
             if e.__class__.__name__ == "PermissionDenied":
                 raise
-            raise TerrainError("The file could not be handed to the devices: %s" % (str(e)[:160] or e.__class__.__name__), 502)
+            raise TerrainError("The file could not be shared: %s" % (str(e)[:160] or e.__class__.__name__), 502)
         for old in self.handed():                    # the same thing handed over before, in another state: that copy goes
             if old["kind"] == kind and old["ref"] == ref and old["hash"] != row["hash"]:
                 self.take_back(old["hash"])
@@ -655,7 +660,7 @@ class Terrain:
                 raise TerrainError("There is no finished job of that name.", 404)
             return self._keep(self.package_path(job["id"]), job["name"] + ".zip", "job", job["id"], by)
         if kind not in ("maps", "pack"):
-            raise TerrainError("Hand over a job, the map sources or a map file.")
+            raise TerrainError("Share a job, the map sources or a map file.")
         os.makedirs(self.work_dir, mode=0o700, exist_ok=True)
         tmp = os.path.join(self.work_dir, "hand-%s.zip" % uuid.uuid4().hex[:12])
         try:
@@ -735,7 +740,7 @@ def setup(ctx):
     @ctx.router.get("/api/tak-terrain")
     def view(who=viewer):
         """Everything the page shows: the settings, the elevation kept here, the jobs, the map sources, the map files
-        and what was handed to the TAK devices."""
+        and what is shared with the TAK devices."""
         return terrain.view()
 
     @ctx.router.put("/api/tak-terrain")
@@ -757,12 +762,12 @@ def setup(ctx):
         except ValueError:
             said = 0
         if said > MOST_UPLOAD:
-            raise HTTPException(413, "That file is too large for an elevation square (%d MB at most)." % (MOST_UPLOAD // 1048576))
+            raise HTTPException(413, "That elevation file is too large (%d MB at most)." % (MOST_UPLOAD // 1048576))
         data = bytearray()
         async for chunk in request.stream():
             data += chunk
             if len(data) > MOST_UPLOAD:
-                raise HTTPException(413, "That file is too large for an elevation square (%d MB at most)." % (MOST_UPLOAD // 1048576))
+                raise HTTPException(413, "That elevation file is too large (%d MB at most)." % (MOST_UPLOAD // 1048576))
         try:
             row = await asyncio.to_thread(terrain.add_square, name, bytes(data), name_of(who))
         except TerrainError as e:
@@ -792,7 +797,7 @@ def setup(ctx):
 
     @ctx.router.delete("/api/tak-terrain/jobs/{job_id}")
     def remove_job(job_id: str, who=admin):
-        """Remove a job and its package; what the devices were handed of it is taken back."""
+        """Remove a job and its package; what was shared of it with the devices stops being shared."""
         try:
             terrain.remove_job(job_id)
         except TerrainError as e:
@@ -829,25 +834,25 @@ def setup(ctx):
 
     @ctx.router.post("/api/tak-terrain/hand")
     def hand(body: dict = Body(...), who=operator):
-        """Hand something to the TAK devices: {"kind": "job", "id": a job's id}, {"kind": "maps"} or {"kind": "pack",
+        """Share something with the TAK devices: {"kind": "job", "id": a job's id}, {"kind": "maps"} or {"kind": "pack",
         "id": a map file's id from the list}."""
         kind, ref = body.get("kind"), body.get("id", "")
         if not isinstance(kind, str) or not isinstance(ref, str) or len(ref) > 300:
-            raise HTTPException(400, "Hand over a job, the map sources or a map file.")
+            raise HTTPException(400, "Share a job, the map sources or a map file.")
         try:
             row = terrain.hand(kind, ref, name_of(who))
         except TerrainError as e:
             raise refuse(e)
-        ctx.audit("elevation and maps for TAK: handed to the TAK devices: %s" % row["name"], name_of(who))
+        ctx.audit("elevation and maps for TAK: shared with the TAK devices: %s" % row["name"], name_of(who))
         return terrain.view()
 
     @ctx.router.delete("/api/tak-terrain/hand/{digest}")
     def take_back(digest: str, who=operator):
-        """Take back a file handed to the TAK devices: it leaves their list of the server's data packages. What a
+        """Stop sharing a file with the TAK devices: it leaves their list of the server's data packages. What a
         device has already imported stays on that device."""
         try:
             terrain.take_back(digest)
         except TerrainError as e:
             raise refuse(e)
-        ctx.audit("elevation and maps for TAK: taken back from the TAK devices", name_of(who))
+        ctx.audit("elevation and maps for TAK: no longer shared with the TAK devices", name_of(who))
         return terrain.view()

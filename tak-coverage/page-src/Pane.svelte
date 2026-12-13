@@ -105,7 +105,7 @@
     {#if !v.coverage}<p class="note">The Coverage estimate plugin is disabled or not installed, so there are no estimates to use. An administrator enables it in the Plugin manager.</p>{/if}
     {#if !v.positions}<p class="note"><span>This plugin is not allowed to read exact node positions, so no overlay or outline can be made. A coverage picture shows where its nodes stand.</span>{#if admin && meshfu.open} <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button>{/if}</p>{/if}
     {#if v.dark}<p class="note">MeshFu is dark: nothing is shared with TAK devices and no outline is shown.</p>{/if}
-    {#if v.note}<p class="note small" translate="no">{v.note}</p>{/if}
+    {#each v.notes || [] as n (n)}<p class="note small">{n}</p>{/each}
 
     <div class="card">
       <h3>Coverage estimates</h3>
@@ -170,7 +170,7 @@
             </tr>
           {/each}</tbody>
         </table></div>
-        <p class="small soft">Stop sharing removes the file from the server's list. A device that already downloaded it keeps its copy.</p>
+        <p class="small soft">“Stop sharing” removes the file from the server's list. A device that already downloaded it keeps its copy.</p>
       {/if}
       <p class="small soft">{`At most ${v.limits.shared} overlays are shared at once. A newer overlay of the same node replaces the earlier one.`}</p>
     </div>

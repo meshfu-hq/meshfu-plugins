@@ -41,8 +41,8 @@
     return !!out
   }
   const setting = (body: object, done: string) => act(() => api('/api/tak-terrain', 'PUT', body), done)
-  const hand = (kind: string, id = '') => act(() => api('/api/tak-terrain/hand', 'POST', { kind, id }), 'Handed over. TAK devices find it in their list of the server\'s data packages.')
-  const takeBack = (hash: string) => act(() => api('/api/tak-terrain/hand/' + hash, 'DELETE'), 'Taken back.')
+  const hand = (kind: string, id = '') => act(() => api('/api/tak-terrain/hand', 'POST', { kind, id }), 'Shared. TAK devices find it in their list of the server\'s data packages.')
+  const takeBack = (hash: string) => act(() => api('/api/tak-terrain/hand/' + hash, 'DELETE'), 'No longer shared.')
 
   // ---- elevation kept on this server
   const SOURCE: Record<string, string> = { upload: 'File added here', 'terrain-tiles': 'Terrain Tiles (AWS Open Data)', coverage: 'Terrain Tiles, kept by Coverage estimate', mixed: 'Several sources' }
@@ -112,7 +112,7 @@
   }
 
   // ---- jobs
-  const JOB: Record<string, string> = { waiting: 'Waiting', working: 'Working', done: 'Done', failed: 'Failed' }
+  const JOB: Record<string, string> = { waiting: 'Waiting', working: 'Running', done: 'Done', failed: 'Failed' }
   const jobState = (j: any) => (j.state === 'done' && j.error === 'some' ? 'Done, with cells missing' : j.state === 'done' && j.finer ? 'Done, finer than its data' : JOB[j.state] || j.state)
   const jobSource = (j: any) => SOURCE[j.source] || j.source || ''
   const every = (n: number) => (!n ? '' : n === 1 ? 'A height every arc second' : `A height every ${n} arc seconds`)
@@ -130,7 +130,7 @@
   let open = $state('')
   const METHOD: Record<string, string> = { copy: 'Every height of the data is a post.', thin: 'Posts are heights of the data as they are; the others are left out.',
     interpolate: 'Posts were worked out between the heights of the data, which adds no detail.', nearest: 'Each post is the nearest height of the data, which adds no detail.' }
-  const FAILED: Record<string, string> = { stopped: 'It was stopped before it finished.' }
+  const FAILED: Record<string, string> = { stopped: 'It was stopped before it finished.' }      // any other reason is a sentence the server wrote, translated as such
   const FROM: Record<string, string> = { upload: 'Its heights come from a file added on this server.', 'terrain-tiles': 'Its heights come from Terrain Tiles (AWS Open Data).',
     coverage: 'Its heights come from Terrain Tiles (AWS Open Data), as the Coverage estimate plugin keeps them on this server.' }
   const removeJob = (j: any) => { if (confirm(`Remove “${j.name}” and its package?`)) act(() => api('/api/tak-terrain/jobs/' + j.id, 'DELETE'), 'Removed.') }
@@ -141,7 +141,7 @@
   const srcSort = sorter<any>('tak-terrain-sources', {
     name: { label: 'Map', get: (r: any) => r.name },
     kind: { label: 'From', get: (r: any) => SRC_KIND[r.kind] || r.kind },
-    tiles: { label: 'Tiles at', get: (r: any) => r.tiles },
+    tiles: { label: 'Tile address', get: (r: any) => r.tiles },
     zooms: { label: 'Zoom levels', get: (r: any) => r.maxzoom, kind: 'number' as const },
     state: { label: 'Map source', get: (r: any) => SRC_STATE[r.state] || r.state },
   }, 'name')
@@ -150,7 +150,7 @@
   const toggle = (s: any) => setting({ maps: { [s.key]: s.state !== 'enabled' } }, s.state === 'enabled' ? 'Disabled.' : 'Enabled.')
 
   // ---- map files
-  const PACK_STATE: Record<string, string> = { ok: 'A TAK app can open it', too_large: 'Too large to hand over', vector: 'No: vector tiles', columns: 'No: not laid out as a TAK app expects',
+  const PACK_STATE: Record<string, string> = { ok: 'A TAK app can open it', too_large: 'Too large to share', vector: 'No: vector tiles', columns: 'No: not laid out as a TAK app expects',
     empty: 'No: it holds no tiles', not_mbtiles: 'No: not an MBTiles file', no_tiles: 'No: it holds no table of tiles', unreadable: 'No: it could not be read' }
   const PACK_FROM: Record<string, string> = { plan: 'Plan and print export', layer: 'Map layer file' }
   const packSort = sorter<any>('tak-terrain-packs', {
@@ -172,7 +172,7 @@
     name: { label: 'Name', get: (r: any) => r.name },
     kind: { label: 'Kind', get: (r: any) => KIND[r.kind] || r.kind },
     size: { label: 'Size', get: (r: any) => r.size, kind: 'number' as const },
-    t: { label: 'Handed over', get: (r: any) => r.t, kind: 'time' as const },
+    t: { label: 'Shared', get: (r: any) => r.t, kind: 'time' as const },
     by: { label: 'By', get: (r: any) => r.by },
   }, 't')
   const handed = $derived(handSort.sort(v?.handed || []))
@@ -242,15 +242,15 @@
               <button class="mini" onclick={() => pan(-1, 0)} aria-label="Move the grid south" title="Move the grid south">▼</button><button class="mini" onclick={() => pan(0, 1)} aria-label="Move the grid east" title="Move the grid east">▶</button></div>
           </div>
         </div>
-        {#if valid}<p class="small" class:bad={cells.length > most}>{cells.length > most ? `This area covers ${cells.length} cells: more than one job makes. Choose a smaller area.` : cells.length === 1 ? `This area is in 1 cell: ${cellName(cells[0].lat, cells[0].lon)}.` : `This area covers ${cells.length} cells: ${cells.map((c) => cellName(c.lat, c.lon)).join(', ')}.`}</p>{/if}
+        {#if valid}<p class="small" class:bad={cells.length > most}>{cells.length > most ? `This area covers ${cells.length} cells, more than one job can make. Choose a smaller area.` : cells.length === 1 ? `This area is in 1 cell: ${cellName(cells[0].lat, cells[0].lon)}.` : `This area covers ${cells.length} cells: ${cells.map((c) => cellName(c.lat, c.lon)).join(', ')}.`}</p>{/if}
         <div class="fields">
           <label>Level<Hint text="Level 2 has a post every arc second (about 30 m), level 1 every 3 arc seconds (about 90 m), level 0 every 30 arc seconds (about 900 m). Before it is packed, a cell is about 26 MB at level 2, 2.9 MB at level 1 and 34 KB at level 0." />
             <select bind:value={level}><option value={2}>Level 2 (about 30 m)</option><option value={1}>Level 1 (about 90 m)</option><option value={0}>Level 0 (about 900 m)</option></select></label>
           <label>Name<Hint text="What the package is called in the TAK app's list. Leave it empty to name it after its cells." />
             <input bind:value={jobName} maxlength="60" placeholder="Elevation N44 W073" /></label>
         </div>
-        <label class="tick"><input type="checkbox" bind:checked={finer} /> <span>Allow a finer level than the data</span><Hint text="Data with a height every 3 arc seconds supports level 1, not level 2. With this ticked, level 2 is written all the same: its posts are worked out between the heights, which adds no detail, and the files and this page say so." /></label>
-        <div class="row wrap" style="margin-top:0.6em"><button class="primary" onclick={make} disabled={busy || !!v.running || cells.length > most}>Make elevation files</button>{#if v.running}<span class="small soft">A job is working…</span>{/if}</div>
+        <label class="tick"><input type="checkbox" bind:checked={finer} /> <span>Allow a finer level than the data</span><Hint text="Data with a height every 3 arc seconds supports level 1, not level 2. With this enabled, level 2 is written all the same: its posts are worked out between the heights, which adds no detail, and the files and this page say so." /></label>
+        <div class="row wrap" style="margin-top:0.6em"><button class="primary" onclick={make} disabled={busy || !!v.running || cells.length > most}>Make elevation files</button>{#if v.running}<span class="small soft">A job is running…</span>{/if}</div>
       {:else}<p class="small soft">An administrator adds elevation files and starts jobs.</p>{/if}
 
       <h4>Jobs</h4>
@@ -270,23 +270,23 @@
               <td><span class="lab">On devices</span><span class:yes={!!j.handed}>{j.handed ? 'Yes' : 'No'}</span></td>
               <td><div class="acts">
                 {#if j.state === 'done'}<a class="btn mini" href={`/api/tak-terrain/jobs/${j.id}/file`} download={`${j.name}.zip`}>Download</a>
-                  {#if operator}{#if j.handed}<button class="mini" onclick={() => takeBack(j.handed)} disabled={busy}>Take back</button>{:else}<button class="mini" onclick={() => hand('job', j.id)} disabled={busy || j.too_large} title={j.too_large ? 'Too large to hand over' : undefined}>Hand to devices</button>{/if}{/if}{/if}
+                  {#if operator}{#if j.handed}<button class="mini" onclick={() => takeBack(j.handed)} disabled={busy}>Stop sharing</button>{:else}<button class="mini" onclick={() => hand('job', j.id)} disabled={busy || j.too_large} title={j.too_large ? 'Too large to share' : undefined}>Share with TAK devices</button>{/if}{/if}{/if}
                 {#if admin && j.id !== v.running}<button class="mini" onclick={() => removeJob(j)} disabled={busy}>Remove</button>{/if}
               </div></td>
             </tr>
             {#if open === j.id}
               <tr class="detail"><td colspan="9">
-                {#if j.state === 'failed'}<p class="small bad" translate={FAILED[j.error] ? undefined : 'no'}>{FAILED[j.error] || j.error}</p>{/if}
+                {#if j.state === 'failed'}<p class="small bad">{FAILED[j.error] || j.error}</p>{/if}
                 {#if j.too_large}<p class="small bad">{`This package is larger than the ${v.limits.door_mb} MB MeshFu keeps for TAK devices in one file. Make fewer cells in one job, or a coarser level.`}</p>{/if}
                 {#each j.cells as c (c.title)}
                   <p class="small"><b translate="no">{c.title}</b>
                     {#if c.state === 'made'}<span>{FROM[c.source] || ''}</span> <span>{c.source_arcsec === 1 ? 'The data has a height every arc second.' : `The data has a height every ${c.source_arcsec} arc seconds.`}</span>
                       <span>{`The file has a post every ${c.lat_arcsec}″ of latitude and every ${c.lon_arcsec}″ of longitude (″ is an arc second).`}</span> <span>{METHOD[c.method] || ''}</span>
                       {#if c.finer} <span class="bad">This level is finer than its data.</span>{/if}
-                      {#if c.voids} <span>{`${c.voids} of ${c.posts} posts are unknown.`}</span>{/if}
+                      {#if c.voids} <span>{c.voids === 1 ? `1 of ${c.posts} posts is unknown.` : `${c.voids} of ${c.posts} posts are unknown.`}</span>{/if}
                       {#if c.beyond_survey} <span>This cell is beyond the area the 1 arc-second survey covered, so its heights may come from a coarser one.</span>{/if}
                       <span class="soft" translate="no">{c.file} · {c.min} to {c.max} m</span>
-                    {:else if c.state === 'failed'}<span class="bad" translate={FAILED[c.why] ? undefined : 'no'}>{FAILED[c.why] || c.why}</span>
+                    {:else if c.state === 'failed'}<span class="bad">{FAILED[c.why] || c.why}</span>
                     {:else}<span class="soft">Not made yet.</span>{/if}</p>
                 {/each}
               </td></tr>
@@ -307,7 +307,7 @@
           <tr>
             <td class="name"><span translate="no">{s.name}</span></td>
             <td class="nw"><span class="lab">From</span><span>{SRC_KIND[s.kind] || s.kind}</span></td>
-            <td class="wide"><span class="lab">Tiles at</span><span translate="no" class="soft">{s.tiles}</span></td>
+            <td class="wide"><span class="lab">Tile address</span><span translate="no" class="soft">{s.tiles}</span></td>
             <td class="nw"><span class="lab">Zoom levels</span><span translate="no">{s.minzoom}–{s.maxzoom}</span></td>
             <td><span class="lab">Map source</span><span class:yes={s.state === 'enabled'}>{SRC_STATE[s.state] || s.state}</span></td>
             <td><div class="acts">{#if s.kind === 'third'}
@@ -321,15 +321,15 @@
       <p class="small soft">This server's own map layers get no map source: MeshFu hands out their tiles only to someone signed in, and a TAK app cannot sign in to MeshFu. Offline map files, below, need no sign-in.</p>
       <p class="small soft">The third-party maps are those of the U.S. Geological Survey, whose terms put no restriction on their use. When one is enabled, MeshFu fetches nothing: each TAK app that imports the map source fetches tiles from the Survey's server, over the internet.</p>
       <div class="row wrap gap">
-        {#if operator}{#if v.maps_handed}<button onclick={() => takeBack(v.maps_handed)} disabled={busy}>Take back the map sources</button>{/if}
-          <button onclick={() => hand('maps')} disabled={busy || !anySource}>{v.maps_handed ? 'Hand over again' : 'Hand the enabled map sources to devices'}</button>{/if}
+        {#if operator}{#if v.maps_handed}<button onclick={() => takeBack(v.maps_handed)} disabled={busy}>Stop sharing the map sources</button>{/if}
+          <button onclick={() => hand('maps')} disabled={busy || !anySource}>{v.maps_handed ? 'Share again' : 'Share the enabled map sources with TAK devices'}</button>{/if}
         {#if anySource}<a class="btn" href="/api/tak-terrain/maps/file" download="Map sources from MeshFu.zip">Download as a data package</a>{/if}
       </div>
     </div>
 
     <div class="card">
       <h3>Offline map files</h3>
-      <p class="small soft">Map files this server has made or holds that a TAK app opens as they are: MBTiles files of picture tiles, and GeoPackage files with tiles. Files of vector tiles are listed but not handed over: this plugin hands over maps made of pictures only.</p>
+      <p class="small soft">Map files this server has made or holds that a TAK app opens as they are: MBTiles files of picture tiles, and GeoPackage files with tiles. Files of vector tiles are listed but not shared: this plugin shares maps made of pictures only.</p>
       {#if packs.length}
         <div class="narrow"><SortPick s={packSort} /></div>
         <div class="scroll"><table class="small">
@@ -343,18 +343,18 @@
               <td><span class="lab">Date</span><span class="soft">{@render stamp(p.t)}</span></td>
               <td><span class="lab">For TAK</span><span class:yes={p.state === 'ok'} class:bad={p.state === 'too_large'}>{PACK_STATE[p.state] || p.state}</span></td>
               <td><span class="lab">On devices</span><span class:yes={!!p.handed}>{p.handed ? 'Yes' : 'No'}</span></td>
-              <td><div class="acts">{#if operator}{#if p.handed}<button class="mini" onclick={() => takeBack(p.handed)} disabled={busy}>Take back</button>{:else if p.state === 'ok'}<button class="mini" onclick={() => hand('pack', p.id)} disabled={busy}>Hand to devices</button>{/if}{/if}</div></td>
+              <td><div class="acts">{#if operator}{#if p.handed}<button class="mini" onclick={() => takeBack(p.handed)} disabled={busy}>Stop sharing</button>{:else if p.state === 'ok'}<button class="mini" onclick={() => hand('pack', p.id)} disabled={busy}>Share with TAK devices</button>{/if}{/if}</div></td>
             </tr>
           {/each}</tbody>
         </table></div>
       {:else}<p class="small soft">No map file was found.</p>{/if}
       {#each v.pack_notes as n (n)}<p class="note small"><span>{NOTE[n] || n}</span>{#if n === 'layers_not_allowed' && admin && meshfu.open} <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button>{/if}</p>{/each}
-      <p class="small soft">{`MeshFu keeps at most ${v.limits.door_mb} MB for TAK devices in one file, so a larger map file cannot be handed over here: copy it to the device another way. The maps MeshFu has only as single stored tiles are not files and are not listed.`}</p>
+      <p class="small soft">{`MeshFu keeps at most ${v.limits.door_mb} MB for TAK devices in one file, so a larger map file cannot be shared here: copy it to the device another way. The maps MeshFu has only as single stored tiles are not files and are not listed.`}</p>
     </div>
 
     <div class="card">
-      <h3>Handed to TAK devices</h3>
-      <p class="small soft">What this plugin keeps for the devices now. They find it in their app's list of the server's data packages. Taking a file back removes it from that list; what a device has already imported stays on that device. MeshFu removes files it keeps for devices after a while: hand one over again if a device no longer lists it.</p>
+      <h3>Shared with TAK devices</h3>
+      <p class="small soft">What this plugin shares with the devices now. They find it in their app's list of the server's data packages. “Stop sharing” removes a file from that list; what a device has already imported stays on that device. MeshFu removes shared files after a while: share one again if a device no longer lists it.</p>
       {#if handed.length}
         <div class="narrow"><SortPick s={handSort} /></div>
         <div class="scroll"><table class="small">
@@ -364,13 +364,13 @@
               <td class="wide"><span translate="no">{h.name}</span></td>
               <td><span class="lab">Kind</span><span>{KIND[h.kind] || h.kind}</span></td>
               <td class="nw"><span class="lab">Size</span><span translate="no">{size(h.size)}</span></td>
-              <td><span class="lab">Handed over</span><span class="soft">{@render stamp(h.t)}</span></td>
+              <td><span class="lab">Shared</span><span class="soft">{@render stamp(h.t)}</span></td>
               <td class:none={!h.by}><span class="lab">By</span><span translate="no">{h.by}</span></td>
-              {#if operator}<td><div class="acts"><button class="mini" onclick={() => takeBack(h.hash)} disabled={busy}>Take back</button></div></td>{/if}
+              {#if operator}<td><div class="acts"><button class="mini" onclick={() => takeBack(h.hash)} disabled={busy}>Stop sharing</button></div></td>{/if}
             </tr>
           {/each}</tbody>
         </table></div>
-      {:else}<p class="small soft">Nothing is handed to the devices now.</p>{/if}
+      {:else}<p class="small soft">Nothing is shared with TAK devices now.</p>{/if}
     </div>
   {/if}
 </div>

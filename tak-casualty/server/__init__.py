@@ -150,7 +150,7 @@ class Casualty:
             for k in ("in", "to_teams", "out", "names", "forms"):
                 if k in body:
                     if not isinstance(body[k], bool):
-                        raise CasualtyError("A setting is enabled or disabled: true or false.")
+                        raise CasualtyError("A setting that is enabled or disabled must be true or false.")
                     c[k] = body[k]
             if "out_as" in body:
                 if body["out_as"] not in ("marker", "report"):

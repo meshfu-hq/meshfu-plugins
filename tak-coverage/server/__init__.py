@@ -77,7 +77,7 @@ def precision_bits(text):
     return next((bits for bits, size in GRID[1:] if size >= meters), GRID[-1][0])
 
 
-EVERY_EXACT = "This plugin may not read the exact position of every node, so the Coverage estimate plugin does not show it its estimates."
+EVERY_EXACT = "This plugin is not allowed to read the exact position of every node, so the Coverage estimate plugin does not share its estimates with it."
 
 
 def exact_everywhere(have):
@@ -204,7 +204,7 @@ class Cover:
         self.ctx = ctx
         self.shown = {}                              # outline id -> {"node", "name", "at"}: what is on the TAK maps now
         self.states = {}                             # node -> what the last refresh found for its outline
-        self.note, self.at, self.due = "", 0.0, 0.0  # what the last refresh said, when it was, when the next is due
+        self.notes, self.at, self.due = [], 0.0, 0.0  # what the last refresh said (whole sentences), when it was, when the next is due
         self.tick, self.loop, self._task, self.running = 5.0, None, None, False
         self._mu = threading.RLock()                 # one refresh, one share, or one change of settings, at a time
         self._db_mu = threading.RLock()              # the one database connection is used from routes' threads and the refresh
@@ -435,7 +435,7 @@ class Cover:
             try:
                 self.ctx.tak_file_drop(digest)       # False when MeshFu no longer had it: it is off the list either way
             except Exception as e:
-                raise CoverError("The overlay could not be taken back: %s" % (str(e)[:160] or e.__class__.__name__), 500)
+                raise CoverError("Sharing the overlay could not be stopped: %s" % (str(e)[:160] or e.__class__.__name__), 500)
             self._run("DELETE FROM shared WHERE hash=?", (digest,))
             return rows[0]
 
@@ -479,7 +479,7 @@ class Cover:
                     have = grants(self.ctx)
                     nodes, listed = self.nodes(have), self.listed()
                 except Exception as e:               # nothing could be read: what is shown stays until its stale time, and the next refresh tries again
-                    self.note, self.at = "The nodes or the estimates could not be read: %s" % (str(e)[:120] or e.__class__.__name__), now
+                    self.notes, self.at = ["The nodes or the estimates could not be read: %s" % (str(e)[:120] or e.__class__.__name__)], now
                     return len(self.shown)
                 gone = []
                 for key in c["nodes"]:
@@ -535,7 +535,7 @@ class Cover:
                     states[key] = {"state": "failed"}
             if failed:
                 notes.append("Some outlines could not be shown: %s" % failed)
-            self.states, self.at, self.note = states, now, " ".join(notes)
+            self.states, self.at, self.notes = states, now, notes
             return len(self.shown)
 
     # ---- what the page shows
@@ -549,15 +549,15 @@ class Cover:
                 nodes = {}
             radios = {n.get("radio_id") or "" for n in nodes.values()}
             allowed = position_bits(have, "") >= 32 or any(position_bits(have, r) >= 32 for r in radios)
-            note = ""
+            notes = []
             results = []
             if c["files"] and cover and not exact_everywhere(have):
-                note = EVERY_EXACT                   # MeshFu would refuse the list: said once, in words, and nothing is asked
+                notes.append(EVERY_EXACT)            # MeshFu would refuse the list: said once, in words, and nothing is asked
             elif c["files"] and cover:               # with overlay files disabled, the estimates are not even read
                 try:
                     results = self.survey(c, have, nodes)
                 except Exception as e:
-                    note = "The estimates could not be read from the Coverage estimate plugin: %s" % (str(e)[:120] or e.__class__.__name__)
+                    notes.append("The estimates could not be read from the Coverage estimate plugin: %s" % (str(e)[:120] or e.__class__.__name__))
             outlines = []
             for key in c["nodes"]:
                 node = nodes.get(key)
@@ -573,7 +573,7 @@ class Cover:
                 choices = sorted(choices, key=lambda x: (x["name"].lower(), x["id"]))[:MOST_CHOICES]
             shared = [{k: r[k] for k in ("hash", "name", "title", "size", "t", "result_t", "nodes", "areas", "who")} for r in self.shared()]
             return {"conf": c, "coverage": cover, "dark": dark, "positions": allowed, "results": results, "shared": shared, "outlines": outlines, "choices": choices,
-                    "note": " ".join(x for x in (note, self.note) if x), "at": self.at, "stale_s": stale_after(c["refresh_min"]),
+                    "notes": list(dict.fromkeys(notes + self.notes)), "at": self.at, "stale_s": stale_after(c["refresh_min"]),
                     "limits": {"shared": MOST_SHARED, "outlines": MOST_OUTLINES, "areas": O.MOST_POLYGONS}}
 
     # ---- life (started by MeshFu when the plugin is on and MeshFu is not dark; stopped when it is disabled or MeshFu stops)
@@ -682,7 +682,7 @@ def setup(ctx):
         """The overlay of one estimate as a file for the person asking: the TAK data package (kind=package) or the KMZ
         alone (kind=kmz)."""
         if kind not in ("package", "kmz"):
-            raise HTTPException(400, "A download is the data package or the KMZ file.")
+            raise HTTPException(400, "Choose the data package or the KMZ file to download.")
         try:
             made = cover.make(id)
         except CoverError as e:

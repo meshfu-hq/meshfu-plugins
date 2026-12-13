@@ -9,7 +9,7 @@
   "author": "The MeshFu project",
   "license": "GPL-3.0-only",
   "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-terrain",
-  "about": "Makes elevation files (DTED) for an area from public elevation data, and hands them, map sources and offline map files to the TAK devices connected to this server",
+  "about": "Makes elevation files (DTED) for an area from public elevation data, and shares them, map sources and offline map files with the TAK devices connected to this server",
   "icon": "🏔️",
   "bundle": "tak",
   "kind": [
@@ -33,7 +33,7 @@
     },
     {
       "scope": "files:read@layers",
-      "why": "read the map files of this server's map layers, to hand one to the TAK devices"
+      "why": "read the map files of this server's map layers, to share one with the TAK devices"
     }
   ],
   "uses": [

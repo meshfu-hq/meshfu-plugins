@@ -57,7 +57,7 @@
   const ZMIST: [string, string][] = [['z', 'Zap number'], ['m', 'Mechanism of injury'], ['i', 'Injury sustained'], ['s', 'Symptoms and signs'], ['t', 'Treatment given']]
   const stateOf = (r: any) => (r.state === 'closed' ? 'Closed' : r.stale ? 'Stale' : 'Open')
   const coords = (r: any) => (r.lat == null ? '' : `${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}`)
-  const placeName = (r: any) => (r.place ? (r.place.near ? `Near ${r.place.name}` : r.place.name) : '')
+  const placeName = (r: any) => (r.place ? (r.place.near ? `Close to ${r.place.name}` : r.place.name) : '')
   const rank = (r: any) => (r.top ? RANK.indexOf(r.top) : null)
   const COLS = {
     title: { label: 'Title', get: (r: any) => r.title },
@@ -174,7 +174,7 @@
         <p class="small">{counted(v.counts.open, '1 casualty report is open.', '{n} casualty reports are open.')}</p>
       {:else}
         <p class="small soft">{#if !v.conf.in}<span>Reading is disabled: casualty reports from TAK devices are not listed.</span>
-          {:else}<span>{counted(v.counts.open, '1 casualty report is open.', '{n} casualty reports are open.')}</span> <span>{counted(v.counts.closed, '1 is closed.', '{n} are closed.')}</span>{/if}</p>
+          {:else}<span>{counted(v.counts.open, '1 casualty report is open.', '{n} casualty reports are open.')}</span> <span>{counted(v.counts.closed, '1 report is closed.', '{n} reports are closed.')}</span>{/if}</p>
         {#if v.in_note}<p class="note small">{`The list is full (${v.most} reports), so a new casualty report was not kept. Delete closed reports to make room.`}</p>{/if}
         {#if v.reports.length}
           <div class="narrow"><SortPick s={rs} /></div>
@@ -185,7 +185,7 @@
                 <td><button class="link" translate="no" onclick={() => (picked = picked === r.id ? null : r.id)} title="Show this report">{r.title || 'Untitled'}</button></td>
                 <td><span class="lab">Urgency</span><span class:urgent={r.top === 'urgent' || r.top === 'urgent_surgical'}>{r.top ? PRECEDENCE[r.top] : 'Not given'}</span></td>
                 <td><span class="lab">Patients</span><span>{r.patients}</span></td>
-                <td class:none={r.lat == null}><span class="lab">Place</span><span translate="no">{placeName(r) || coords(r)}</span></td>
+                <td class:none={r.lat == null}><span class="lab">Place</span>{#if r.place?.near}<span>{placeName(r)}</span>{:else}<span translate="no">{placeName(r) || coords(r)}</span>{/if}</td>
                 <td class:none={!r.from}><span class="lab">From</span><span translate="no">{r.from}</span></td>
                 <td><span class="lab">Updated</span><span class="soft">{when(r.t)}</span></td>
                 <td><span class="lab">State</span><span class:closed={r.state === 'closed'}>{stateOf(r)}</span></td>
@@ -214,7 +214,7 @@
         </p>
         <dl class="lines small">
           <dt>1. Location</dt>
-          <dd>{#if one.lat != null}<span translate="no">{coords(one)}</span>{#if placeName(one)}<span class="soft then" translate="no">{placeName(one)}</span>{/if}{:else}<span class="soft">No position</span>{/if}</dd>
+          <dd>{#if one.lat != null}<span translate="no">{coords(one)}</span>{#if one.place?.near}<span class="soft then">{placeName(one)}</span>{:else if placeName(one)}<span class="soft then" translate="no">{placeName(one)}</span>{/if}{:else}<span class="soft">No position</span>{/if}</dd>
           <dt>2. Call sign and frequency</dt>
           <dd translate="no">{[one.fields.callsign, one.fields.freq].filter(Boolean).join(' · ') || '—'}</dd>
           <dt>3. Patients by precedence</dt>
@@ -246,7 +246,7 @@
           {#if one.teams.differs}<p class="note small">This report changed after its patients were added. A TAK device never changes the patient list: check the triage colors in Teams and incidents.</p>{/if}
           {#if TEAMS_NOTE[one.teams.note]}<p class="small soft">{TEAMS_NOTE[one.teams.note]}</p>{/if}
           {#if one.teams.note === 'most'}<p class="small soft">{`Not every patient was added: this plugin adds at most ${v.most_added} patients to one incident.`}</p>{/if}
-          {#if one.teams.note === 'refused'}<p class="small soft"><span>Teams and incidents did not add a patient:</span> <span translate="no">{one.teams.error}</span></p>{/if}
+          {#if one.teams.note === 'refused'}<p class="small soft">{`Teams and incidents did not add a patient: ${one.teams.error}`}</p>{/if}
           {#if one.patients > v.per_report}<p class="small soft">{`Only the first ${v.per_report} patients of a report are added.`}</p>{/if}
           {#if operator && one.teams.missing > 0 && v.teams}<button onclick={() => addPatients(one)} disabled={busy}>Add to the patient list</button>{/if}
         {/if}
@@ -263,7 +263,7 @@
           {:else if v.why === 'teams_off'}<span>Teams and incidents is not enabled: there are no patients to show.</span>
           {:else if v.why === 'no_incident'}<span>No incident is open in Teams and incidents: there are no patients to show.</span>
           {:else}<span>{counted(v.shown, '1 patient is on the TAK maps.', '{n} patients are on the TAK maps.')}</span> <span>{v.conf.names ? 'Markers include tag numbers, places and notes.' : 'Markers show only the triage color and the patient number.'}</span>{/if}</p>
-        {#if v.out_note}<p class="note small"><span>Some markers could not be shown:</span> <span translate="no">{v.out_note}</span></p>{/if}
+        {#if v.out_note}<p class="note small">{`Some markers could not be shown: ${v.out_note}`}</p>{/if}
         {#if v.conf.out && v.patients.length}
           <div class="narrow"><SortPick s={ps} /></div>
           <div class="scroll"><table class="small">
@@ -281,6 +281,7 @@
           {#if onePatient && (onePatient.on === 'shown' || onePatient.on === 'pending' || onePatient.on === 'dark')}
             <h4>Marker preview</h4>
             <p class="small soft">{onePatient.on === 'shown' ? 'This is the marker on the TAK maps now.' : 'This patient is not on the TAK maps now. This is what the marker would say.'}</p>
+            <p class="small soft">As TAK devices receive it, in English:</p>
             <p class="name" translate="no">{onePatient.name}</p>
             <pre class="remarks" translate="no">{onePatient.remarks}</pre>
             <p class="small soft">{v.conf.out_as === 'report' ? 'Each patient is shown as a casualty report (type b-r-f-h-c) with one patient.' : 'Each patient is shown as a spot marker (type b-m-p-s-m) in the triage color.'}</p>

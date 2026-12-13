@@ -491,7 +491,17 @@ def test_the_legend_says_what_was_assumed_for_every_node(mf):
     assert r.status_code == 400 and r.json()["detail"] == "Only signal estimates are made into overlays."
     r = mf.get("/api/tak-coverage/download?id=signal:sim1|!nobody", headers=H)
     assert r.status_code == 404 and "no longer has that estimate" in r.json()["detail"]
+    assert mf.get("/api/tak-coverage/download?id=signal&kind=png", headers=H).json()["detail"] == "Choose the data package or the KMZ file to download."
     assert mf.get("/api/tak-coverage/download?id=signal&kind=png", headers=H).status_code == 400 and mf.get("/api/tak-coverage/download?id=" + "x" * 300, headers=H).status_code == 400
+
+
+def test_the_legend_counts_one_and_many_in_words():
+    result = {"kind": "area", "range_km": 30, "t": 1767225600, "settings": {"receiver_height_m": 1.5, "receiver_gain_dbi": 2, "mhz": 906.875, "preset": "LONG_FAST"}}
+    node = lambda i: {"id": "!%08x" % i, "name": "Node %d" % i, "height_m": 2, "power_dbm": 20, "gain_dbi": 2, "known_hw": True}
+    for count, flat, more, flats in ((31, 1, "And 1 more node.", "No elevation data for 1 of the nodes: flat land was assumed around it."),
+                                     (33, 2, "And 3 more nodes.", "No elevation data for 2 of the nodes: flat land was assumed around them.")):
+        lines = O.legend_lines(dict(result, no_terrain=flat), [node(i) for i in range(count)], O.levels_of(LEGEND))
+        assert more in lines and flats in lines and not any(line.startswith("And ") and line != more for line in lines)
 
 
 def test_the_data_package_layout(mf):
@@ -581,7 +591,7 @@ def test_limits_on_size_and_count(mf, monkeypatch):
     # size: a package over the limit is refused, and nothing is kept
     monkeypatch.setattr(L.O, "MOST_PACKAGE", 500)
     r = mf.post("/api/tak-coverage/share", json={"id": "signal:sim1|!00000b03"}, headers=H)
-    assert r.status_code == 422 and "larger than this plugin hands over" in r.json()["detail"] and len(mf.get("/api/tak/files", headers=H).json()["files"]) == 3
+    assert r.status_code == 422 and "larger than this plugin shares" in r.json()["detail"] and len(mf.get("/api/tak/files", headers=H).json()["files"]) == 3
     monkeypatch.setattr(L.O, "MOST_PACKAGE", O.MOST_PACKAGE)
     # detail: a picture of scattered patches is drawn on a coarser grid, so that it stays within the most areas and corner points
     rnd = random.Random(5)
@@ -612,7 +622,7 @@ def test_no_overlay_of_a_node_whose_exact_position_is_not_granted(tmp_path, monk
         hear(c, "!00000a01", "Hilltop", 44.5, -72.5, hw="HELTEC_V3")
         estimate(c, only="sim1|!00000a01")
         v = put(c, files=True, outlines=True, nodes=["sim1|!00000a01"])
-        assert v["positions"] is False and v["results"] == [] and M.EVERY_EXACT in v["note"]           # MeshFu would refuse the list: said, not asked
+        assert v["positions"] is False and v["results"] == [] and v["notes"] == [M.EVERY_EXACT]           # MeshFu would refuse the list: said, not asked
         assert v["choices"] == [] and shapes(c) == {}
         asked, real = [], c.s.ctx.use
         c.s.ctx.use = lambda service, **k: (asked.append(service), real(service, **k))[1]
@@ -642,7 +652,7 @@ def test_one_node_not_granted_keeps_the_whole_picture_back(mf):
     assert by_title(view(mf))["2 nodes"]["state"] == "ready"
     host.store.set_grants(PID, [("tak:write", 1, 1), ("nodes:read", 1, 1), ("positions:read@sim1?precision=exact", 0, 1), ("positions:read@sim2?precision=3km", 0, 1)])
     v = view(mf)                                         # exact on one radio only: MeshFu gives the Coverage estimates to no plugin that is not exact everywhere
-    assert v["results"] == [] and M.EVERY_EXACT in v["note"]
+    assert v["results"] == [] and M.EVERY_EXACT in v["notes"]
     assert mf.get("/api/tak-coverage/download?id=signal", headers=H).status_code == 403
     with pytest.raises(Exception):
         mf.app.state.phost.ctxs[PID].use("coverage.results")                            # and core itself refuses it, whatever this plugin asks

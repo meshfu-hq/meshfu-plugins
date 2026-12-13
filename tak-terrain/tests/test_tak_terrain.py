@@ -294,6 +294,8 @@ def test_resampling_takes_heights_as_they_are_and_says_when_it_cannot():
     for bad in (b"", b"abc", SQUARE[:-2], SQUARE + b"\x00\x00", gzip.compress(b"x" * 5000), b"\x1f\x8bnot gzip", b"PKnot a zip"):
         with pytest.raises(HT.HeightsError):
             HT.unpack(bad)
+    with pytest.raises(HT.HeightsError, match=r"^This plugin does not take that elevation file\. It takes an \.hgt file of 3601 by 3601 heights"):
+        HT.unpack(b"abc")
     assert HT.square_name(44, -73) == "N44W073" and HT.square_name(-5, 7) == "S05E007" and HT.parse_name("N44W073") == (44, -73) and HT.parse_name("S05E007") == (-5, 7)
     assert [HT.parse_name(n) for n in ("N90E000", "N44W181", "S00E010", "N10W000", "n44w073", "N44W73", "", None)] == [None] * 8
 
@@ -451,6 +453,15 @@ def test_a_job_from_made_up_elevation_reaches_the_devices_and_is_taken_back(serv
     assert server.get("/api/tak-terrain/jobs/%s/file" % j["id"], headers=H).status_code == 404 and server.post("/api/tak-terrain/hand", json={"kind": "job", "id": j["id"]}, headers=H).status_code == 404
     # the square stays until it is removed
     assert [s["name"] for s in server.delete("/api/tak-terrain/squares/N44W073", headers=H).json()["squares"]] == [] and server.delete("/api/tak-terrain/squares/N44W073", headers=H).status_code == 404
+    assert server.delete("/api/tak-terrain/squares/N44W073", headers=H).json()["detail"] == "There is no such elevation file here."
+
+
+def test_the_note_in_a_package_counts_unknown_posts_in_words():
+    cell = {"title": "N44 W073", "state": "made", "file": "DTED/w073/n44.dt1", "source_text": "file N44W073.hgt added on this server", "source_arcsec": 3,
+            "lat_arcsec": 3, "lon_arcsec": 3, "method": "copy", "finer": False, "voids": 1, "posts": 1442401}
+    job = {"level": 1, "t": 1767225600, "cells": [cell, dict(cell, title="N44 W072", file="DTED/w072/n44.dt1", voids=7)]}
+    about = M.Terrain.about_text(job, {"upload"})
+    assert " 1 of 1442401 posts is unknown.\r\n" in about and " 7 of 1442401 posts are unknown.\r\n" in about
 
 
 def test_area_level_and_size_limits_refuse(mf):
@@ -469,6 +480,10 @@ def test_area_level_and_size_limits_refuse(mf):
                 dict(box(81.2, 10.2, 81.4, 10.4), allow_finer="yes")):
         r = mf.post("/api/tak-terrain/jobs", content=json.dumps(bad).replace("Infinity", "1e999"), headers=dict(H, **{"Content-Type": "application/json"}))
         assert r.status_code in (400, 422), bad
+    # each edge is named in a whole sentence of its own, and so is the longest name
+    assert [post(b).json()["detail"] for b in (box(-91, 0, -90, 1), box(44, -73, 91, -72), box(44, -181, 45, -72), box(44, 179, 45, 181))] == [
+        "The south edge is a number from -90 to 90.", "The north edge is a number from -90 to 90.", "The west edge is a number from -180 to 180.", "The east edge is a number from -180 to 180."]
+    assert post(dict(box(81.2, 10.2, 81.4, 10.4), name="x" * 300)).json()["detail"] == "The name must be at most 200 characters."
     assert view(mf)["jobs"] == []
     # a finer level than the heights support is refused unless asked for, and then the cell says so
     why = job(mf, (81.2, 10.2, 81.4, 10.4), level=2, expect=409)

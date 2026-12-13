@@ -419,11 +419,11 @@ def test_nothing_is_sent_while_dark_not_allowed_or_without_its_radio(tmp_path):
     assert book.view()["dark"] is True
     ctx.is_dark = False
     ctx.grants.remove(SEND)
-    refused("Sending is not allowed yet: an administrator allows it under Plugins, Contacts beyond the mesh, Permissions.")
+    refused("Sending is not allowed yet. An administrator allows it in the Plugin manager (Contacts beyond the mesh, Permissions…).")
     assert book.view()["missing"] == ["Sending what TAK users write to the contacts is not allowed yet (messages:send)."]
     ctx.grants.append(SEND)
     ctx.fail = type("PermissionDenied", (Exception,), {})("This plugin has not been granted messages:send@r1/direct/!aa01.")      # allowed, but not for this radio
-    refused("Sending is not allowed yet: an administrator allows it under Plugins, Contacts beyond the mesh, Permissions.")
+    refused("Sending is not allowed yet. An administrator allows it in the Plugin manager (Contacts beyond the mesh, Permissions…).")
     ctx.fail = type("RateLimited", (Exception,), {})("Rate limit reached; try again in 40 s.")
     refused("MeshFu's limit on what this plugin sends is reached. Try again in a minute.")
     ctx.fail = None
@@ -566,7 +566,7 @@ def test_a_satellite_modem_is_one_contact_on_its_private_gateway_channel(tmp_pat
     b.t[0] += M.GAP_S
     b.write(gid, "must not go")
     b.hear("sat", "and is not read", channel=0)
-    assert len(ctx.sent) == 1 and ctx.says == [("Not sent to Sat link. The radio's gateway channel is not there or is open, not private: nothing is sent on it.", None, "ANDROID-a")]
+    assert len(ctx.sent) == 1 and ctx.says == [("Not sent to Sat link. The radio's gateway channel is missing or not private: nothing is sent on it.", None, "ANDROID-a")]
     # a mesh radio is never reached this way, private channel or not
     ctx.rows[0]["capabilities"] = ["channels"]
     with pytest.raises(M.ContactError, match="has no direct messages"):

@@ -793,9 +793,9 @@ def test_a_form_is_shared_with_the_tak_devices_and_taken_back(server):
 # ---------------------------------------------------------------------------------------- settings and who may do what
 def test_settings_are_checked_and_reports_and_patients_are_for_operators(server):
     said = lambda body: (lambda r: r.json()["detail"] if r.status_code == 400 else r.status_code)(server.put("/api/tak-casualty", json=body, headers=H))
-    assert said({"in": "yes"}) == "A setting is enabled or disabled: true or false." and said({"names": 1}) == "A setting is enabled or disabled: true or false."
+    assert said({"in": "yes"}) == "A setting that is enabled or disabled must be true or false." and said({"names": 1}) == "A setting that is enabled or disabled must be true or false."
     assert said({"out_as": "alert"}) == "Patients are shown as markers (marker) or as casualty reports (report)." and said({"color": "red", "in": True}) == "Unknown setting: color."
-    assert said({"in": True, "out": True, "forms": "x"}) == "A setting is enabled or disabled: true or false."
+    assert said({"in": True, "out": True, "forms": "x"}) == "A setting that is enabled or disabled must be true or false."
     assert view(server)["conf"] == M.DEFAULTS                                               # a refused change changes nothing, not even its good half
     assert server.put("/api/tak-casualty", json=["in"], headers=H).status_code == 422
     assert put(server, out_as="report")["conf"]["out_as"] == "report" and put(server, out_as="marker", names=True)["conf"] == dict(M.DEFAULTS, names=True)

@@ -111,7 +111,7 @@
     radio: { label: 'Radio', get: (r: any) => r.radio_label },
     ...(isAdmin ? { peer: { label: 'Address', get: (r: any) => r.peer } } : {}),
     heard: { label: 'Last heard', get: (r: any) => r.heard, kind: 'time' },
-    written: { label: 'Last written', get: (r: any) => r.written, kind: 'time' },
+    written: { label: 'Last sent', get: (r: any) => r.written, kind: 'time' },
     sent: { label: 'Sent today', get: (r: any) => r.sent_today, kind: 'number' },
     to: { label: 'Answers go to', get: answersTo },
     on: { label: 'Enabled', get: (r: any) => r.on, kind: 'flag' },
@@ -128,7 +128,7 @@
   {#if !v}<p class="soft">Loading…</p>
   {:else}
     {#if v.dark}<p class="note">MeshFu is dark: nothing is sent.</p>{/if}
-    {#if v.missing?.length}<div class="card warn small"><strong>Some permissions are missing.</strong>{#each v.missing as m (m)} <span>{m}</span>{/each} <span>An administrator allows them under Plugins, Contacts beyond the mesh, Permissions.</span>{#if isAdmin && meshfu.open} <button onclick={() => meshfu.open({ permissions: true })}>Open permissions</button>{/if}</div>{/if}
+    {#if v.missing?.length}<div class="card warn small"><strong>Some permissions are missing.</strong>{#each v.missing as m (m)} <span>{m}</span>{/each} <span>An administrator allows them in the Plugin manager (Contacts beyond the mesh, Permissions…).</span>{#if isAdmin && meshfu.open} <button onclick={() => meshfu.open({ permissions: true })}>Open permissions</button>{/if}</div>{/if}
     {#if v.note}<p class="note small">{v.note}</p>{/if}
 
     {#if form}
@@ -142,7 +142,7 @@
           {:else}
             <label>Radio
               <select value={form.radio} onchange={(e) => pickRadio(e.currentTarget.value)}>
-                {#if !usable.length}<option value="">No radio can reach one person now</option>{/if}
+                {#if !usable.length}<option value="">No radio can send direct messages now</option>{/if}
                 {#each usable as r (r.id)}<option value={r.id}>{r.label}</option>{/each}
               </select></label>
             {#if radio?.way === 'direct'}
@@ -202,7 +202,7 @@
             <div class="row wrap head">
               <strong class="grow name" translate="no">{r.name}</strong>
               {#if isAdmin}
-                {#if removing === r.id}<span class="small">Remove this contact?</span><button class="danger" onclick={() => remove(r)} disabled={busy}>Remove</button><button onclick={() => (removing = '')}>Keep</button>
+                {#if removing === r.id}<span class="small">Remove this contact?</span><button class="danger" onclick={() => remove(r)} disabled={busy}>Remove</button><button onclick={() => (removing = '')}>Cancel</button>
                 {:else}<label class="tick"><input type="checkbox" checked={r.on} disabled={busy} onchange={(e) => setContact(r, e.currentTarget.checked)} /> <span>Enabled</span></label><button onclick={() => openEdit(r)} disabled={busy}>Change</button><button onclick={() => (removing = r.id)} disabled={busy}>Remove…</button>{/if}
               {/if}
             </div>
@@ -211,7 +211,7 @@
               <div class="f"><span class="lab">Radio</span><span class="val" translate="no">{r.radio_label}</span></div>
               {#if isAdmin}<div class="f"><span class="lab">Address</span><span class="val" translate="no">{r.peer || '—'}</span></div>{/if}
               <div class="f"><span class="lab">Last heard</span><span class="val">{r.heard ? ago(r.heard) : '—'}</span></div>
-              <div class="f"><span class="lab">Last written</span><span class="val">{r.written ? ago(r.written) : '—'}</span></div>
+              <div class="f"><span class="lab">Last sent</span><span class="val">{r.written ? ago(r.written) : '—'}</span></div>
               <div class="f"><span class="lab">Sent today</span><span class="val" translate="no">{`${r.sent_today} / ${r.daily}`}</span></div>
               {#if !isAdmin}<div class="f"><span class="lab">Enabled</span><span class="val">{r.on ? 'Yes' : 'No'}</span></div>{/if}
               <div class="f wide"><span class="lab">Answers go to</span><span class="val">{#if r.to === 'everyone'}<span>Everyone connected</span>{:else if r.writer}<span translate="no">{r.writer}</span><span class="under soft">{`Wrote last, ${ago(r.writer_t)}.`}</span>{:else}<span>Nobody yet</span><span class="under soft">No TAK device wrote to this contact in the last 24 hours.</span>{/if}
@@ -237,7 +237,7 @@
         <li>{`An answer goes to the TAK device that last wrote to that contact, if that was within the last ${v.limits.writer_hours} hours. If that device is not connected, a few answers wait for it.`}</li>
         <li>Every message from that person counts as an answer, even one that answers something written in MeshFu's Inbox.</li>
         <li>An answer that goes to no TAK device is still in MeshFu's Inbox, in the conversation with that person.</li>
-        <li>A contact that is a mesh node is shown where the node last reported to be, if this plugin may read nodes and their positions.</li>
+        <li>A contact that is a mesh node is shown at the node's last reported position, if this plugin may read nodes and their positions.</li>
         <li>Every other contact has no position. TAK needs one for each contact, so it is given latitude 0, longitude 0, which TAK uses for an unknown position.</li>
         <li>Nothing is sent while MeshFu is dark.</li>
       </ul>
