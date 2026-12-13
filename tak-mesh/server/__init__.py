@@ -316,10 +316,10 @@ class Link:
             return None, why
         if c["format"] == "meshtastic":
             if not granted(self.ctx, "radios:control@" + c["radio"]):
-                return None, "Sending TAK packets is not allowed yet: an administrator allows it under Plugins, TAK over the mesh, Permissions."
+                return None, "Sending TAK packets is not allowed yet. An administrator allows it in the Plugin manager (TAK over the mesh, Permissions…)."
             return ch, None
         if not granted(self.ctx, "messages:send@%s/channel/%s" % (c["radio"], ch.get("index"))):
-            return None, "Sending is not allowed yet: an administrator allows it under Plugins, TAK over the mesh, Permissions."
+            return None, "Sending is not allowed yet. An administrator allows it in the Plugin manager (TAK over the mesh, Permissions…)."
         if self.room(c["radio"]) < LEAST_TEXT:
             return None, "This radio's messages are too short to carry the link."
         return ch, None

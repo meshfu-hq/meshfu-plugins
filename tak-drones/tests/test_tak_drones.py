@@ -594,6 +594,15 @@ def test_only_a_short_list_of_messages_can_leave_on_the_vehicle_link():
     assert ok(*long(176, param1=1, param2=17), fam="px4") and ok(*long(176, param1=1, param2=4, param3=3), fam="ardupilot") and ok(*long(176, param1=1, param2=4), fam=None)
     # the messages that would write a parameter, upload a mission or steer by hand are not even in the plugin's list of messages
     assert not {23, 39, 44, 69, 70, 73, 82, 84} & set(MAV.MESSAGES)
+    # what became of each step is said in whole sentences (the page translates each sentence whole): every step a command
+    # can have has its own four, and the vehicle's every answer its own sentence
+    import re
+    src = open(VEH.__file__).read()
+    words = set(re.findall(r'long\(CMD_[A-Z_]+, "([^"]+)"', src)) | set(re.findall(r'reposition\(lat, lon, h, "([^"]+)"\)', src))
+    assert words == set(VEH.STEP_LINES) and len(words) == 10
+    for lines in list(VEH.STEP_LINES.values()) + [VEH.STEP_ANY]:
+        assert len(lines) == 4 and all(t[0].isupper() and t.endswith(".") for t in lines) and (lines[2] % 3).endswith(" within 3 seconds.") and "%" not in lines[0] + lines[1] + lines[3]
+    assert set(VEH.ANSWERS) == set(MAV.RESULT) - {0} and all(VEH.ANSWERS[k] == "Its answer: %s." % MAV.RESULT[k] for k in VEH.ANSWERS)
     text = open(VEH.__file__).read() + open(P.__file__).read() + open(RID.__file__).read()
     assert "ctx.send" not in text and "ctx.call" not in text and "ctx.offer" not in text and "ctx.on(" not in text and "import socket" not in open(P.__file__).read()
 
@@ -644,6 +653,13 @@ def test_remote_id_messages_are_decoded_from_their_bytes():
     # a report a receiver hands over already decoded: checked field by field
     r = ODID.report({"id": " " + SERIAL + "\n", "ua_type": 2, "lat": 44.5, "lon": -72.5, "alt": 350, "course": 360, "speed": 5, "operator_lat": 0, "operator_lon": 0, "description": None, "auth": False})
     assert r == {"id": SERIAL, "id_type": 0, "ua_type": 2, "lat": 44.5, "lon": -72.5, "alt": 350.0, "course": 0.0, "speed": 5.0}
+    for bad, why in (({"ua_type": 2.5}, "ua_type must be a whole number."), ({"speed": "fast"}, "speed must be a number."), ({"lat": 44.5}, "lat and lon must be given together.")):
+        with pytest.raises(ODID.OdidError) as got:
+            ODID.report(bad)
+        assert str(got.value) == why
+    with pytest.raises(ODID.OdidError) as got:
+        ODID.decode(bytes([0xF2, 25, 2]) + odid_basic(SERIAL))
+    assert str(got.value) == "The message pack's header does not match its length: 28 bytes for 2 messages of 25 bytes."
     for bad in ({"lat": 91, "lon": 0}, {"lat": 44.5}, {"lat": "44.5", "lon": -72.5}, {"lat": float("nan"), "lon": 1}, {"ua_type": 16}, {"ua_type": 2.5}, {"status": True}, {"speed": -1}, {"speed": 300},
                 {"climb": 99}, {"height_ref": "sea"}, {"operator_place": "moon"}, {"id": 12345}, {"id": "x" * 300}, {"auth": "yes"}, {"mac": "aa:bb"}, {"alt": 99999}, [], "text"):
         with pytest.raises(ODID.OdidError):
@@ -691,7 +707,7 @@ def test_the_ingest_key(mf, tmp_path):
     assert mf.post(REPORT, content=b"[" + b" " * 70000 + b"]", headers={"X-Drones-Key": key}).status_code == 413
     for bad, why in (({"raw": odid_basic(SERIAL).hex()[:-2], "source": "s"}, "not an Open Drone ID message"), ({"raw": "zz", "source": "s"}, "hexadecimal"), ({"raw": odid_location(1, 2).hex()}, "needs a source or an id"),
                      ({"source": "s", "raw": odid_basic(SERIAL).hex(), "lat": 1, "lon": 2}, "not both"), ({"source": "s", "transport": "carrier pigeon", "id": "X"}, "transport"),
-                     ({"source": "s", "id": "X", "rssi": 400}, "rssi"), ({"source": "s", "id": "X", "speed": "fast"}, "speed"), ({"source": "s", "id": "X", "extra": 1}, "Unknown field"), ("text", "JSON object")):
+                     ({"source": "s", "id": "X", "rssi": 400}, "rssi"), ({"source": "s", "id": "X", "speed": "fast"}, "speed must be a number."), ({"source": "s", "id": "X", "extra": 1}, "Unknown field"), ("text", "JSON object")):
         r = mf.post(REPORT, json=bad, headers={"X-Drones-Key": key})
         assert r.status_code == 400 and why in r.json()["detail"], (bad, r.text)
     mixed = mf.post(REPORT, json=[one, {"source": "s", "id": "X", "extra": 1}], headers={"X-Drones-Key": key}).json()
@@ -915,7 +931,7 @@ def test_each_precondition_refuses_arming_with_its_line(mf, sim):
     assert code == 409 and armed_sent() == []
     for part in ("The vehicle has no 3D position fix.", "The vehicle has not reported its home position.", "The battery is at 20 %: it must be above 30 %.",
                  "The vehicle's link-loss failsafe is disabled (ArduPilot FS_GCS_ENABLE is 0). Enable it on the vehicle with its own setup program.",
-                 "No fence is set on this page: an administrator sets a radius around home and a greatest height.", "MeshFu cannot tell whether the vehicle is inside the fence.",
+                 "No fence is set on this page: an administrator sets a radius around home and a maximum height.", "MeshFu cannot tell whether the vehicle is inside the fence.",
                  "The vehicle has no name on this page: an administrator gives it one.", "Type the vehicle's name exactly as it is on this page to arm it."):
         assert part in why, part
     assert set(lines()) == {"fix", "home", "battery", "failsafe", "fence", "inside", "name"}
@@ -944,13 +960,13 @@ def test_each_precondition_refuses_arming_with_its_line(mf, sim):
     mf.post("/api/tak-drones/failsafe/read", headers=pilot)
     until(lambda: "system ID 250" in lines().get("failsafe", ""), what="the ground station ID to be read")
     time.sleep(1.05)
-    assert arm() == (409, "The vehicle watches for a ground station with system ID 250, and MeshFu sends as 255: its link-loss failsafe would not notice this link.")
+    assert arm() == (409, "The vehicle's link-loss failsafe watches for a ground station with system ID 250, but MeshFu uses system ID 255: the failsafe would not notice if this link were lost.")
     # ... which answers nothing at all: MeshFu cannot tell, and refuses
     sim.params = {}
     mf.post("/api/tak-drones/failsafe/read", headers=pilot)
     mf.d.vehicle.params.clear()
     time.sleep(1.05)
-    assert arm() == (409, "The vehicle has not answered for its parameter FS_GCS_ENABLE, so MeshFu cannot tell what it does when the link is lost.")
+    assert arm() == (409, "The vehicle has not sent its parameter FS_GCS_ENABLE, so MeshFu cannot tell what it does when the link is lost.")
     sim.params = {"FS_GCS_ENABLE": 1}
     mf.post("/api/tak-drones/failsafe/read", headers=pilot)
     until(lambda: "MAV_GCS_SYSID or SYSID_MYGCS" in lines().get("failsafe", ""), what="the first parameter to be read")
@@ -992,9 +1008,9 @@ def test_each_precondition_refuses_arming_with_its_line(mf, sim):
 def test_a_vehicle_that_refuses_and_an_autopilot_or_a_kind_meshfu_does_not_know(mf, sim):
     pilot = flying(mf, sim)
     sim.arm_result = 4                               # the vehicle's own checks say no: its answer and its words are shown
-    assert command(mf, pilot, command="arm", name="Kestrel") == (200, "The vehicle answered: failed (arm).") and sim.armed is False
+    assert command(mf, pilot, command="arm", name="Kestrel") == (200, "The vehicle did not accept the arming command. Its answer: failed.") and sim.armed is False
     until(lambda: any("PreArm: Compass not calibrated" == t["text"] and t["severity"] == "critical" for t in view(mf)["vehicle"]["state"]["texts"]), what="the vehicle's own words")
-    assert log(mf)[0]["ok"] is False and log(mf)[0]["result"] == "The vehicle answered: failed (arm)."
+    assert log(mf)[0]["ok"] is False and log(mf)[0]["result"] == "The vehicle did not accept the arming command. Its answer: failed." and log(mf)[0]["stage"] == "not_accepted"
     # an autopilot that is neither ArduPilot nor PX4: MeshFu cannot tell what it does when the link is lost, and sends it no command
     sim.autopilot = 0
     until(lambda: view(mf)["vehicle"]["state"]["family"] == "", what="the other autopilot")
@@ -1069,8 +1085,8 @@ def test_a_command_outside_the_fence_or_over_the_height_is_refused(mf, sim):
     assert command(mf, pilot, command="takeoff", height=20) == (409, "The vehicle is not armed.")
     time.sleep(1.05)
     assert command(mf, pilot, command="arm", name="Kestrel")[0] == 200
-    for height, line in ((61, "The height must be from 2 m to the fence's greatest height, 60 m: 61 m is refused."), (1, "The height must be from 2 m to the fence's greatest height, 60 m: 1 m is refused."),
-                         (500.5, "The height must be from 2 m to the fence's greatest height, 60 m: 500.5 m is refused.")):
+    for height, line in ((61, "The height must be from 2 m to the fence's maximum height, 60 m: 61 m is refused."), (1, "The height must be from 2 m to the fence's maximum height, 60 m: 1 m is refused."),
+                         (500.5, "The height must be from 2 m to the fence's maximum height, 60 m: 500.5 m is refused.")):
         time.sleep(1.05)
         assert command(mf, pilot, command="takeoff", height=height) == (409, line)
     for bad in ("high", None, float("inf"), -5, True):
@@ -1085,7 +1101,7 @@ def test_a_command_outside_the_fence_or_over_the_height_is_refused(mf, sim):
     # going to a point: inside the radius and under the height, or refused
     north = lambda meters: HOME[0] + meters / 111194.9
     for body, line in (({"lat": north(250), "lon": HOME[1], "height": 30}, "That point is outside the fence: 250 m from home, and the fence is 200 m."),
-                       ({"lat": north(100), "lon": HOME[1], "height": 80}, "The height must be from 2 m to the fence's greatest height, 60 m: 80 m is refused."),
+                       ({"lat": north(100), "lon": HOME[1], "height": 80}, "The height must be from 2 m to the fence's maximum height, 60 m: 80 m is refused."),
                        ({"lat": 10.0, "lon": 20.0, "height": 30}, None)):
         time.sleep(1.05)
         code, why = command(mf, pilot, command="goto", **body)
@@ -1102,7 +1118,7 @@ def test_a_command_outside_the_fence_or_over_the_height_is_refused(mf, sim):
     until(lambda: round(view(mf)["vehicle"]["state"]["from_home"] or 0) in range(125, 132) and view(mf)["vehicle"]["state"]["height"] == 30.0, what="the vehicle at the point")
     # changing height: where it is, to a height under the fence's
     time.sleep(1.05)
-    assert command(mf, pilot, command="height", height=75) == (409, "The height must be from 2 m to the fence's greatest height, 60 m: 75 m is refused.")
+    assert command(mf, pilot, command="height", height=75) == (409, "The height must be from 2 m to the fence's maximum height, 60 m: 75 m is refused.")
     time.sleep(1.05)
     assert command(mf, pilot, command="height", height=45) == (200, "Accepted by the vehicle.")
     cmd, p = sim.commands()[-1]
@@ -1199,9 +1215,10 @@ def test_the_log_is_kept_shown_and_never_changed(mf, sim):
     assert command(mf, pilot, command="takeoff", height=99)[0] == 409
     rows = log(mf)
     assert [(r["who"], r["what"], r["ok"]) for r in rows] == [("pilot1", "Take off", False), ("pilot1", "Land", True), ("pilot1", "Take off to 15 m", True), ("pilot1", "Arm", True)]
-    assert rows[0]["result"].startswith("Refused: The height must be from 2 m to the fence's greatest height, 60 m: 99 m is refused.") and rows[1]["result"] == "Accepted by the vehicle."
+    assert rows[0]["result"].startswith("Refused: The height must be from 2 m to the fence's maximum height, 60 m: 99 m is refused.") and rows[1]["result"] == "Accepted by the vehicle."
     assert all(t0 - 1 <= r["t"] <= time.time() for r in rows) and [r["n"] for r in rows] == sorted((r["n"] for r in rows), reverse=True)
     assert [s["stage"] for s in rows[3]["steps"]] == ["sent", "sent", "done"] and [s["stage"] for s in rows[0]["steps"]] == ["refused"]
+    assert [r["stage"] for r in rows] == ["refused", "done", "done", "done"]                  # the page shows it as one word: Refused, Accepted
     assert mf.get("/api/tak-drones/log", headers=account(mf, "vic", "viewer")).json()["log"] == rows and mf.get("/api/tak-drones/log").status_code == 401       # shown to everyone signed in
     assert len(mf.get("/api/tak-drones/log?limit=2", headers=H).json()["log"]) == 2
     # never changed: there is no route for it, and the database itself refuses a change or a removal
@@ -1250,7 +1267,7 @@ def test_link_loss_sends_nothing_later(server, sim):
     north = HOME[0] + 100 / 111194.9
     t0 = time.time()
     code, result = command(server, pilot, command="goto", lat=north, lon=HOME[1], height=30)
-    assert (code, result) == (200, "Sent (go to the point); the link was lost before the vehicle answered. Nothing is sent again.") and time.time() - t0 < 2.5
+    assert (code, result) == (200, "The go-to command was sent, but the link was lost before the vehicle answered. Nothing is sent again.") and time.time() - t0 < 2.5
     assert [c[0] for c in sim.commands()].count(192) == 1
     v = view(server)
     assert v["vehicle"]["link"] == "lost" and v["vehicle"]["lost_at"] >= t0 and v["vehicle"]["state"]["fresh"] is False
@@ -1267,7 +1284,7 @@ def test_link_loss_sends_nothing_later(server, sim):
         code, why = command(server, pilot, **body)
         assert code == 409 and "The link to the vehicle is lost." in why
     assert server.d.vehicle.waiting is None and log(server)[0]["result"].startswith("Refused: The link to the vehicle is lost.")
-    assert log(server)[4]["result"] == "Sent (go to the point); the link was lost before the vehicle answered. Nothing is sent again." and log(server)[4]["ok"] is False
+    assert log(server)[4]["result"] == "The go-to command was sent, but the link was lost before the vehicle answered. Nothing is sent again." and log(server)[4]["ok"] is False and log(server)[4]["stage"] == "lost"
     # the vehicle can be reached again: MeshFu connects, and sends its heartbeat and its reads, but no command: not the one cut off, not those refused meanwhile
     seen = len(sim.got)
     sim.drop_on = None
@@ -1283,8 +1300,8 @@ def test_link_loss_sends_nothing_later(server, sim):
     server.d.vehicle.ACK_WAIT_S = 0.8
     time.sleep(1.05)
     t0 = time.time()
-    assert command(server, pilot, command="rtl") == (200, "Sent (return to launch); the vehicle did not answer within 0 seconds. Nothing is sent again.") or True
-    assert 0.7 <= time.time() - t0 < 2.5 and log(server)[0]["ok"] is False and "did not answer" in log(server)[0]["result"]
+    assert command(server, pilot, command="rtl") == (200, "The return-to-launch command was sent, but the vehicle did not answer within 0 seconds. Nothing is sent again.") or True
+    assert 0.7 <= time.time() - t0 < 2.5 and log(server)[0]["ok"] is False and "did not answer" in log(server)[0]["result"] and log(server)[0]["stage"] == "no_answer"
     time.sleep(2.0)
     assert [c[0] for c in sim.commands()].count(20) == 1
     dev.close()

@@ -38,9 +38,9 @@ DEFAULTS = {"rid_on": False,                        # A: take Remote ID reports 
             "pilot": "",                            # the one account that may send a command
             "battery_min": 30,                      # arming needs more battery than this (%)
             "fence_radius_m": 0, "fence_height_m": 0,      # the fence commands are kept inside: 0 means not set, which refuses arming
-            "gcs_sysid": 255}                       # the MAVLink system ID MeshFu sends as (ground stations are 255 by custom)
+            "gcs_sysid": 255}                       # the MAVLink system ID MeshFu uses (ground stations are 255 by custom)
 RANGES = {"mav_port": (1, 65535, "The port is 1 to 65535."), "battery_min": (10, 95, "The battery level for arming is 10 to 95 percent."),
-          "fence_radius_m": (10, 5000, "The fence's radius is 10 to 5000 meters (0 for none)."), "fence_height_m": (5, 500, "The fence's greatest height is 5 to 500 meters (0 for none)."),
+          "fence_radius_m": (10, 5000, "The fence's radius is 10 to 5000 meters (0 for none)."), "fence_height_m": (5, 500, "The fence's maximum height is 5 to 500 meters (0 for none)."),
           "gcs_sysid": (1, 255, "A MAVLink system ID is 1 to 255.")}
 ZERO_OK = ("fence_radius_m", "fence_height_m")
 HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")       # a host name or an IPv4 address; an IPv6 address is checked whole, in host_ok()
@@ -159,7 +159,7 @@ class Drones:
             if "pilot" in body:
                 pilot = body["pilot"]
                 if not isinstance(pilot, str) or len(pilot) > 64 or pilot != clean(pilot, 64):
-                    raise DronesError("The pilot is the name of a MeshFu account, exactly as it signs in.")
+                    raise DronesError("The pilot must be the name of a MeshFu account, exactly as used to sign in.")
                 if pilot in V.RESERVED_NAMES:
                     raise DronesError("That name is not a person's account: the pilot must be one person who signs in with their own password.")
                 c["pilot"] = pilot
@@ -168,7 +168,7 @@ class Drones:
             if c["control_on"] and not c["pilot"]:
                 raise DronesError("Name the pilot before enabling control: one MeshFu account.")
             if (c["fence_radius_m"] > 0) != (c["fence_height_m"] > 0):
-                raise DronesError("A fence is a radius and a greatest height: set both, or 0 for both.")
+                raise DronesError("A fence needs a radius and a maximum height: set both, or 0 for both.")
             changed = sorted(k for k in c if c[k] != self._conf[k])
             self._put("conf", json.dumps(c))
             self._conf = c
@@ -368,7 +368,7 @@ def setup(ctx):
     def command(body: dict = Body(...), who=operator):
         """One command from the pilot: {command: arm (with name: the vehicle's name) | takeoff (height) | hold | rtl |
         land | goto (lat, lon, height) | height (height) | disarm}. Heights are meters above home. Refused for anyone
-        but the pilot, and whenever a check fails; the answer says what became of it, and the log keeps it."""
+        but the pilot, and whenever a check fails; the answer says what the result was, and the log keeps it."""
         if not isinstance(body, dict):
             raise HTTPException(400, "A command is sent as an object.")
         try:
@@ -379,5 +379,5 @@ def setup(ctx):
 
     @ctx.router.get("/api/tak-drones/log")
     def log(limit: int = 300, who=viewer):
-        """The command log, newest first: who, what, when and what became of it. It is only ever added to."""
+        """The command log, newest first: who, what, when and the result. It is only ever added to."""
         return {"log": drones.vehicle.log(limit)}

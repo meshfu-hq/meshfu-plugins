@@ -22,6 +22,9 @@
   const speed = (x: number | null | undefined) => (x == null ? '' : `${num(x, 2)} m/s (${Math.round(x * 2.236936)} mph)`)
   const degrees = (x: number | null | undefined) => (x == null ? '' : `${Math.round(x) % 360}°`)
   const place = (lat: number | null, lon: number | null) => (lat == null || lon == null ? '' : `${lat.toFixed(6)}, ${lon.toFixed(6)}`)
+  // a word from the server's tables (a kind of vehicle or aircraft, a status, a GPS fix, a severity) shown on its own, as a
+  // label with a capital letter: each is then a whole text that the page's translator can look up
+  const label = (s: string | null | undefined) => (s ? s[0].toUpperCase() + s.slice(1) : '')
 
   let v = $state<any>(null), log = $state<any[]>([]), busy = $state(false)
   let fr = $state<any>(null), fm = $state<any>(null), fc = $state<any>(null)      // the three settings forms
@@ -78,11 +81,12 @@
 
   const DRONE_STATE: Record<string, string> = { shown: 'Yes', stale: 'No: not heard for a minute', no_position: 'No: position not known', off: 'No: Remote ID is disabled', dark: 'No: MeshFu is dark' }
   const heardBy = (r: any) => [r.transport, r.receiver].filter(Boolean).join(', ')
+  const transport = (r: any) => (r.transport === 'a receiver' ? 'Other' : label(r.transport))      // "a receiver": the word remoteid.py has for transport "other"
   const sDrones = sorter<any>('tak-drones-heard', {
     name: { label: 'Name', get: (r: any) => r.name },
     id: { label: 'ID', get: (r: any) => r.id },
-    kind: { label: 'Kind', get: (r: any) => r.kind },
-    status: { label: 'Status', get: (r: any) => r.status },
+    kind: { label: 'Kind', get: (r: any) => label(r.kind) },
+    status: { label: 'Status', get: (r: any) => label(r.status) },
     height: { label: 'Height', get: (r: any) => r.height, kind: 'number' as const },
     speed: { label: 'Speed', get: (r: any) => r.speed, kind: 'number' as const },
     operator_id: { label: 'Operator ID', get: (r: any) => r.operator_id },
@@ -116,7 +120,7 @@
     if (el < 0) return fov == null ? `Looks toward ${az}, ${-el}° down.` : `Looks toward ${az}, ${-el}° down, field of view ${fov}°.`
     return fov == null ? `Looks toward ${az}, ${el}° up.` : `Looks toward ${az}, ${el}° up, field of view ${fov}°.`
   }
-  const sTexts = sorter<any>('tak-drones-texts', { t: { label: 'Time', get: (x: any) => x.t, kind: 'time' as const }, severity: { label: 'Severity', get: (x: any) => x.severity }, text: { label: 'Message', get: (x: any) => x.text } }, 't')
+  const sTexts = sorter<any>('tak-drones-texts', { t: { label: 'Time', get: (x: any) => x.t, kind: 'time' as const }, severity: { label: 'Severity', get: (x: any) => label(x.severity) }, text: { label: 'Message', get: (x: any) => x.text } }, 't')
   const sVideo = sorter<any>('tak-drones-video', { name: { label: 'Stream', get: (x: any) => x.name }, uri: { label: 'Address', get: (x: any) => x.uri } }, 'name')
 
   // ---- control
@@ -125,7 +129,7 @@
   const sChecks = sorter<any>('tak-drones-checks', {
     n: { label: 'Order', get: (x: any) => x.n, kind: 'order' as const },
     what: { label: 'Check', get: (x: any) => CHECK[x.key] || x.key },
-    ok: { label: 'Met', get: (x: any) => x.ok, kind: 'flag' as const },
+    ok: { label: 'Passed', get: (x: any) => x.ok, kind: 'flag' as const },
     line: { label: 'What is missing', get: (x: any) => (x.ok ? '' : x.line) },
   }, 'n')
   const checks = $derived(sChecks.sort((v?.control.checks || []).map((x: any, n: number) => ({ ...x, n }))))
@@ -163,19 +167,23 @@
   }
   async function readAgain() { busy = true; const out = await attempt(() => api('/api/tak-drones/failsafe/read', 'POST', {})); busy = false; if (out) { take(out); say('The vehicle is asked for its failsafe settings again.') } }
 
+  // what became of a command, as one word; the log's own line is shown under it as it was kept
+  const RESULT: Record<string, string> = { refused: 'Refused', sent: 'Sent', done: 'Accepted', not_sent: 'Not sent', lost: 'Link lost', no_answer: 'No answer',
+    not_accepted: 'Not accepted', failed: 'Failed' }
+  const resultWord = (r: any) => RESULT[r.stage] || (r.ok ? 'Accepted' : 'Failed')
   const sLog = sorter<any>('tak-drones-log', {
     t: { label: 'Time', get: (r: any) => r.t, kind: 'time' as const },
     who: { label: 'Who', get: (r: any) => r.who },
     what: { label: 'Command', get: (r: any) => r.what },
     ok: { label: 'Carried out', get: (r: any) => r.ok, kind: 'flag' as const },
-    result: { label: 'What became of it', get: (r: any) => r.result },
+    result: { label: 'Result', get: resultWord },
   }, 't')
   const logRows = $derived(sLog.sort(log))
 </script>
 
 <div class="page">
   <h2>Drones</h2>
-  <p class="small soft">Shows drones heard nearby by their Remote ID, and your own vehicle from its MAVLink telemetry, on the maps of the TAK devices connected to this server. One named pilot can send a few commands to that vehicle. Each of the three parts has its own switch, and all start disabled.</p>
+  <p class="small soft">Shows drones heard nearby by their Remote ID, and your own vehicle from its MAVLink telemetry, on the maps of the TAK devices connected to this server. One named pilot can send a few commands to that vehicle. Each of the three parts is enabled separately and starts disabled.</p>
   <p class="notice"><span>The person flying is responsible for following the aviation rules where they fly.</span> <span>This plugin was written without access to a drone, a Remote ID receiver or a vehicle.</span></p>
   {#if !v || !fr}<p class="soft">Loading…</p>
   {:else}
@@ -197,9 +205,9 @@
       {#if admin}
         <h4>The receivers’ key</h4>
         {#if !v.allowed.public}
-          <p class="note small"><span>A receiver is not signed in, so its route needs the permission to answer the public web.</span>{#if meshfu.open} <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button>{/if}</p>
+          <p class="note small"><span>A receiver does not sign in, so this plugin needs the permission to show pages to visitors who are not signed in.</span>{#if meshfu.open} <button class="link" onclick={() => meshfu.open({ permissions: true })}>Permissions…</button>{/if}</p>
         {:else if !v.allowed.ingest}
-          <p class="note small">The permission was given after the plugin started. Disable and enable the plugin to open the receivers’ route.</p>
+          <p class="note small">The permission was given after the plugin started. Disable and enable the plugin again so that receivers can post.</p>
         {/if}
         {#if newKey}
           <p class="small"><span>This is the new key.</span> <span>It is shown only now: copy it into the receiver’s settings.</span></p>
@@ -228,7 +236,7 @@
         {#if operator && v.rid.rows.length}<button onclick={forget} disabled={busy}>Forget the drones heard</button>{/if}
       </div>
       <p class="small soft">{#if v.rid.rows.length}<span>{`${v.rid.shown} of ${v.rid.rows.length} on the TAK maps.`}</span> <span>A marker goes stale a minute after the drone’s last message.</span>{:else}<span>{v.conf.rid_on ? 'No drone has been heard yet.' : 'Remote ID is disabled.'}</span>{/if}</p>
-      {#if v.rid.counts.over}<p class="note small">{`${v.rid.counts.over} drones were not listed because the list was full (${v.rid.most}).`}</p>{/if}
+      {#if v.rid.counts.over}<p class="note small">{v.rid.counts.over === 1 ? `1 drone was not listed because the list was full (${v.rid.most}).` : `${v.rid.counts.over} drones were not listed because the list was full (${v.rid.most}).`}</p>{/if}
       {#if v.rid.rows.length}
         <div class="narrow"><SortPick s={sDrones} /></div>
         <div class="scroll"><table class="small">
@@ -236,13 +244,13 @@
           <tbody>{#each drones as r (r.key)}
             <tr>
               <td class="strong" translate="no">{r.name}</td>
-              <td class:none={!r.id}><span class="lab">ID</span><span translate="no">{r.id}</span>{#if r.id_type}<span class="soft">{` (${r.id_type})`}</span>{/if}</td>
-              <td class:none={!r.kind}><span class="lab">Kind</span>{r.kind}</td>
-              <td class:none={!r.status}><span class="lab">Status</span>{r.status}</td>
+              <td class:none={!r.id}><span class="lab">ID</span><span translate="no">{r.id}</span>{#if r.id_type}<span class="soft">{' · '}</span><span class="soft">{label(r.id_type)}</span>{/if}</td>
+              <td class:none={!r.kind}><span class="lab">Kind</span><span>{label(r.kind)}</span></td>
+              <td class:none={!r.status}><span class="lab">Status</span><span>{label(r.status)}</span></td>
               <td class:none={r.height == null}><span class="lab">Height</span>{meters(r.height)}</td>
               <td class:none={r.speed == null}><span class="lab">Speed</span>{speed(r.speed)}</td>
               <td class:none={!r.operator_id}><span class="lab">Operator ID</span><span translate="no">{r.operator_id}</span></td>
-              <td class:none={!heardBy(r)}><span class="lab">Heard over</span><span>{heardBy(r)}</span></td>
+              <td class:none={!heardBy(r)}><span class="lab">Heard over</span>{#if r.transport}<span>{transport(r)}</span>{/if}{#if r.transport && r.receiver}<span>{', '}</span>{/if}{#if r.receiver}<span translate="no">{r.receiver}</span>{/if}</td>
               <td class:none={r.rssi == null}><span class="lab">Signal</span>{r.rssi == null ? '' : `${r.rssi} dBm`}</td>
               <td><span class="lab">Last heard</span><span class="soft">{ago(r.last)}</span></td>
               <td><span class="lab">On TAK maps</span><span class:yes={r.state === 'shown'}>{DRONE_STATE[r.state] || r.state}</span></td>
@@ -265,7 +273,7 @@
             <input type="number" min="1" max="65535" step="1" bind:value={fm.mav_port} /></label>
           <label>Vehicle name<Hint text="The name on the TAK maps. The pilot types it to arm the vehicle." />
             <input bind:value={fm.name} maxlength="40" placeholder="Kestrel" /></label>
-          <label>MeshFu’s system ID<Hint text="The MAVLink system ID MeshFu sends as while control is enabled. Ground stations usually use 255. The vehicle’s link-loss failsafe watches for one ID, which must be this one." />
+          <label>MeshFu’s system ID<Hint text="The MAVLink system ID MeshFu uses while control is enabled. Ground stations usually use 255. The vehicle's link-loss failsafe watches for one ground station ID, which must be this one." />
             <input type="number" min="1" max="255" step="1" bind:value={fm.gcs_sysid} /></label>
         </div>
         <div class="row wrap gap"><button class="primary" onclick={saveMav} disabled={busy}>Save</button></div>
@@ -281,8 +289,9 @@
       {/if}
       {#if st}
         <dl class="facts">
-          <dt>Vehicle</dt><dd>{`${st.kind}, ${st.autopilot}`}</dd>
-          <dt>Flight mode</dt><dd>{st.mode}</dd>
+          <dt>Vehicle</dt><dd>{label(st.kind) || 'Not reported'}</dd>
+          <dt>Autopilot</dt><dd>{st.family ? st.autopilot : 'Unknown'}</dd>
+          <dt>Flight mode</dt><dd translate="no">{st.mode}</dd>
           <dt>Armed</dt><dd class:bad={st.armed}>{st.armed ? 'Armed' : 'Disarmed'}</dd>
           <dt>On the ground</dt><dd>{st.landed === 'on the ground' ? 'Yes' : st.landed === 'in the air' ? 'No: in the air' : st.landed === 'taking off' ? 'Taking off' : st.landed === 'landing' ? 'Landing' : 'Not reported'}</dd>
           <dt>Position</dt><dd translate="no">{place(st.lat, st.lon) || '—'}</dd>
@@ -290,8 +299,8 @@
           <dt>Speed</dt><dd>{speed(st.speed) || '—'}</dd>
           <dt>Heading</dt><dd>{degrees(st.heading) || '—'}</dd>
           <dt>Battery</dt><dd>{st.battery == null ? 'Not reported' : `${st.battery} %${st.voltage ? `, ${st.voltage.toFixed(1)} V` : ''}`}</dd>
-          <dt>GPS</dt><dd>{st.fix ? `${st.fix}${st.satellites != null ? `, ${st.satellites} satellites` : ''}` : 'Not reported'}</dd>
-          <dt>Home</dt><dd>{st.home ? (st.from_home != null ? `${meters(st.from_home)} away` : 'Known') : 'Not reported'}</dd>
+          <dt>GPS</dt><dd>{#if st.fix}<span>{label(st.fix)}</span>{#if st.satellites != null}<span>{`, ${st.satellites} satellites`}</span>{/if}{:else}<span>Not reported</span>{/if}</dd>
+          <dt>Home position</dt><dd>{st.home ? (st.from_home != null ? `${meters(st.from_home)} away` : 'Known') : 'Not reported'}</dd>
           <dt>Camera</dt><dd>{camLine(st.camera)}</dd>
           <dt>On TAK maps</dt><dd>{v.vehicle.on_map.includes('vehicle') ? 'Yes' : 'No'}</dd>
         </dl>
@@ -318,7 +327,7 @@
           <div class="scroll"><table class="small">
             <thead><tr><SortTh s={sTexts} key="t" /><SortTh s={sTexts} key="severity" /><SortTh s={sTexts} key="text" /></tr></thead>
             <tbody>{#each sTexts.sort(st.texts) as x, i (i)}
-              <tr><td class="soft">{clock(x.t)}</td><td><span class="lab">Severity</span>{x.severity}</td><td class="wide" translate="no">{x.text}</td></tr>
+              <tr><td class="soft">{clock(x.t)}</td><td><span class="lab">Severity</span><span>{label(x.severity)}</span></td><td class="wide" translate="no">{x.text}</td></tr>
             {/each}</tbody>
           </table></div>
         {/if}
@@ -332,16 +341,16 @@
       {#if admin}
         <label class="tick"><input type="checkbox" bind:checked={fc.control_on} /> <span>Enable control</span></label>
         <div class="grid">
-          <label>Pilot<Hint text="The name of one MeshFu account, exactly as it signs in. It needs the operator or administrator role. Only that person, signed in with their own password, can send a command: everyone else, administrators included, sees the state only." />
+          <label>Pilot<Hint text="The name of one MeshFu account, exactly as used to sign in. It needs the operator or administrator role. Only that person, signed in with their own password, can send a command: everyone else, administrators included, sees the state only." />
             <input bind:value={fc.pilot} maxlength="64" autocomplete="off" spellcheck="false" translate="no" /></label>
           <label>Battery needed to arm (%)<Hint text="The vehicle is armed only when its battery is above this level." />
             <input type="number" min="10" max="95" step="1" bind:value={fc.battery_min} /></label>
-          <label>Fence radius (m)<Hint text="How far from home the vehicle may be sent: 10 to 5000 meters. Without a fence the vehicle is not armed." />
+          <label>Fence radius (m)<Hint text="How far from home a command may send the vehicle: 10 to 5000 meters. Without a fence, arming is refused." />
             <input type="number" min="0" max="5000" step="1" bind:value={fc.fence_radius_m} /></label>
-          <label>Greatest height (m)<Hint text="The highest a command may send the vehicle, above home: 5 to 500 meters." />
+          <label>Maximum height (m)<Hint text="The maximum height above home that a command may send the vehicle to: 5 to 500 meters." />
             <input type="number" min="0" max="500" step="1" bind:value={fc.fence_height_m} /></label>
         </div>
-        <p class="small soft">The fence is kept by this page: a command that would go outside it is not sent. Set the vehicle’s own fence as well, with its own setup program.</p>
+        <p class="small soft">This page enforces the fence: a command that would go outside it is not sent. Set the vehicle's own fence as well, with its own setup program.</p>
         <div class="row wrap gap"><button class="primary" onclick={saveControl} disabled={busy}>Save</button></div>
       {/if}
 
@@ -358,12 +367,12 @@
       {#if operator && v.control.active}<button onclick={readAgain} disabled={busy}>Read the failsafe settings again</button>{/if}
 
       <h4>Before arming</h4>
-      <p class="small soft">{ready ? 'Every check is met.' : 'Arming is refused until every check is met.'}</p>
+      <p class="small soft">{ready ? 'All checks pass.' : 'Arming is refused until all checks pass.'}</p>
       <div class="narrow"><SortPick s={sChecks} /></div>
       <div class="scroll"><table class="small">
         <thead><tr><SortTh s={sChecks} key="n" label="#" /><SortTh s={sChecks} key="what" /><SortTh s={sChecks} key="ok" /><SortTh s={sChecks} key="line" /></tr></thead>
         <tbody>{#each checks as x (x.key)}
-          <tr><td class="soft num">{x.n + 1}</td><td class="strong num">{CHECK[x.key] || x.key}</td><td><span class="lab">Met</span><span class:yes={x.ok} class:bad={!x.ok}>{x.ok ? 'Yes' : 'No'}</span></td>
+          <tr><td class="soft num">{x.n + 1}</td><td class="strong num">{CHECK[x.key] || x.key}</td><td><span class="lab">Passed</span><span class:yes={x.ok} class:bad={!x.ok}>{x.ok ? 'Yes' : 'No'}</span></td>
             <td class="wide" class:none={x.ok}>{#if !x.ok}{#each x.lines as line, i (i)}{#if i}{' '}{/if}<span>{line}</span>{/each}{/if}</td></tr>
         {/each}</tbody>
       </table></div>
@@ -374,7 +383,7 @@
       <fieldset class="cmds" disabled={!pilot || busy}>
         <div class="row wrap gap">
           <label class="row inline">Height (m) <input type="number" min={v.control.min_height} max={fence?.height || 500} step="1" bind:value={height} style="width:6em" /></label>
-          <span class="small soft">{`Heights are above home, from ${v.control.min_height} m to the fence’s greatest height.`}</span>
+          <span class="small soft">{`Heights are above home, from ${v.control.min_height} m to the fence's maximum height.`}</span>
         </div>
         <div class="row wrap gap">
           <input bind:value={typed} placeholder="The vehicle’s name, to arm it" aria-label="Type the vehicle’s name to arm it" autocomplete="off" spellcheck="false" style="width:20em" />
@@ -413,7 +422,8 @@
               <td><span class="lab">Who</span><span translate="no">{r.who}</span></td>
               <td class="strong">{r.what}</td>
               <td><span class="lab">Carried out</span><span class:yes={r.ok} class:bad={!r.ok}>{r.ok ? 'Yes' : 'No'}</span></td>
-              <td class="wide">{r.result}{#if r.steps.length > 1}<ul class="steps">{#each r.steps as s, i (i)}<li><span class="soft">{clock(s.t)}</span> <span>{s.result}</span></li>{/each}</ul>{/if}</td>
+              <td class="wide"><span class="lab">Result</span><span class="strong" class:yes={r.ok} class:bad={!r.ok}>{resultWord(r)}</span>
+                <div class="record soft" translate="no">{r.result}{#if r.steps.length > 1}<ul class="steps">{#each r.steps as s, i (i)}<li><span>{clock(s.t)}</span> <span>{s.result}</span></li>{/each}</ul>{/if}</div></td>
             </tr>
           {/each}</tbody>
         </table></div>
@@ -446,7 +456,7 @@
   table :global(th) { text-align: left; position: sticky; top: 0; background: var(--panel); color: var(--soft); }
   table :global(th), td { padding: 0.25em 0.8em 0.25em 0; border-bottom: 1px solid var(--line); vertical-align: top; }
   table :global(th[aria-sort="ascending"]), table :global(th[aria-sort="descending"]) { color: var(--accent); }
-  .steps { margin: 0.2em 0 0; padding-left: 1.1em; }
+  .record { margin-top: 0.15em; } .steps { margin: 0.2em 0 0; padding-left: 1.1em; }
   .strong { font-weight: 600; } .yes { color: var(--ok); } .bad { color: var(--bad); }
   .danger { border-color: var(--bad); color: var(--bad); }
   .link { border: 0; background: none; padding: 0; color: var(--accent); text-align: left; cursor: pointer; }

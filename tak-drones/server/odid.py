@@ -101,7 +101,7 @@ def split(raw):
     if n >= 3 + SIZE and (n - 3) % SIZE == 0 and raw[0] >> 4 == PACK:
         count = raw[2]
         if raw[1] != SIZE or not 1 <= count <= PACK_MOST or n != 3 + SIZE * count:
-            raise OdidError("The message pack does not say what it holds: %d bytes for %d messages of %d bytes." % (n, count, raw[1]))
+            raise OdidError("The message pack's header does not match its length: %d bytes for %d messages of %d bytes." % (n, count, raw[1]))
         out = [raw[3 + i * SIZE:3 + (i + 1) * SIZE] for i in range(count)]
         if any(m[0] >> 4 == PACK for m in out):
             raise OdidError("A message pack cannot hold another pack.")
@@ -246,14 +246,14 @@ def report(fields):
                 raise OdidError("%s must be one of: %s." % (key, ", ".join(lo)))
         else:
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or (kind == "whole" and int(value) != value):
-                raise OdidError("%s must be a %s." % (key, "whole number" if kind == "whole" else "number"))
+                raise OdidError(("%s must be a whole number." if kind == "whole" else "%s must be a number.") % key)
             if not lo <= value <= hi:
                 raise OdidError("%s must be from %s to %s." % (key, lo, hi))
             value = int(value) if kind == "whole" else float(value)
         out[key] = value
     for a, b in PAIRS:                               # a position is both numbers, and not the empty 0, 0
         if (a in out) != (b in out):
-            raise OdidError("%s and %s go together." % (a, b))
+            raise OdidError("%s and %s must be given together." % (a, b))
         if a in out and out[a] == 0 and out[b] == 0:
             del out[a], out[b]
     if out.get("course") == 360:

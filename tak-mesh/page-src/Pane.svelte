@@ -105,7 +105,7 @@
   {:else}
     {#if packets}<p class="small soft lead">Shares the positions and chat of the TAK devices connected here with ATAK phones that have their own Meshtastic radio, and shows those phones here, as Meshtastic TAK packets on one private mesh channel.</p>
     {:else}<p class="small soft lead">Shares the positions and chat of the TAK devices connected here with another MeshFu server, and shows that server's devices here, as short text messages on one private mesh channel. The other server needs this plugin and the same channel.</p>{/if}
-    {#if v.missing?.length}<div class="card warn small"><strong>Some permissions are missing.</strong>{#each v.missing as m (m)} <span>{m}</span>{/each} <span>An administrator allows them under Plugins, TAK over the mesh, Permissions.</span>{#if admin} <button class="mini" onclick={() => meshfu.open({ permissions: true })}>Open permissions</button>{/if}</div>{/if}
+    {#if v.missing?.length}<div class="card warn small"><strong>Some permissions are missing.</strong>{#each v.missing as m (m)} <span>{m}</span>{/each} <span>An administrator allows them in the Plugin manager (TAK over the mesh, Permissions…).</span>{#if admin} <button class="mini" onclick={() => meshfu.open({ permissions: true })}>Open permissions</button>{/if}</div>{/if}
 
     <div class="card">
       <h3>Mesh link</h3>

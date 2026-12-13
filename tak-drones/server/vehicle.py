@@ -69,6 +69,36 @@ CMD_RTL, CMD_LAND, CMD_TAKEOFF, CMD_SET_MODE, CMD_REPOSITION, CMD_ARM, CMD_REQUE
 COMMANDS = ("arm", "takeoff", "hold", "rtl", "land", "goto", "height", "disarm")
 PLAIN = {"arm": "Arm", "takeoff": "Take off", "hold": "Hold position", "rtl": "Return to launch", "land": "Land", "goto": "Go to a point", "height": "Change height", "disarm": "Disarm"}
 COMMAND_WORDS = {CMD_RTL: "return to launch", CMD_LAND: "land", CMD_TAKEOFF: "take off", CMD_SET_MODE: "set mode", CMD_REPOSITION: "go to", CMD_ARM: "arm or disarm"}
+# what became of one step of a command, in whole sentences (the page looks each sentence up whole to translate it): for
+# the words of each step, (not sent; sent, but the link was lost; sent, but no answer within %d seconds; not accepted)
+STEP_LINES = {
+    "set Guided mode": ("The request for Guided mode was not sent.", "The request for Guided mode was sent, but the link was lost before the vehicle answered.",
+                        "The request for Guided mode was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the request for Guided mode."),
+    "arm": ("The arming command was not sent.", "The arming command was sent, but the link was lost before the vehicle answered.",
+            "The arming command was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the arming command."),
+    "disarm": ("The disarming command was not sent.", "The disarming command was sent, but the link was lost before the vehicle answered.",
+               "The disarming command was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the disarming command."),
+    "take off": ("The takeoff command was not sent.", "The takeoff command was sent, but the link was lost before the vehicle answered.",
+                 "The takeoff command was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the takeoff command."),
+    "hold position": ("The request for Hold mode was not sent.", "The request for Hold mode was sent, but the link was lost before the vehicle answered.",
+                      "The request for Hold mode was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the request for Hold mode."),
+    "hold position (Brake mode)": ("The request for Brake mode was not sent.", "The request for Brake mode was sent, but the link was lost before the vehicle answered.",
+                                   "The request for Brake mode was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the request for Brake mode."),
+    "return to launch": ("The return-to-launch command was not sent.", "The return-to-launch command was sent, but the link was lost before the vehicle answered.",
+                         "The return-to-launch command was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the return-to-launch command."),
+    "land": ("The landing command was not sent.", "The landing command was sent, but the link was lost before the vehicle answered.",
+             "The landing command was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the landing command."),
+    "go to the point": ("The go-to command was not sent.", "The go-to command was sent, but the link was lost before the vehicle answered.",
+                        "The go-to command was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the go-to command."),
+    "change height": ("The command to change height was not sent.", "The command to change height was sent, but the link was lost before the vehicle answered.",
+                      "The command to change height was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the command to change height."),
+}
+STEP_ANY = ("The command was not sent.", "The command was sent, but the link was lost before the vehicle answered.",
+            "The command was sent, but the vehicle did not answer within %d seconds.", "The vehicle did not accept the command.")
+# the vehicle's answer when it did not accept a step (MAV_RESULT, as mavlink.py's RESULT words it), each a whole sentence
+ANSWERS = {1: "Its answer: temporarily rejected.", 2: "Its answer: denied.", 3: "Its answer: unsupported.", 4: "Its answer: failed.", 5: "Its answer: in progress.",
+           6: "Its answer: cancelled.", 7: "Its answer: accepted only as COMMAND_LONG.", 8: "Its answer: accepted only as COMMAND_INT.", 9: "Its answer: unsupported frame.",
+           10: "Its answer: not in control."}
 # the link-loss failsafe's parameters, by autopilot: those that must answer (any one name of each group) and those that add words
 FAILSAFE = {"ardupilot": {"need": (("FS_GCS_ENABLE",), ("MAV_GCS_SYSID", "SYSID_MYGCS")), "more": ("FS_GCS_TIMEOUT", "MAV_GCS_SYSID_HI", "FS_OPTIONS")},
             "px4": {"need": (("NAV_DLL_ACT",),), "more": ("COM_DL_LOSS_T",)}}
@@ -484,14 +514,14 @@ class Vehicle:
             return said("unknown", "The vehicle's link-loss failsafe is read from its parameters only while control is enabled.")
         for group in FAILSAFE[fam]["need"]:
             if not any(n in got for n in group):
-                return said("unknown", "The vehicle has not answered for its parameter %s, so MeshFu cannot tell what it does when the link is lost." % " or ".join(group))
+                return said("unknown", "The vehicle has not sent its parameter %s, so MeshFu cannot tell what it does when the link is lost." % " or ".join(group))
         if fam == "ardupilot":
             act, gcs = int(got["FS_GCS_ENABLE"]), int(got["MAV_GCS_SYSID"] if "MAV_GCS_SYSID" in got else got["SYSID_MYGCS"])
             if act == 0:
                 return said("disabled", "The vehicle's link-loss failsafe is disabled (ArduPilot FS_GCS_ENABLE is 0).", "Enable it on the vehicle with its own setup program.")
             hi = int(got["MAV_GCS_SYSID_HI"]) if "MAV_GCS_SYSID_HI" in got else None
             if not (c["gcs_sysid"] == gcs or (hi is not None and hi >= gcs and gcs <= c["gcs_sysid"] <= hi)):
-                return said("mismatch", "The vehicle watches for a ground station with system ID %d, and MeshFu sends as %d: its link-loss failsafe would not notice this link." % (gcs, c["gcs_sysid"]))
+                return said("mismatch", "The vehicle's link-loss failsafe watches for a ground station with system ID %d, but MeshFu uses system ID %d: the failsafe would not notice if this link were lost." % (gcs, c["gcs_sysid"]))
             lines = [COPTER_FS.get(act) or "When this link is lost, the vehicle does what its FS_GCS_ENABLE value of %d says." % act]
             if "FS_GCS_TIMEOUT" in got:
                 lines.append("It does so after %d seconds without MeshFu's heartbeat (ArduPilot FS_GCS_ENABLE is %d, FS_GCS_TIMEOUT is %d)." % (int(got["FS_GCS_TIMEOUT"]), act, int(got["FS_GCS_TIMEOUT"])))
@@ -693,7 +723,7 @@ class Vehicle:
                 ("battery", battery is not None and battery > c["battery_min"],
                  "The vehicle does not report its battery level." if battery is None else "The battery is at %d %%: it must be above %d %%." % (battery, c["battery_min"])),
                 ("failsafe", fs["state"] == "ok", fs["lines"]),
-                ("fence", fence is not None, "No fence is set on this page: an administrator sets a radius around home and a greatest height."),
+                ("fence", fence is not None, "No fence is set on this page: an administrator sets a radius around home and a maximum height."),
                 ("inside", fence is not None and far is not None and far <= fence["radius"],
                  "The vehicle is outside the fence: %d m from home, and the fence is %d m." % (round(far), fence["radius"]) if fence and far is not None else "MeshFu cannot tell whether the vehicle is inside the fence."),
                 ("name", bool(c["name"]), "The vehicle has no name on this page: an administrator gives it one."),
@@ -736,7 +766,7 @@ class Vehicle:
                     return 0.0
                 h = self._number(body, key)
                 if h < self.MIN_HEIGHT_M or h > fence["height"]:
-                    lines.append("The height must be from %d m to the fence's greatest height, %d m: %s m is refused." % (self.MIN_HEIGHT_M, fence["height"], ("%.1f" % h).rstrip("0").rstrip(".")))
+                    lines.append("The height must be from %d m to the fence's maximum height, %d m: %s m is refused." % (self.MIN_HEIGHT_M, fence["height"], ("%.1f" % h).rstrip("0").rstrip(".")))
                 return h
 
             def inside(lat, lon, point):
@@ -820,14 +850,16 @@ class Vehicle:
             self.ctx.db().execute("INSERT INTO log (cmd, t, who, what, stage, result) VALUES (?,?,?,?,?,?)", (cmd, now or time.time(), str(who)[:64], str(what)[:120], stage, str(result)[:400]))
 
     def log(self, limit=300):
-        """The newest commands, each with what became of it: [{"n", "t", "who", "what", "result", "ok", "steps"}]."""
+        """The newest commands, each with its result: [{"n", "t", "who", "what", "result", "stage", "ok", "steps"}]. stage is
+        the last line's: refused (by MeshFu, before anything was sent), sent (no last line was written), done (accepted),
+        not_sent, lost, no_answer or not_accepted (failed, in lines written before these were told apart)."""
         with self.db_mu:
             rows = self.ctx.db().execute("SELECT n, cmd, t, who, what, stage, result FROM log ORDER BY n DESC LIMIT ?", (max(1, min(int(limit), 500)) * 6,)).fetchall()
         by = {}
         for r in reversed(rows):
-            e = by.setdefault(r["cmd"], {"n": r["cmd"], "t": r["t"], "who": r["who"], "what": r["what"], "result": "", "ok": False, "steps": []})
+            e = by.setdefault(r["cmd"], {"n": r["cmd"], "t": r["t"], "who": r["who"], "what": r["what"], "result": "", "stage": "", "ok": False, "steps": []})
             e["steps"].append({"t": r["t"], "stage": r["stage"], "result": r["result"]})
-            e["result"], e["ok"] = r["result"], r["stage"] == "done"
+            e["result"], e["stage"], e["ok"] = r["result"], r["stage"], r["stage"] == "done"
         return sorted(by.values(), key=lambda e: -e["n"])[:max(1, min(int(limit), 500))]
 
     # ---- control: a command from the pilot
@@ -882,27 +914,30 @@ class Vehicle:
     def _run(self, cmd, person, what, steps, who, name, body):
         """Send the command's messages one after the other, each only when the vehicle accepted the one before, and
         each checked again at the moment it is sent: control enabled, the pilot, the link, a fresh heartbeat, the
-        fence and the height. Each is sent once."""
-        result, ok = "", False
+        fence and the height. Each is sent once. The result is whole sentences; the log's last line for the command has
+        the stage done (accepted), not_sent, lost, no_answer or not_accepted."""
+        result, ok, stage = "", False, "not_sent"
         for i in range(len(steps)):
             msgid, values, words = steps[i]
+            said = STEP_LINES.get(words, STEP_ANY)
             c, now = self.conf(), time.time()
             if not self.control_on(c) or not self.is_pilot(who, c):
-                result = "Not sent (%s): control was disabled or the pilot was changed." % words
+                result = said[0] + " Control was disabled or the pilot was changed."
                 break
             if i:                                                        # the first was checked a moment ago; this one again, whole
                 try:
                     msgid, values, words = self._steps(name, body, c, now)[1][-1]
                 except Refused as r:
-                    result = "Not sent (%s): %s" % (words, r.line)
+                    result = said[0] + " " + r.line
                     break
+                said = STEP_LINES.get(words, STEP_ANY)
             w = {"command": values["command"], "event": threading.Event(), "result": None, "progress": False}
             self.waiting = w
             try:
                 self._send(msgid, values)
             except Refused as r:
                 self.waiting = None
-                result = "Not sent (%s): %s" % (words, r.line)
+                result = said[0] + " " + r.line
                 break
             self._log(cmd, person, what, "sent", "Sent: %s." % words, now)
             if not w["event"].wait(self.ACK_WAIT_S) and w["progress"]:
@@ -910,20 +945,20 @@ class Vehicle:
             self.waiting = None
             got, last = w["result"], i == len(steps) - 1
             if got == "lost":
-                result = "Sent (%s); the link was lost before the vehicle answered. Nothing is sent again." % words
+                result, stage = said[1] + " Nothing is sent again.", "lost"
                 break
             if got is None and w["progress"] and last:
                 result, ok = "The vehicle answered that it is carrying the command out.", True
                 break
             if got is None:
-                result = "Sent (%s); the vehicle did not answer within %d seconds. Nothing is sent again." % (words, self.PROGRESS_WAIT_S if w["progress"] else self.ACK_WAIT_S)
+                result, stage = (said[2] % (self.PROGRESS_WAIT_S if w["progress"] else self.ACK_WAIT_S)) + " Nothing is sent again.", "no_answer"
                 break
             if got != M.ACCEPTED:
-                result = "The vehicle answered: %s (%s)." % (M.RESULT.get(got, "result %d" % got), words)
+                result, stage = said[3] + " " + (ANSWERS.get(got) or "Its answer: result %d." % got), "not_accepted"
                 break
             if last:
                 result, ok = "Accepted by the vehicle.", True
-        self._log(cmd, person, what, "done" if ok else "failed", result)
+        self._log(cmd, person, what, "done" if ok else stage, result)
         return {"ok": ok, "result": result, "what": what}
 
     # ---- for the page
