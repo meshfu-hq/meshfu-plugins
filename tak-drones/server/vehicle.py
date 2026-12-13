@@ -211,6 +211,7 @@ class Vehicle:
     ACK_WAIT_S, PROGRESS_WAIT_S, COMMAND_EVERY_S = 3.0, 10.0, 1.0
     PARAM_EVERY_S, PARAM_TRIES, PARAM_CYCLE_S, PARAM_FRESH_S = 2.0, 3, 30.0, 90.0
     HOME_EVERY_S, HOME_FRESH_S, OTHER_S = 5.0, 30.0, 10.0
+    SILENT_S = 5.0                                     # no heartbeat this long on an open connection: the vehicle's link counts as lost
     MIN_HEIGHT_M = 2.0
 
     def __init__(self, ctx, conf, db_mu, grants):
@@ -220,6 +221,7 @@ class Vehicle:
         self.link, self.note, self.since, self.retry_at, self.blocked = "off", "", 0.0, 0.0, None
         self.v, self.sysid, self.others = empty(), None, {}
         self.lost_at, self.last_fix, self.lost_fs = 0.0, None, []
+        self.alerted = False                               # an urgent alert was raised for the present loss: once per loss
         self.seq, self.sent, self.beat_at = 0, {}, 0.0
         self.params, self.param_tries, self.param_at, self.param_cycle_at = {}, {}, 0.0, 0.0
         self.home_req_at = 0.0
@@ -307,6 +309,7 @@ class Vehicle:
             self.v, self.sysid, self.others = empty(), None, {}
             self.params, self.param_tries, self.param_at, self.param_cycle_at, self.home_req_at, self.beat_at = {}, {}, 0.0, 0.0, 0.0, 0.0
             self.link, self.note, self.since = "connected", "", now
+            self.alerted = False                           # a link that is back: a later loss is told again
         self.ctx.emit("changed", None)
 
     def _close(self):
@@ -319,6 +322,35 @@ class Vehicle:
                 pass
         self._drop_waiting("lost")
 
+    def _alert_loss(self, why, now):
+        """The link to the vehicle is lost: an urgent alert in MeshFu (its list of alerts, and every notification set for
+        alerts), with the last place the vehicle reported, and a line in MeshFu's audit log. Once per loss; again only
+        after the link was back. Never sends anything to the vehicle."""
+        if self.alerted:
+            return
+        self.alerted = True
+        c = self.conf()
+        name, fix = (c["name"] or "Vehicle")[:40], self.last_fix
+        at = time.strftime("%H:%M:%S", time.gmtime(now))
+        where = ("Its last reported position was %.5f, %.5f%s." % (fix["lat"], fix["lon"], (", %d m above sea level" % round(fix["alt"])) if fix.get("alt") is not None else "")
+                 if fix else "No position of it is known.")
+        text = "The link to %s was lost at %s UTC. %s %s" % (name, at, why, where)
+        fs = " ".join(self.lost_fs) if self.lost_fs else ""
+        if fs:
+            text += " " + fs
+        try:
+            self.ctx.audit("drones: link to %s lost at %s UTC; %s" % (name, at, where))
+        except Exception:
+            pass
+        if not self.has("alerts:raise"):
+            self.ctx.log.warning("link to the vehicle lost (no alert: raising alerts is not allowed): %s", text)
+            return
+        try:
+            self.ctx.alert("drone", text[:300], title="Drone link lost: %s" % name, level="urgent",
+                           **({"lat": fix["lat"], "lon": fix["lon"]} if fix else {}))
+        except Exception as e:
+            self.ctx.log.warning("the link-loss alert could not be raised: %s", e)
+
     def _lost(self, note, now):
         """The link is gone. Nothing was queued and nothing is kept to send later: what was waiting for an answer is
         told so, and the last place the vehicle reported stays on the TAK maps, named as lost."""
@@ -326,9 +358,12 @@ class Vehicle:
         c = self.conf()
         fs = self.failsafe(c, now)
         with self.mu:
+            was = self.link
             self.link, self.note, self.lost_at, self.retry_at = "lost", note, now, now + self.RECONNECT_S
             self.lost_fs = fs["lines"] if self.control_on(c) else []         # MeshFu sent no heartbeat while control was disabled: its loss sets off nothing
             fix = self.last_fix
+        if was == "connected":
+            self._alert_loss(note, now)
         if fix and self.has("tak:write"):
             name = (c["name"] or "Vehicle")[:40]
             try:
@@ -460,6 +495,11 @@ class Vehicle:
     def _due(self, now, c):
         with self.mu:
             v, sysid = self.v, self.sysid
+        if v["hb_at"] and now - v["hb_at"] > self.SILENT_S:     # the connection is open but the vehicle says nothing: its own link is gone
+            self._alert_loss("It has sent nothing for %d seconds." % int(now - v["hb_at"]), now)
+        elif v["hb_at"] and self.alerted and now - v["hb_at"] <= self.HEARTBEAT_FRESH_S:
+            self.alerted = False                               # heard again
+        with self.mu:
             for other, at in list(self.others.items()):
                 if now - at > self.OTHER_S:
                     del self.others[other]
@@ -983,7 +1023,7 @@ class Vehicle:
                          "texts": list(v["texts"]), "signed": v["signed"], "others": len(self.others),
                          "camera": {k: (round(x, 1) if isinstance(x, float) else x) for k, x in view.items()}, "video": video,
                          "type": marker_type(v["type"])}
-            return {"link": self.link, "note": self.note, "since": self.since, "lost_at": self.lost_at, "lost_failsafe": list(self.lost_fs) if self.link == "lost" else [],
+            return {"link": self.link, "note": self.note, "since": self.since, "lost_at": self.lost_at, "loss_alerts": self.has("alerts:raise"), "lost_failsafe": list(self.lost_fs) if self.link == "lost" else [],
                     "state": state, "on_map": sorted(self.shown),
                     "bad_frames": self.parser.bad, "frames": self.parser.good}
 

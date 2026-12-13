@@ -17,7 +17,7 @@ from meshfu.core.auth import Auth
 
 H = {"Authorization": "Bearer tok"}                  # MeshFu's program token: an administrator called "api", never the pilot
 PID = "tak-drones"
-ALL = ["network:connect@local", "web:public"]
+ALL = ["network:connect@local", "web:public", "alerts:raise@drone"]
 UID = "meshfu-tak-drones-"
 HOME = (44.5, -72.5, 300.0)                          # a made-up place: latitude, longitude, meters above mean sea level
 REPORT = "/api/tak-drones/remoteid/report"
@@ -1195,7 +1195,7 @@ def test_the_excluded_commands_have_no_route(mf, sim):
     assert not [k for k in host.services if k[0] == PID] and PID not in mf.app.state.tak.taps
     manifest = json.load(open(os.path.join(os.path.dirname(VEH.__file__), "..", "meshfu-plugin.json")))
     scopes = manifest["requires"] + [o["scope"] for o in manifest["optional"]]
-    assert scopes == ["tak:write", "network:connect@local", "web:public"] and not manifest.get("services") and not manifest.get("depends") and not manifest.get("uses")
+    assert scopes == ["tak:write", "network:connect@local", "web:public", "alerts:raise@drone"] and not manifest.get("services") and not manifest.get("depends") and not manifest.get("uses")
     assert "only over the vehicle's own direct link" in manifest["about"] and "never over a mesh radio" in manifest["about"] and "Written without access to a vehicle" in manifest["about"]
     assert (manifest["on"], manifest["lite"], manifest["bundle"], manifest["version"], manifest["license"], manifest["author"]) == (False, False, "tak", "1.0.0", "GPL-3.0-only", "The MeshFu project")
     from meshfu.plugin_host import scopes as S
@@ -1457,3 +1457,27 @@ def test_px4(mf):
         assert [VEH.mode_name(12, 2, (m << 16) | (s << 24)) for m, s in ((1, 0), (3, 0), (4, 2), (4, 3), (4, 4), (4, 5), (4, 6), (6, 0))] == ["Manual", "Position", "Takeoff", "Hold", "Mission", "Return", "Land", "Offboard"]
     finally:
         sim.close()
+
+
+def test_a_lost_link_is_an_urgent_alert_with_the_last_position_once(server, sim):
+    """A lost link to the vehicle (the connection drops, or the vehicle goes silent on an open one) is an urgent alert
+    in MeshFu with its last reported position, in the audit log too, once per loss; nothing is sent to the vehicle."""
+    alerts = lambda: [a for a in server.app.state.upkeep.alerts if a["kind"] == "drone"]
+    pilot = flying(server, sim)
+    airborne(server, sim, pilot)
+    assert alerts() == []
+    # the vehicle goes silent while the connection stays open
+    sim.silent = True
+    until(lambda: alerts(), 10, "the alert for a silent vehicle")
+    time.sleep(1.5)
+    a = alerts()
+    assert len(a) == 1 and a[0]["level"] == "urgent" and a[0]["title"] == "Drone link lost: Kestrel"
+    assert "It has sent nothing for" in a[0]["text"] and "Its last reported position was 44.50000, -72.50000" in a[0]["text"]
+    assert any("drones: link to Kestrel lost" in (r.get("detail") or r.get("what") or "") + str(r) for r in server.app.state.store.audit_list(200))
+    # heard again, then the connection drops: one more alert, for that loss
+    sim.silent = False
+    until(lambda: not server.d.vehicle.alerted, 10, "the vehicle to be heard again")
+    sim.drop()
+    until(lambda: len(alerts()) == 2, 10, "the alert for the dropped connection")
+    time.sleep(1.5)
+    assert len(alerts()) == 2 and "was lost at" in alerts()[0]["text"]

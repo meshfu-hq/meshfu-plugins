@@ -285,6 +285,7 @@
       {#if v.vehicle.note}<p class="note small" translate="no">{v.vehicle.note}</p>{/if}
       {#if v.vehicle.link === 'lost'}
         <p class="small">Nothing was kept to send, and nothing is sent again when the link comes back.</p>
+        {#if !v.vehicle.loss_alerts}<p class="note small">A lost link is not raised as an alert yet. An administrator allows it in the Plugin manager (Drones, Permissions).</p>{/if}
         {#if v.vehicle.lost_failsafe.length}<p class="note small">{#each v.vehicle.lost_failsafe as line, i (i)}{#if i}{' '}{/if}<span>{line}</span>{/each}</p>{/if}
       {/if}
       {#if st}

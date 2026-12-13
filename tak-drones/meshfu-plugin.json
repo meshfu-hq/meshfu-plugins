@@ -30,6 +30,10 @@
     {
       "scope": "web:public",
       "why": "let a Remote ID receiver, which is not signed in, post what it hears, with the key you make on the page"
+    },
+    {
+      "scope": "alerts:raise@drone",
+      "why": "raise an urgent alert, with the last known position, when the link to the vehicle is lost (it goes to every notification set for alerts)"
     }
   ],
   "depends": [],
