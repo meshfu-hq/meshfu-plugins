@@ -1,0 +1,49 @@
+{
+  "manifest": 2,
+  "id": "tak-terrain",
+  "name": "Elevation and maps for TAK",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99.1.3",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-terrain",
+  "about": "Makes elevation files (DTED) for an area from public elevation data, and hands them, map sources and offline map files to the TAK devices connected to this server",
+  "icon": "🏔️",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-terrain"
+  ],
+  "requires": [
+    "tak:write"
+  ],
+  "optional": [
+    {
+      "scope": "internet:fetch@s3.amazonaws.com",
+      "why": "fetch the elevation of a job's area from the public Terrain Tiles set, once an administrator has enabled that source (without this, elevation files are added by hand)"
+    },
+    {
+      "scope": "maps:use",
+      "why": "list this server's map layers, to show which of them a TAK app could use"
+    },
+    {
+      "scope": "files:read@layers",
+      "why": "read the map files of this server's map layers, to hand one to the TAK devices"
+    }
+  ],
+  "uses": [
+    "plan",
+    "coverage"
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}
