@@ -1,0 +1,57 @@
+{
+  "manifest": 2,
+  "id": "tak-hazards",
+  "name": "Hazards to TAK",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-hazards",
+  "about": "Shows current hazards around this server on the maps of the TAK devices connected to it: weather warnings, earthquakes, wildfire outlines and river gauges from public United States sources, and the weather radio alerts MeshFu decodes. Each source is enabled separately and starts disabled",
+  "icon": "⚠️",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-hazards"
+  ],
+  "requires": [
+    "tak:write"
+  ],
+  "optional": [
+    {
+      "scope": "location:read",
+      "why": "measure the distance limit from this server's position, and put weather radio alerts there (without it, enter a rectangle)"
+    },
+    {
+      "scope": "internet:fetch@api.weather.gov",
+      "why": "fetch weather warnings from the US National Weather Service"
+    },
+    {
+      "scope": "internet:fetch@earthquake.usgs.gov",
+      "why": "fetch the earthquake list from the US Geological Survey"
+    },
+    {
+      "scope": "internet:fetch@services3.arcgis.com",
+      "why": "fetch wildfire outlines from the National Interagency Fire Center's public map service"
+    },
+    {
+      "scope": "internet:fetch@api.waterdata.usgs.gov",
+      "why": "fetch river gauges' latest stage and flow from the US Geological Survey"
+    },
+    {
+      "scope": "alerts:read",
+      "why": "show the weather radio alerts MeshFu decodes (this plugin raises no alert itself)"
+    }
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}
