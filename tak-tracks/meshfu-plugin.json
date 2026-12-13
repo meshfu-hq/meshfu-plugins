@@ -1,0 +1,54 @@
+{
+  "manifest": 2,
+  "id": "tak-tracks",
+  "name": "Tracks to TAK",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99.1",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-tracks",
+  "about": "Shows the aircraft, ships, APRS stations and satellite trackers MeshFu knows about as moving markers on the maps of the TAK devices connected to this server",
+  "icon": "🛩️",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-tracks"
+  ],
+  "requires": [
+    "tak:write",
+    "radios:read"
+  ],
+  "optional": [
+    {
+      "scope": "nodes:read",
+      "why": "read the aircraft, ships and APRS stations MeshFu has heard"
+    },
+    {
+      "scope": "positions:read@all?precision=exact",
+      "why": "put each track where it is on the TAK devices' maps"
+    },
+    {
+      "scope": "location:read",
+      "why": "apply the distance limit and keep the nearest tracks"
+    },
+    {
+      "scope": "internet:fetch",
+      "why": "fetch the tracker feeds an administrator adds by address, over https only and never from this machine or a private network"
+    }
+  ],
+  "uses": [
+    "radio-traffic",
+    "radio-aprs"
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}
