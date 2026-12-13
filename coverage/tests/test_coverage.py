@@ -219,3 +219,123 @@ def test_hops_counted_only_from_the_chosen_origin(client, monkeypatch, tmp_path)
     assert r.status_code == 200, r.text
     assert seen["origin"] == "%s|%s" % (rid, far["node_id"]) and seen["nodes"][0]["id"] == seen["origin"]
     assert client.get("/api/coverage/area?%s&mode=hops&origin=%s|!nobody" % (view, rid), headers=H).status_code == 400
+
+
+def test_estimates_are_offered_to_other_plugins(client, monkeypatch):
+    """Other plugins (Coverage to TAK) read the estimates the routes last answered with: a list without pictures or
+    positions, and one in full with its picture, bounds and settings. Nothing is worked out for them, and the routes
+    answer exactly as before. The nodes are made up, the land is flat, nothing is fetched."""
+    import base64, io, json, time, numpy as np
+    from PIL import Image
+    from conftest import plugin_module
+    S = plugin_module("coverage", "__init__")                              # for its plain values (the legend, the limit)
+    services = client.app.state.phost.services
+    results, result = services[("coverage", "results")], services[("coverage", "result")]
+    assert results() == [] and result(id="signal") is None
+
+    flat = lambda lat, lon: (np.full(lat.shape, 100.0, dtype=np.float32), True)
+
+    async def area_here(self, *a, **k):                                   # worked out in this process, on flat land
+        self.heights = flat
+        return self.area(*a, **k)
+
+    async def node_here(self, *a, **k):
+        self.heights = flat
+        return self.estimate(*a, **k)
+    mods = [m for m in list(sys.modules.values()) if getattr(m, "CoverageBusy", None)] + [C]     # the plugin's own copy of the module too
+    for m in mods:
+        monkeypatch.setattr(m.Coverage, "run_area", area_here)
+        monkeypatch.setattr(m.Coverage, "run", node_here)
+
+    def hear(node, lat, lon, **more):
+        now = time.time()
+        client.app.state.store.record_packet("sim1", {"nolog": True, "t": now, "facts": [dict({"fact": "node", "node_id": node, "long_name": node}, **more),
+                                                                                         {"fact": "position", "node_id": node, "lat": lat, "lon": lon, "alt": 100, "precision": 32}]})
+    hear("!a", 39.10, -98.10, hw="HELTEC_V3", role="CLIENT")
+    hear("!b", 39.12, -97.95, role="ROUTER")
+    view = "w=-98.3&s=38.9&e=-97.6&n=39.3"
+
+    # one node alone, as the map asks for it: the answer is what it always was, and it is kept
+    r = client.get("/api/coverage/area?%s&only=sim1|!a" % view, headers=H)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert set(out) == {"image", "corners", "nodes", "unknown_hw", "no_terrain", "mode", "legend", "hops", "t", "origin"} and out["nodes"] == 1
+    listed = results()
+    assert [x["id"] for x in listed] == ["signal:sim1|!a"] and listed[0]["nodes"] == ["sim1|!a"] and listed[0]["bounds"] == [-98.3, 38.9, -97.6, 39.3]
+    assert (listed[0]["kind"], listed[0]["mode"], listed[0]["only"], listed[0]["range_km"], listed[0]["preset"], listed[0]["region"], listed[0]["t"]) == ("area", "signal", "sim1|!a", 30.0, "LongFast", "US", out["t"])
+    assert "39.1" not in json.dumps(listed) and "image" not in listed[0] and "picture" not in listed[0]        # the list says neither where a node is nor shows it
+    full = result(id="signal:sim1|!a")
+    assert full["nodes"] == [{"id": "sim1|!a", "lat": 39.10, "lon": -98.10, "hw": "HELTEC_V3", "known_hw": True, "power_dbm": 21, "gain_dbi": 2.0, "height_m": 2.0}]
+    assert full["settings"] == {"preset": "LongFast", "sensitivity_dbm": -131, "mhz": 915, "fade_db": 8.0, "receiver_height_m": 1.5, "receiver_gain_dbi": 2.0}
+    assert full["legend"] == out["legend"] == S.SIGNAL_LEGEND and full["edge_alpha"] == 75 and full["bounds"] == listed[0]["bounds"] and full["unknown_hw"] == 0 and full["no_terrain"] == 0
+    assert "data:image/png;base64," + full["picture"] == out["image"] and "image" not in full
+    # the picture is what the list of colors and the edge say it is: full strength where the node stands, nothing far away
+    pic = np.array(Image.open(io.BytesIO(base64.b64decode(full["picture"]))).convert("RGBA"))
+    h, w = pic.shape[:2]
+    at = pic[int((39.3 - 39.10) / 0.4 * h), int((-98.10 + 98.3) / 0.7 * w)]
+    assert int(pic[..., 3].max()) == 150 and int(at[3]) == 150 and tuple(int(v) for v in at[:3]) == (239, 68, 68) and int(pic[2, w - 3, 3]) < full["edge_alpha"]
+    json.dumps(full)                                                       # everything a service answers can be carried as JSON
+
+    # all nodes, then hops from one of them: one kept for each kind of question, the newest first
+    assert client.get("/api/coverage/area?" + view, headers=H).json()["nodes"] == 2
+    assert client.get("/api/coverage/area?%s&mode=hops&origin=sim1|!a" % view, headers=H).json()["origin"] == "sim1|!a"
+    assert [(x["id"], x["mode"], len(x["nodes"])) for x in results()] == [("hops:sim1|!a", "hops", 2), ("signal", "signal", 2), ("signal:sim1|!a", "signal", 1)]
+    both = result(id="signal")
+    assert [(n["id"], n["known_hw"], n["height_m"]) for n in both["nodes"]] == [("sim1|!b", False, 10.0), ("sim1|!a", True, 2.0)] and both["unknown_hw"] == 1
+    assert result(id="hops:sim1|!a")["edge_alpha"] == 1 and result(id="hops:sim1|!a")["legend"][0]["label"] == "1 hop"
+
+    # one node's own estimate (the route that answers for a single node): answered as before, kept with its own corners
+    r = client.get("/api/coverage/sim1/!a", headers=H)
+    assert r.status_code == 200, r.text
+    one = r.json()
+    assert set(one) == {"image", "corners", "terrain", "ground_m", "height_used_m", "range_km", "covered_share", "farthest_km", "assume", "t"}
+    kept = result(id="node:sim1|!a")
+    assert kept["kind"] == "node" and kept["legend"] == S.SIGNAL_LEGEND and kept["nodes"][0]["height_m"] == one["height_used_m"] and kept["no_terrain"] == 0
+    assert kept["bounds"] == [one["corners"][0][0], one["corners"][2][1], one["corners"][1][0], one["corners"][0][1]] and kept["bounds"][0] < -98.10 < kept["bounds"][2]
+
+    # the same question over another stretch of map is the same estimate (inputs); a node that moved makes a new one
+    before = result(id="signal:sim1|!a")["inputs"]
+    client.get("/api/coverage/area?w=-98.4&s=38.8&e=-97.7&n=39.4&only=sim1|!a", headers=H)
+    again = result(id="signal:sim1|!a")
+    assert again["inputs"] == before and again["bounds"] == [-98.4, 38.8, -97.7, 39.4] and len(results()) == 4
+    hear("!a", 39.11, -98.10)
+    client.get("/api/coverage/area?%s&only=sim1|!a" % view, headers=H)
+    assert result(id="signal:sim1|!a")["inputs"] != before and result(id="signal:sim1|!a")["nodes"][0]["lat"] == 39.11
+
+    # what is not an estimate is not kept: a view with no node in it, and a "come back later"
+    n = len(results())
+    assert client.get("/api/coverage/area?w=10.0&s=10.0&e=10.1&n=10.1", headers=H).json()["nodes"] == 0 and len(results()) == n
+
+    for m in mods:
+        async def busy(self, *a, _busy=m.CoverageBusy, **k):               # each copy of the module has its own class for "busy"
+            raise _busy("An estimate is already being worked out.")
+        monkeypatch.setattr(m.Coverage, "run_area", busy)
+    assert client.get("/api/coverage/area?%s&only=sim1|!b" % view, headers=H).status_code == 202 and len(results()) == n
+
+    # bounded: the newest of each kind, never more than the limit
+    async def quick(self, nodes, bounds, mode, *a, **k):
+        w, s, e, n_ = bounds
+        return {"image": "data:image/png;base64,AAAA", "corners": [[w, n_], [e, n_], [e, s], [w, s]], "nodes": len(nodes), "unknown_hw": 0, "no_terrain": 0, "mode": mode,
+                "legend": [], "hops": {}, "t": time.time(), "origin": None}
+    for m in mods:
+        monkeypatch.setattr(m.Coverage, "run_area", quick)
+    for i in range(S.KEPT_MOST + 3):
+        hear("!n%02d" % i, 39.0 + i / 100, -98.0)
+        assert client.get("/api/coverage/area?%s&only=sim1|!n%02d" % (view, i), headers=H).status_code == 200
+    ids = [x["id"] for x in results()]
+    assert len(ids) == S.KEPT_MOST and ids[0] == "signal:sim1|!n%02d" % (S.KEPT_MOST + 2) and "signal:sim1|!n00" not in ids and "signal" not in ids
+    assert result(id="signal:sim1|!n00") is None and result(id="") is None and result(id="no such") is None
+
+
+def test_kept_height_squares_are_lent_to_other_plugins(client):
+    """Elevation and maps for TAK uses a height square this plugin has already fetched instead of fetching it again:
+    lent as the bytes of its file (another plugin's folder is not readable from a plugin in its own process)."""
+    import base64, os
+    square = client.app.state.phost.services[("coverage", "square")]
+    folder = client.app.state.phost.ctxs["coverage"].data_dir
+    data = bytes(range(256)) * (1201 * 1201 * 2 // 256) + bytes(1201 * 1201 * 2 % 256)
+    with open(os.path.join(folder, "N44W073.hgt"), "wb") as fh:
+        fh.write(data)
+    assert base64.b64decode(square(name="N44W073")) == data
+    assert square(name="N45W073") is None                                   # not kept: nothing
+    assert square(name="../N44W073") is None and square(name="N44W073.hgt") is None and square() is None     # only a square's own name

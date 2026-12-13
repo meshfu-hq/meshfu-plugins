@@ -1,0 +1,41 @@
+{
+  "manifest": 2,
+  "id": "tak-coverage",
+  "name": "Coverage to TAK",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99.1.3",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-coverage",
+  "about": "Puts the Coverage estimate plugin's pictures of where the mesh should be heard on the maps of the TAK devices connected to this server: an overlay file with areas by signal level and a legend, and as an option each chosen node's outline",
+  "icon": "🗺️",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-coverage"
+  ],
+  "requires": [
+    "tak:write",
+    "nodes:read"
+  ],
+  "optional": [
+    {
+      "scope": "positions:read@all?precision=exact",
+      "why": "make overlays and outlines: a coverage picture shows where its nodes stand, so nothing is made from one unless this plugin may read the exact position of every node in it (without this, nothing can be shared)"
+    }
+  ],
+  "uses": [
+    "coverage"
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}
