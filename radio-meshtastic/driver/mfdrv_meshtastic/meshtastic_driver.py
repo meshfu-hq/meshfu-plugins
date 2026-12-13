@@ -96,6 +96,48 @@ def hops_taken(packet):
     return None
 
 
+# ---- Meshtastic's TAK packets (port 72, ATAK_PLUGIN): what the official ATAK plugin sends and reads. A phone running
+# ATAK with that plugin and its own radio needs no network: its position and chat travel as these packets.
+# Names of teams and roles as TAK writes them, by the numbers the packet carries. The two the plugin cannot show
+# (Dark_Blue, Dark_Green) and "unspecified" are never sent: the nearest plain color goes instead.
+TAK_TEAMS = {1: "White", 2: "Yellow", 3: "Orange", 4: "Magenta", 5: "Red", 6: "Maroon", 7: "Purple", 8: "Dark Blue", 9: "Blue", 10: "Cyan", 11: "Teal", 12: "Green",
+             13: "Dark Green", 14: "Brown"}
+TAK_ROLES = {1: "Team Member", 2: "Team Lead", 3: "HQ", 4: "Sniper", 5: "Medic", 6: "Forward Observer", 7: "RTO", 8: "K9"}
+TAK_TEAM_OUT = dict({v: k for k, v in TAK_TEAMS.items()}, **{"Dark Blue": 9, "Dark Green": 12})
+TAK_ROLE_OUT = {v: k for k, v in TAK_ROLES.items()}
+TAK_ROOM = "All Chat Rooms"
+
+
+def read_tak(payload):
+    """A TAK packet's payload in plain values, or {"compressed": True} for one whose words are still packed the way
+    older radios pack them for the air (reading those needs a library this driver does not carry), or None."""
+    try:
+        from meshtastic.protobuf import atak_pb2
+        t = atak_pb2.TAKPacket()
+        t.ParseFromString(payload)
+    except Exception:
+        return {"compressed": True} if payload[:2] == b"\x08\x01" else None      # field 1 (is_compressed) true, then words that are not text
+    if t.is_compressed:
+        return {"compressed": True}
+    uid, _, mid = t.contact.device_callsign.partition("|")
+    out = {"callsign": t.contact.callsign[:60], "uid": uid[:120], "team": TAK_TEAMS.get(t.group.team, "Cyan"), "role": TAK_ROLES.get(t.group.role, "Team Member"),
+           "battery": min(100, t.status.battery) if t.HasField("status") else None}
+    which = t.WhichOneof("payload_variant")
+    if which == "pli":
+        lat, lon = t.pli.latitude_i / 1e7, t.pli.longitude_i / 1e7
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+            return None
+        out["position"] = {"lat": lat, "lon": lon, "alt": t.pli.altitude or None, "speed": t.pli.speed, "course": t.pli.course}
+    elif which == "chat":
+        text = t.chat.message[:400]
+        if text.startswith(("ACK:D:", "ACK:R:")) or not text:
+            return None                               # a receipt for a direct line, not words for anyone
+        out["chat"] = {"text": text, "to": (t.chat.to if t.chat.HasField("to") else TAK_ROOM)[:120], "id": mid[:80]}
+    else:
+        return None
+    return out if out["uid"] or out["callsign"] else None
+
+
 def read_packet(packet, my_num):
     """A packet as the library hands it over -> the packet event for the core (see base.py), or None to ignore it."""
     frm, to = packet.get("from"), packet.get("to")
@@ -165,6 +207,10 @@ def read_packet(packet, my_num):
             err = (d.get("routing") or {}).get("errorReason", "NONE")
             # an answer from this radio itself only means "sent"; from another node it means "received"
             facts.append({"fact": "ack", "packet_id": rid, "ack": ("delivered" if frm != my_num else "sent") if err == "NONE" else "failed: " + str(err)})
+    if port == "ATAK_PLUGIN" and isinstance(d.get("payload"), (bytes, bytearray)):
+        tak = read_tak(bytes(d["payload"]))
+        if tak:
+            out["info"]["tak"] = tak                  # who and where, or what was said: for the plugin that brings such phones into TAK
     if port and port not in ("TEXT_MESSAGE_APP", "ROUTING_APP"):
         body = next((v for k, v in d.items() if isinstance(v, dict) and k != "raw"), None)
         if body:
@@ -263,7 +309,7 @@ class MeshtasticDriver(Driver):
     # two, with success or with why not; one it never reports on is then shown as not confirmed, see MeshFu's core/radios.py)
     capabilities = ("channels", "direct", "position", "acks", "acks_always", "replies", "reactions", "telemetry", "mqtt_marks", "waypoints", "store_forward")
     extras = ("send_waypoint", "delete_waypoint", "store_forward_history", "remote_sections", "remote_settings", "remote_set", "remote_action", "silence",
-              "ptt_check", "ptt_begin", "ptt_audio", "ptt_end", "has_key", "add_contact", "read_contact", "contact_code", "favorite")
+              "ptt_check", "ptt_begin", "ptt_audio", "ptt_end", "has_key", "add_contact", "read_contact", "contact_code", "favorite", "send_tak")
     max_text = 200
     key_lengths, max_name, slots_shift = (0, 1, 16, 32), 11, True
     DEFAULT_PRECISION = 0                   # a new channel shares no position until told otherwise (options that turn something on start off)
@@ -449,9 +495,9 @@ class MeshtasticDriver(Driver):
     # and the program is not always told (seen on a real radio: the second of two texts stayed "pending" for good).
     # Texts wait their turn here, so a quick second message, a reaction, or several messages sent by a program all go;
     # the others, which a person asks for, are refused at once with the time left.
-    PACE = {"text": 2.2, "position": 10.5, "waypoint": 10.5, "readings": 10.5, "trace": 30.5}
+    PACE = {"text": 2.2, "position": 10.5, "waypoint": 10.5, "readings": 10.5, "trace": 30.5, "tak": 3.0}
     PACE_WORDS = {"position": "one position request every 10 seconds", "waypoint": "one waypoint every 10 seconds",
-                  "readings": "one request for readings every 10 seconds", "trace": "one route trace every 30 seconds"}
+                  "readings": "one request for readings every 10 seconds", "trace": "one route trace every 30 seconds", "tak": "one TAK packet every 3 seconds"}
 
     def _pace(self, kind):
         last = self.__dict__.setdefault("_paced", {})
@@ -948,6 +994,59 @@ class MeshtasticDriver(Driver):
         return done
 
     # ---- waypoints, and catching up from a store-and-forward node
+    def send_tak(self, channel, callsign, uid, lat=None, lon=None, alt=None, speed=None, course=None, team="Cyan", role="Team Member", battery=None,
+                 text=None, to=None, message_id=None):
+        """One TAK packet as the official ATAK plugin sends them: a position (lat and lon given), or a chat line (text
+        given; to: a TAK device's uid, or nothing for everyone). Always to everyone on the channel, never asking for an
+        acknowledgement, three hops, and with its words in the clear inside the channel's encryption (a radio of the
+        older kind packs them itself). ONLY on a private channel: a TAK position is exact, the channel's own position
+        precision does not apply to it, and the default channel of a stock radio is public."""
+        channel = int(channel or 0)
+        row = next((c for c in self.channels() if c["index"] == channel), None)
+        if not row or not row.get("used") or not row.get("private"):
+            raise RadioError("TAK packets go out on a private channel only.")
+        callsign, uid = str(callsign or "").strip()[:60], str(uid or "").strip()[:100]
+        if not callsign or not uid:
+            raise RadioError("A TAK packet needs the device's name and its uid.")
+        from meshtastic.protobuf import atak_pb2, portnums_pb2
+        t = atak_pb2.TAKPacket()
+        t.is_compressed = False
+        t.contact.callsign = callsign
+        t.group.team = TAK_TEAM_OUT.get(str(team or ""), 10)
+        t.group.role = TAK_ROLE_OUT.get(str(role or ""), 1)
+        t.status.battery = max(0, min(100, int(battery))) if battery is not None else 0
+        if text is not None:
+            words = str(text)
+            while len(words.encode("utf-8")) > 199:       # the radio's own room for a line
+                words = words[:-1]
+            if not words.strip():
+                raise RadioError("There is nothing to say.")
+            t.contact.device_callsign = (uid + "|" + str(message_id)[:36]) if message_id else uid
+            t.chat.message = words
+            t.chat.to = str(to)[:119] if to else TAK_ROOM
+            while len(t.SerializeToString()) > 228 and len(t.chat.message) > 1:      # one packet holds the names too: the line is cut to what is left
+                t.chat.message = t.chat.message[:-1]
+            kind = "chat"
+        else:
+            if lat is None or lon is None or not (-90 <= float(lat) <= 90 and -180 <= float(lon) <= 180):
+                raise RadioError("Those coordinates are out of range.")
+            t.contact.device_callsign = uid
+            t.pli.latitude_i, t.pli.longitude_i = int(round(float(lat) * 1e7)), int(round(float(lon) * 1e7))
+            t.pli.altitude = int(float(alt)) if alt is not None else 0
+            t.pli.speed = max(0, int(float(speed))) if speed is not None else 0
+            t.pli.course = max(0, min(359, int(float(course)))) if course is not None else 0
+            kind = "position"
+        payload = t.SerializeToString()
+        if len(payload) > 228:
+            raise RadioError("That is more than one TAK packet carries.")
+        self._iface()
+        self._pace("tak")
+        with self.lock:
+            pkt = self._iface().sendData(payload, destinationId=BROADCAST, portNum=portnums_pb2.PortNum.ATAK_PLUGIN, wantAck=False, channelIndex=channel, hopLimit=3)
+        self.emit("packet", {"t": time.time(), "dir": "tx", "src": self.me["id"], "dst": "^all", "channel": channel, "kind": "atak", "packet_id": getattr(pkt, "id", None),
+                             "bytes": len(payload), "info": {"tak": read_tak(payload)}})
+        return {"bytes": len(payload), "kind": kind}
+
     def send_waypoint(self, name, lat, lon, description="", icon="", expire_hours=24, channel=0, wp_id=None):
         name = str(name or "").strip()
         if not name or len(name.encode()) > 29:

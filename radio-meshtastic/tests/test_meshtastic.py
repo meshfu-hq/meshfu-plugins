@@ -309,3 +309,89 @@ def test_a_sender_that_allows_no_hops_is_heard_directly():
     assert hops_taken(base) is None
     out = read_packet(dict(base, relayNode=0xDD), ME)
     assert out["hops"] == 0 and out["facts"][0]["hops"] == 0 and next(f for f in out["facts"] if f["fact"] == "message")["text"] == "hi"
+
+
+def _tak(callsign="ALPHA", uid="ANDROID-0123456789abcdef", **more):
+    from meshtastic.protobuf import atak_pb2
+    t = atak_pb2.TAKPacket()
+    t.contact.callsign, t.contact.device_callsign = callsign, uid
+    t.group.team, t.group.role, t.status.battery = 9, 5, 64
+    return t
+
+
+def test_a_tak_packet_from_an_atak_phone_is_read_in_plain_values():
+    """Port 72, as the official ATAK plugin sends it: who and where, or what was said. Receipts and packets whose words
+    are still packed for the air are not words for anyone."""
+    from mfdrv_meshtastic.meshtastic_driver import read_tak
+    t = _tak()
+    t.pli.latitude_i, t.pli.longitude_i, t.pli.altitude, t.pli.speed, t.pli.course = 445000000, -725000000, 187, 3, 271
+    ev = read_packet(pkt("ATAK_PLUGIN", {"payload": t.SerializeToString()}), ME)
+    assert ev["kind"] == "atak" and ev["info"]["tak"] == {"callsign": "ALPHA", "uid": "ANDROID-0123456789abcdef", "team": "Blue", "role": "Medic", "battery": 64,
+                                                         "position": {"lat": 44.5, "lon": -72.5, "alt": 187, "speed": 3, "course": 271}}
+    assert facts(ev, "node")                                                     # and the radio that carried it was heard, as for any packet
+    c = _tak(uid="ANDROID-0123456789abcdef|6d1a5c0e")
+    c.chat.message, c.chat.to = "Roger", "All Chat Rooms"
+    said = read_tak(c.SerializeToString())
+    assert said["uid"] == "ANDROID-0123456789abcdef" and said["chat"] == {"text": "Roger", "to": "All Chat Rooms", "id": "6d1a5c0e"}
+    c.chat.to = "ANDROID-fedcba9876543210"
+    assert read_tak(c.SerializeToString())["chat"]["to"] == "ANDROID-fedcba9876543210"
+    c.chat.message = "ACK:D:6d1a5c0e"
+    assert read_tak(c.SerializeToString()) is None                               # a receipt
+    z = _tak()
+    z.pli.latitude_i = z.pli.longitude_i = 0
+    assert read_tak(z.SerializeToString()) is None                               # no place at all
+    packed = _tak()
+    packed.is_compressed = True
+    packed.pli.latitude_i = 1
+    assert read_tak(packed.SerializeToString()) == {"compressed": True}
+    assert read_tak(b"\x08\x01\x12\x05\n\x03\xff\xfe\xfd") == {"compressed": True} and read_tak(b"\xff\xff\xff") is None and read_tak(b"") is None
+    assert "tak" not in read_packet(pkt("ATAK_PLUGIN", {"payload": b"\xff\xff"}), ME)["info"]
+
+
+def test_a_tak_packet_goes_out_on_a_private_channel_only(monkeypatch):
+    import base64, threading
+    from meshtastic.protobuf import atak_pb2, channel_pb2, localonly_pb2
+    from mfdrv_meshtastic import meshtastic_driver as MD
+    sent, emitted = [], []
+
+    class Node:
+        def __init__(self):
+            self.channels = [channel_pb2.Channel(index=i, role=1 if i == 0 else 0) for i in range(MD.MAX_CHANNELS)]
+            self.channels[0].settings.psk = b"\x01"                              # the stock public key
+            self.channels[1].role = 2
+            self.channels[1].settings.name, self.channels[1].settings.psk = "Team", b"\x07" * 32
+            self.localConfig = localonly_pb2.LocalConfig()
+
+    class Iface:
+        localNode = Node()
+        def sendData(self, payload, **kw):
+            sent.append((payload, kw))
+            return type("P", (), {"id": 4242})()
+    d = MD.MeshtasticDriver("tcp:127.0.0.1:4403", lambda kind, data: emitted.append((kind, data)))
+    d.iface, d.state, d.lock, d.me = Iface(), "connected", threading.RLock(), {"id": "!11111111"}
+    for bad in (0, 3):                                                           # the public channel, and a slot that is not in use
+        with pytest.raises(RadioError, match="private channel"):
+            d.send_tak(bad, "ALPHA", "ANDROID-a", lat=44.5, lon=-72.5)
+    with pytest.raises(RadioError):
+        d.send_tak(1, "", "ANDROID-a", lat=44.5, lon=-72.5)
+    with pytest.raises(RadioError, match="out of range"):
+        d.send_tak(1, "ALPHA", "ANDROID-a", lat=95, lon=0)
+    assert sent == []
+    out = d.send_tak(1, "ALPHA", "ANDROID-a", lat=44.5, lon=-72.5, alt=187.9, speed=3.7, course=271.2, team="Dark Blue", role="Medic", battery=64)
+    payload, kw = sent[0]
+    t = atak_pb2.TAKPacket(); t.ParseFromString(payload)
+    assert out["kind"] == "position" and kw["portNum"] == 72 and kw["channelIndex"] == 1 and kw["wantAck"] is False and kw["hopLimit"] == 3 and kw["destinationId"] == MD.BROADCAST
+    assert not t.is_compressed and t.contact.callsign == "ALPHA" and t.contact.device_callsign == "ANDROID-a" and t.group.team == 9 and t.group.role == 5 and t.status.battery == 64
+    assert (t.pli.latitude_i, t.pli.longitude_i, t.pli.altitude, t.pli.speed, t.pli.course) == (445000000, -725000000, 187, 3, 271)
+    assert emitted[-1][0] == "packet" and emitted[-1][1]["kind"] == "atak" and emitted[-1][1]["info"]["tak"]["position"]["lat"] == 44.5
+    with pytest.raises(RadioError, match="every 3 seconds"):                     # the radio's own pace is kept
+        d.send_tak(1, "ALPHA", "ANDROID-a", lat=44.5, lon=-72.5)
+    d._paced.clear()
+    d.send_tak(1, "ALPHA", "ANDROID-a", text="x" * 400, message_id="m-1")
+    t = atak_pb2.TAKPacket(); t.ParseFromString(sent[-1][0])
+    assert t.chat.to == "All Chat Rooms" and 150 < len(t.chat.message) < 199 and set(t.chat.message) == {"x"} and len(sent[-1][0]) <= 228      # cut to what one packet holds beside the names
+    assert t.contact.device_callsign == "ANDROID-a|m-1" and "send_tak" in MD.MeshtasticDriver.extras
+    d._paced.clear()
+    d.send_tak(1, "ALPHA", "ANDROID-a", text="for you", to="ANDROID-b")
+    t = atak_pb2.TAKPacket(); t.ParseFromString(sent[-1][0])
+    assert t.chat.to == "ANDROID-b" and t.chat.message == "for you"
