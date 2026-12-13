@@ -83,7 +83,7 @@
     <div class="card">
       <h3>TAK, voice and video servers</h3>
       {#if v.note}<p class="small bad">{v.note}</p>
-      {:else if !v.servers.length && v.containers_asked}<p class="soft">None is set up. The TAK installer and the Voice and Video relay plugins add them.</p>
+      {:else if !v.servers.length && v.containers_asked}<p class="soft">None is set up. TAK server management, Voice and Video relay add them.</p>
       {:else if !v.containers_asked}<p class="soft">Being read…</p>
       {:else}
         <table><thead><tr><SortTh s={serverSort} key="server" /><SortTh s={serverSort} key="container" /><SortTh s={serverSort} key="cpu" /><SortTh s={serverSort} key="mem" /><th class="barcol"><span class="sr">Share of the machine's memory</span></th></tr></thead><tbody>
