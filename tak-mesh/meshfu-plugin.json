@@ -1,0 +1,55 @@
+{
+  "manifest": 2,
+  "id": "tak-mesh",
+  "name": "TAK over the mesh",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-mesh",
+  "about": "Shares the positions and chat of the TAK devices connected here with another MeshFu server, and shows that server's devices here, as short text messages on one private mesh channel. The other server needs this plugin and the same channel. It can use Meshtastic's own TAK packets instead, to reach ATAK phones that have their own Meshtastic radio.",
+  "icon": "🔗",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-mesh"
+  ],
+  "requires": [
+    "radios:read",
+    "tak:read",
+    "tak:write"
+  ],
+  "optional": [
+    {
+      "scope": "messages:read",
+      "why": "show the other server's TAK devices and their chat here, from its messages on the link's channel"
+    },
+    {
+      "scope": "messages:send?rate=lora:60/h,hf:12/h,ip:240/h,other:60/h",
+      "why": "carry the positions and chat of your TAK devices on the link's private channel, when you enable that"
+    },
+    {
+      "scope": "packets:read",
+      "why": "show ATAK phones that have their own Meshtastic radio, and their chat, here"
+    },
+    {
+      "scope": "positions:read@all?precision=exact",
+      "why": "place ATAK phones that have their own Meshtastic radio where their TAK packets say they are (without this, they are not shown)"
+    },
+    {
+      "scope": "radios:control",
+      "why": "send TAK packets through a Meshtastic radio"
+    }
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}
