@@ -1,0 +1,37 @@
+{
+  "manifest": 2,
+  "id": "tak-replay",
+  "name": "TAK record and replay",
+  "version": "1.0.0",
+  "api": 2,
+  "meshfu": ">=0.99",
+  "machine": "any",
+  "author": "The MeshFu project",
+  "license": "GPL-3.0-only",
+  "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/tak-replay",
+  "about": "Keeps a record of what the TAK devices connected to this server report, for a set time: replay it on the map and download it as GPX or KML",
+  "icon": "⏪",
+  "bundle": "tak",
+  "kind": [
+    "server",
+    "page"
+  ],
+  "routes": [
+    "/api/tak-replay"
+  ],
+  "requires": [
+    "tak:read"
+  ],
+  "optional": [
+    {
+      "scope": "map:draw",
+      "why": "show the replay on the map"
+    }
+  ],
+  "depends": [],
+  "on": false,
+  "lite": false,
+  "instance": [
+    "kv"
+  ]
+}
