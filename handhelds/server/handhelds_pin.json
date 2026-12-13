@@ -1,9 +1,9 @@
 {
- "commit": "6d04bd6e67feb454bb1d8abeaa780889a6aed8dd",
- "date": "2026-12-04T00:24:35Z",
- "pack": "chirp-6d04bd6.tar.gz",
- "sha256": "bf72c1b289134b49516465b3c17dfbcc4d642639acbce2b0e1275e3ec3e98a4e",
- "models": 537,
- "upstream_sha256": "759d4fa201e21df828925cc8daf3fecd2ec712377c646f3ffc6398b4e259b477",
- "tested": "2026-12-07T16:53:41Z"
+ "commit": "f0c6555975a5d7cf2ff5ac6553f4161fa119cbf0",
+ "date": "2026-12-13T00:48:42Z",
+ "pack": "chirp-f0c6555.tar.gz",
+ "sha256": "dadbe60cb663392fb98674e8de39025ca6d254a42264657174a4f0979081b171",
+ "models": 541,
+ "upstream_sha256": "2f0c11d56060093435aaf15f5c190625fe6231ef329e79b775efbd42beaf349a",
+ "tested": "2026-12-13T08:34:06Z"
 }
