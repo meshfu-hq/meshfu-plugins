@@ -242,7 +242,8 @@ def said(uid, name, words, to=None, mid=None):
 def test_everything_is_off_until_set_and_settings_are_checked(tmp_path):
     b = Bare(tmp_path)
     link, ctx = b.link, b.ctx
-    assert link.conf() == {"on": False, "radio": "", "channel": None, "fp": "", "name": "", "format": "lines", "positions": False, "chat": False, "minutes": 5, "most": 12}
+    assert link.conf() == {"on": False, "radio": "", "channel": None, "fp": "", "name": "", "format": "lines", "positions": False, "chat": False, "minutes": 5, "most": 12,
+                           "groups_out": [], "group_in": ""}
     ctx.devices = [dev("ANDROID-a", "Ridge One")]
     b.tak(**said("ANDROID-a", "Ridge One", "hello all"))
     b.hear("MFT1 Pabcdef,Far Charlie,44.6,-72.4;")
@@ -261,7 +262,8 @@ def test_everything_is_off_until_set_and_settings_are_checked(tmp_path):
             link.set_conf(body)
     assert link.conf()["radio"] == "" and link.conf()["on"] is False                # a refused change changes nothing
     v = link.set_conf({"radio": "r1", "channel": 1, "minutes": 10, "most": 3})
-    assert v["conf"] == {"on": False, "radio": "r1", "channel": 1, "fp": "f-family", "name": "Family", "format": "lines", "positions": False, "chat": False, "minutes": 10, "most": 3}
+    assert v["conf"] == {"on": False, "radio": "r1", "channel": 1, "fp": "f-family", "name": "Family", "format": "lines", "positions": False, "chat": False, "minutes": 10, "most": 3,
+                         "groups_out": [], "group_in": ""}
     b.run(link.tick()); b.run(link.round())
     assert ctx.sent == []                                                           # a channel chosen is not a link enabled
     link.set_conf({"on": True})
@@ -1332,3 +1334,18 @@ def test_the_plugin_in_a_process_of_its_own(tmp_path):
         a.close()
     finally:
         stop(c)
+
+
+def test_only_the_chosen_groups_go_over_the_link_and_far_devices_join_a_group(tmp_path):
+    """SifuTAK groups across sites: only devices in the groups chosen for the link are sent (none chosen: every
+    device), and the other site's devices are put in the group chosen here (none: Everyone)."""
+    link = Bare(tmp_path).link
+    link.set_conf({"groups_out": "Search, Medical", "group_in": "Far team"})
+    c = link.conf()
+    assert c["groups_out"] == ["Search", "Medical"] and c["group_in"] == "Far team"
+    assert link._sendable({"groups_out": ["search"]}) and link._sendable({"groups_out": ["Base", "Medical"]})
+    assert not link._sendable({"groups_out": ["Base"]}) and not link._sendable({})
+    link.set_conf({"groups_out": ""})
+    assert link._sendable({"groups_out": []})                                  # none chosen: every device
+    with pytest.raises(Exception):
+        link.set_conf({"groups_out": ["x" * 41]})

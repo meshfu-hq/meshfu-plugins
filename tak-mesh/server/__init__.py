@@ -81,7 +81,10 @@ from fastapi import Body, HTTPException
 from . import lines as L
 
 FORMATS = ("lines", "meshtastic")
-DEFAULTS = {"on": False, "radio": "", "channel": None, "fp": "", "name": "", "format": "lines", "positions": False, "chat": False, "minutes": 5, "most": 12}
+DEFAULTS = {"on": False, "radio": "", "channel": None, "fp": "", "name": "", "format": "lines", "positions": False, "chat": False, "minutes": 5, "most": 12,
+            "groups_out": [],                    # SifuTAK groups whose members' devices are sent over the link (by name; empty: every device)
+            "group_in": ""}                      # the group the other site's devices are put in here (by name; empty: Everyone)
+GROUPS_OUT_MOST, GROUP_NAME_MOST = 20, 40
 MOST_RANGE = (1, 40)                             # devices in one round
 MOVED_M = 30                                     # a device that moved less than this is not sent again before its third round
 ASSUMED_TEXT, LEAST_TEXT = 180, 48               # a radio's longest text when its driver does not say; below this lines cannot work
@@ -199,6 +202,18 @@ class Link:
                 assert MOST_RANGE[0] <= c["most"] <= MOST_RANGE[1] and not isinstance(body["most"], bool)
             except (TypeError, ValueError, AssertionError):
                 raise LinkError("Devices per round must be a number from %d to %d." % MOST_RANGE)
+        if "groups_out" in body:
+            g = body["groups_out"]
+            if isinstance(g, str):
+                g = [x for x in g.split(",")]
+            if not isinstance(g, list) or len(g) > GROUPS_OUT_MOST or any(not isinstance(x, str) or len(x.strip()) > GROUP_NAME_MOST for x in g):
+                raise LinkError("Give the groups as names separated by commas, at most %d, each up to %d characters." % (GROUPS_OUT_MOST, GROUP_NAME_MOST))
+            c["groups_out"] = [x for x in dict.fromkeys(" ".join(x.split()) for x in g) if x]
+        if "group_in" in body:
+            g = " ".join(str(body["group_in"] or "").split())
+            if len(g) > GROUP_NAME_MOST:
+                raise LinkError("A group's name is up to %d characters." % GROUP_NAME_MOST)
+            c["group_in"] = g
         if "format" in body:
             if body["format"] not in FORMATS:
                 raise LinkError("Choose a link format: text lines, or Meshtastic TAK packets.")
@@ -373,6 +388,15 @@ class Link:
             self._tak_at = self.now()            # the pace counts from the end of every try, also a refused one
         return self._went(what)
 
+    def _sendable(self, d, c=None):
+        """Is that local device one whose positions and chat go over the link: in one of the chosen groups (as a member
+        that sends), or any device when no group is chosen."""
+        want = (c or self.conf()).get("groups_out") or []
+        if not want:
+            return True
+        have = {str(x).casefold() for x in (d.get("groups_out") or [])}
+        return any(w.casefold() in have for w in want)
+
     def _local(self):
         """The local devices that have said who they are: [(short id, device)]."""
         try:
@@ -408,6 +432,8 @@ class Link:
             return out
         due = []
         for sid, d in self._local():
+            if not self._sendable(d, c):
+                continue                         # not in a group chosen for the link
             state = self._state_of(sid, d, c, now)
             if state in ("new", "moved", "again") or (everyone and state == "same"):
                 due.append(((self.sent.get(sid) or {"t": 0})["t"], sid, d))
@@ -617,6 +643,9 @@ class Link:
                 return                           # the same line again (a device sends a line it is unsure of twice)
             self._seen.append((uid, mid))
         item = {"t": self.now(), "from": L.short_id(uid), "name": name, "to": str(to) if to is not None else None, "text": text, "uid": uid, "mid": mid}
+        sender = next((d for _, d in self._local() if str(d.get("uid")) == uid), None)
+        if sender is not None and not self._sendable(sender, c):
+            return                               # a device not in a group chosen for the link: its lines stay here
         if not (c["on"] and c["chat"]):
             return self._not_sent(item, "sending chat over the mesh is disabled")
         if self._may_send(c)[0] is None:
@@ -786,7 +815,14 @@ class Link:
         for k in ("alt", "course", "speed", "battery", "team", "role"):
             if r.get(k) is not None:
                 spec[k] = r[k]
-        self.ctx.tak_put(sid, **spec)
+        g = self.conf().get("group_in")
+        if g:
+            spec["groups"] = [g]                 # seen here only by the members of that group (who receive)
+        try:
+            self.ctx.tak_put(sid, **spec)
+        except TypeError:
+            spec.pop("groups", None)             # a MeshFu without groups: shown to everyone, as before
+            self.ctx.tak_put(sid, **spec)
         self.far[sid] = {"id": sid, "uid": r.get("uid") or "", "name": name, "team": r.get("team") or "", "role": r.get("role") or "", "heard": now, "pos": now,
                          "via": via, "until": now + stale}
         return True

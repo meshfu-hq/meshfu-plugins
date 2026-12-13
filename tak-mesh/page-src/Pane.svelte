@@ -25,7 +25,7 @@
     if (first || fill) f = formOf(out)
   }
   // the settings as the form shows them: the channel where it is on the radio now (it is followed by its key)
-  const formOf = (out: any) => ({ ...out.conf, channel: out.state.channel?.index ?? out.conf.channel })
+  const formOf = (out: any) => ({ ...out.conf, channel: out.state.channel?.index ?? out.conf.channel, groups_out: (out.conf.groups_out || []).join(', ') })
   async function loadChoices() { if (admin) radios = ((await api('/api/tak-mesh/choices').catch(() => null)) || {}).radios || [] }
   let off: any, offGranted: any                              // taken away when the pane closes
   onMount(() => {
@@ -46,7 +46,7 @@
     if (!r?.tak_packets) f.format = 'lines'
   }
   async function save() {
-    const out = await attempt(() => api('/api/tak-mesh', 'PUT', { on: !!f.on, radio: f.radio || '', channel: f.channel, format: f.format, positions: !!f.positions, chat: !!f.chat, minutes: Number(f.minutes), most: Number(f.most) }))
+    const out = await attempt(() => api('/api/tak-mesh', 'PUT', { on: !!f.on, radio: f.radio || '', channel: f.channel, format: f.format, positions: !!f.positions, chat: !!f.chat, minutes: Number(f.minutes), most: Number(f.most), groups_out: String(f.groups_out || ''), group_in: String(f.group_in || '') }))
     if (out) { v = out; f = formOf(out); say('Saved.') }
   }
   async function sendNow() {
@@ -182,6 +182,11 @@
           <label class="row" style="margin:0">Send positions every <select bind:value={f.minutes} style="width:auto">{#each EVERY as n (n)}<option value={n}>{`${n} min`}</option>{/each}</select></label>
           <label class="row" style="margin:0">Devices per round <input type="number" min="1" max="40" bind:value={f.most} style="width:5em" /></label>
         </div>
+        <label class="small" style="display:block;margin-top:0.5em">Only devices in these groups (names separated by commas; empty: every device)
+          <input bind:value={f.groups_out} placeholder="Search, Medical" style="width:100%" /></label>
+        <label class="small" style="display:block;margin-top:0.4em">Put the other site's devices in this group (empty: Everyone)
+          <input bind:value={f.group_in} placeholder="Everyone" style="width:100%" /></label>
+        <p class="small soft">Groups are set on the TAK devices pane. A group of the same name at the other site makes it one group across both sites.</p>
         {#if f.format === 'meshtastic'}<p class="small soft">Airtime is scarce: each position is a packet of its own, one every 3 seconds, and at most one chat line goes every 10 seconds. Nothing is sent while MeshFu is dark.</p>
         {:else}<p class="small soft">Airtime is scarce: a message carries about three positions, and at most one chat line goes every 10 seconds. Nothing is sent while MeshFu is dark.</p>{/if}
         {#if admin}<div class="row" style="margin-top:0.6em"><button class="primary" onclick={save}>Save</button></div>{/if}
