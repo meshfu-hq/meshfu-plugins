@@ -395,3 +395,113 @@ def test_a_tak_packet_goes_out_on_a_private_channel_only(monkeypatch):
     d.send_tak(1, "ALPHA", "ANDROID-a", text="for you", to="ANDROID-b")
     t = atak_pb2.TAKPacket(); t.ParseFromString(sent[-1][0])
     assert t.chat.to == "ANDROID-b" and t.chat.message == "for you"
+
+
+# ---- remote settings of another node: each wait is bounded, a refusal and silence are told apart, the session key is
+# renewed before a restart when it is old (a lost answer held the radio for 300 s, so a restart was
+# never sent and the page said "did not respond within 90 s")
+def _remote_driver(answer="ack", delay=0.05):
+    import threading as th
+    from meshtastic.util import Acknowledgment
+    from meshtastic.protobuf import localonly_pb2, module_config_pb2
+    import mfdrv_meshtastic.meshtastic_driver as MD
+    sent = []
+
+    class Node:
+        def __init__(self, iface, nid):
+            self.iface, self.nodeNum = iface, nid
+            self.localConfig, self.moduleConfig = localonly_pb2.LocalConfig(), localonly_pb2.LocalModuleConfig()
+        def _reply(self):
+            def go():
+                time.sleep(delay)
+                a = self.iface._acknowledgment
+                if answer == "ack":
+                    a.receivedAck = True
+                elif answer == "nak":
+                    a.receivedNak = True
+                elif answer == "implicit":
+                    a.receivedImplAck = True
+            if answer != "silent":
+                th.Thread(target=go, daemon=True).start()
+        def _sendAdmin(self, p, wantResponse=True, onResponse=None):
+            sent.append(("admin", p))
+            self._reply()
+        def onResponseRequestSettings(self, p):
+            pass
+        def writeConfig(self, section):
+            sent.append(("write", section)); self._reply()
+        def reboot(self, secs):
+            sent.append(("reboot", secs)); self._reply()
+        def shutdown(self, secs):
+            sent.append(("shutdown", secs)); self._reply()
+
+    class Iface:
+        def __init__(self):
+            self._acknowledgment = Acknowledgment()
+            self.nodes_ = {}
+        def getNode(self, nid, req=True):
+            return self.nodes_.setdefault(nid, Node(self, nid))
+
+    d = MD.MeshtasticDriver("tcp:127.0.0.1:4403", lambda kind, data: None)
+    d.iface, d.state, d.lock, d.me = Iface(), "connected", th.RLock(), {"id": "!11111111"}
+    d._iface = lambda: d.iface
+    d.REMOTE_WAIT_S = 1
+    return d, sent
+
+
+import time
+
+
+def test_remote_read_answered():
+    d, sent = _remote_driver("ack")
+    fields = d.remote_settings("!a1b2c3d4", "position")
+    assert fields and sent[0][0] == "admin" and sent[0][1].HasField("get_config_request")
+
+
+def test_remote_refused_and_silent_are_told_apart():
+    d, _ = _remote_driver("nak")
+    with pytest.raises(RadioError, match="refused"):
+        d.remote_settings("!a1b2c3d4", "position")
+    d, _ = _remote_driver("silent")
+    t0 = time.monotonic()
+    with pytest.raises(RadioError, match="did not answer the request for its settings within 1 s"):
+        d.remote_settings("!a1b2c3d4", "position")
+    assert time.monotonic() - t0 < 3                                   # bounded, not the library's 300 s
+    assert d.lock.acquire(blocking=False)                              # and the radio is free again for the next request
+    d.lock.release()
+
+
+def test_restart_renews_an_old_session_key_and_reports_the_answer():
+    d, sent = _remote_driver("ack")
+    out = d.remote_action("!a1b2c3d4", "reboot")
+    kinds = [k for k, _ in sent]
+    assert kinds == ["admin", "reboot"] and sent[0][1].get_config_request == 8      # SESSIONKEY_CONFIG first, then the restart
+    assert "confirmed" in out
+    sent.clear()
+    d.remote_action("!a1b2c3d4", "reboot")                             # key fresh: no second request for it
+    assert [k for k, _ in sent] == ["reboot"]
+    d._key_t["!a1b2c3d4"] -= 1000                                      # now old
+    sent.clear()
+    d.remote_action("!a1b2c3d4", "reboot")
+    assert [k for k, _ in sent] == ["admin", "reboot"]
+
+
+def test_restart_heard_only_through_a_relay_says_so():
+    d, _ = _remote_driver("implicit")
+    d._key_t = {"!a1b2c3d4": time.monotonic()}
+    out = d.remote_action("!a1b2c3d4", "reboot")
+    assert "has not confirmed" in out
+
+
+def test_restart_not_answered_raises_quickly():
+    d, sent = _remote_driver("silent")
+    d._key_t = {"!a1b2c3d4": time.monotonic()}
+    with pytest.raises(RadioError, match="did not answer the restart"):
+        d.remote_action("!a1b2c3d4", "reboot")
+    assert [k for k, _ in sent] == ["reboot"]
+
+
+def test_remote_change_waits_for_the_node():
+    d, sent = _remote_driver("ack")
+    out = d.remote_set("!a1b2c3d4", "position", {"position.position_broadcast_secs": 1800})
+    assert out and ("write", "position") in sent

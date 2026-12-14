@@ -1088,6 +1088,58 @@ class MeshtasticDriver(Driver):
     def remote_sections(self):
         return [[name, title] for _, name, title in S.SECTIONS]
 
+    # How long to wait for a far node's answer. The library's own wait is 300 s, while the page gives up on a request
+    # after 90 s; and the radio is held (self.lock) while waiting, so one lost answer made every later request fail
+    # (seen in testing: a restart never sent, "did not respond within 90 s"). Now each wait is at most this.
+    REMOTE_WAIT_S = 45
+    # A node takes changes only with its current session key, which it sends with every answer and which lasts 300 s
+    # (firmware AdminModule). One older than this is renewed before a change or a restart.
+    KEY_FRESH_S = 240
+
+    def _admin_wait(self, iface, what, answer=True):
+        """Wait for the far node's answer (answer=True: its response or its acknowledgment) at most REMOTE_WAIT_S.
+        Raises RadioError when it refuses or stays silent. Returns "ack", or "implicit" when only a relay was heard."""
+        ack = iface._acknowledgment
+        end = time.monotonic() + self.REMOTE_WAIT_S
+        implicit = False
+        while time.monotonic() < end:
+            if ack.receivedNak:
+                ack.reset()
+                raise RadioError("The node refused %s. It takes settings only from a radio whose key it lists as an administrator, with a current session key: try again." % what)
+            if ack.receivedAck:
+                ack.reset()
+                return "ack"
+            if ack.receivedImplAck:
+                implicit = True                    # a relay was heard passing it on: keep waiting for the node itself
+                ack.receivedImplAck = False
+            time.sleep(0.1)
+        ack.reset()
+        if implicit and not answer:
+            return "implicit"
+        raise RadioError("The node did not answer %s within %d s.%s It answers only a radio whose key it lists as an administrator." % (
+            what, self.REMOTE_WAIT_S, " It was passed on by a relay, so it may arrive late." if implicit else ""))
+
+    def _admin_ask(self, node, iface, field=None, config_type=None, what="the request"):
+        """Ask the far node for one section of its settings (or, config_type: a session key) and wait for its answer."""
+        from meshtastic.protobuf import admin_pb2
+        p = admin_pb2.AdminMessage()
+        if config_type is not None:
+            p.get_config_request = config_type
+        elif field.containing_type.name == "LocalConfig":
+            p.get_config_request = admin_pb2.AdminMessage.ConfigType.Value(field.name.upper() + "_CONFIG")
+        else:
+            p.get_module_config_request = field.index
+        iface._acknowledgment.reset()
+        node._sendAdmin(p, wantResponse=True, onResponse=node.onResponseRequestSettings)
+        self._admin_wait(iface, what)
+        self.__dict__.setdefault("_key_t", {})[node.nodeNum] = time.monotonic()      # every answer carries a new session key
+
+    def _fresh_key(self, node, iface, node_id):
+        from meshtastic.protobuf import admin_pb2
+        t = self.__dict__.setdefault("_key_t", {}).get(node.nodeNum)
+        if t is None or time.monotonic() - t > self.KEY_FRESH_S:
+            self._admin_ask(node, iface, config_type=admin_pb2.AdminMessage.SESSIONKEY_CONFIG, what="the request for its session key")
+
     def _remote(self, node_id, section):
         """The far node and one section of its settings, freshly asked for. One section at a time: each is a packet both ways."""
         if node_id == self.me["id"]:
@@ -1098,11 +1150,7 @@ class MeshtasticDriver(Driver):
         iface = self._iface()
         node = iface.getNode(node_id, False)
         root = node.localConfig if where == "local" else node.moduleConfig
-        try:
-            node.requestConfig(root.DESCRIPTOR.fields_by_name[section])
-            iface.waitForAckNak()
-        except Exception as e:
-            raise RadioError("The node did not respond (%s). It responds only to a radio whose key it lists as an administrator." % (str(e)[:80] or e.__class__.__name__))
+        self._admin_ask(node, iface, field=root.DESCRIPTOR.fields_by_name[section], what="the request for its settings")
         return node, root
 
     def remote_settings(self, node_id, section):
@@ -1117,7 +1165,8 @@ class MeshtasticDriver(Driver):
 
     def remote_set(self, node_id, section, values):
         with self.lock:
-            node, root = self._remote(node_id, section)
+            node, root = self._remote(node_id, section)       # read just now: the session key is current
+            iface = self._iface()
             now = []
             S._describe(getattr(root, section), section, section, "", now)
             now = {f["key"]: f for f in now}
@@ -1136,13 +1185,25 @@ class MeshtasticDriver(Driver):
                     setattr(obj, path[-1], S._ip_number(v) if f.get("ip") else v)
                     changed.append(f["label"])
             if changed:
+                iface._acknowledgment.reset()
                 node.writeConfig(section)
+                if self._admin_wait(iface, "the change", answer=False) == "implicit":
+                    changed = [c + " (sent; the node has not confirmed it yet)" for c in changed]
             return changed
 
     def remote_action(self, node_id, name):
         if name not in ("reboot", "shutdown"):
             raise RadioError("Unknown action.")
+        if node_id == self.me["id"]:
+            raise RadioError("That node is this radio itself. Use its own settings page.")
         with self.lock:
-            node = self._iface().getNode(node_id, False)
+            iface = self._iface()
+            node = iface.getNode(node_id, False)
+            self._fresh_key(node, iface, node_id)              # a restart with an expired key is ignored by the node
+            iface._acknowledgment.reset()
             (node.reboot if name == "reboot" else node.shutdown)(5)
-        return "Requested it to %s in 5 seconds." % ("restart" if name == "reboot" else "shut down")
+            got = self._admin_wait(iface, "the %s" % ("restart" if name == "reboot" else "shutdown"), answer=False)
+        word = "restart" if name == "reboot" else "shut down"
+        if got == "implicit":
+            return "Sent: it should %s in 5 seconds. A relay passed it on; the node itself has not confirmed it." % word
+        return "The node confirmed it: it will %s in 5 seconds." % word
