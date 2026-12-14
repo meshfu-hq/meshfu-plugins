@@ -217,7 +217,7 @@ class Bare:
         return [t for _r, _c, _p, t in self.ctx.sent]
 
     def records(self, kind=None):
-        return [r for t in self.texts() for r in L.parse(t) if kind is None or r["k"] == kind]
+        return [r for t in self.texts() for r in (L.parse(t) or []) if kind is None or r["k"] == kind]
 
     def tak(self, **data):
         self.ctx.handlers["tak"](None, data)
@@ -342,7 +342,7 @@ def test_nothing_is_sent_while_off_dark_or_on_an_open_channel(tmp_path):
     b.t[0] += 60
     n, why = try_everything()
     assert n > 0 and why == ""
-    assert {r["k"] for t in b.texts()[-n:] for r in L.parse(t)} == {"I", "P", "G"}   # positions and "gone" only: no chat line went
+    assert {r["k"] for t in b.texts()[-n:] for r in (L.parse(t) or [])} == {"I", "P", "G"}   # positions and "gone" only: no chat line went
     # an open channel can never be saved as the link, whatever else is sent along
     for body in ({"on": True, "radio": "r1", "channel": 0, "positions": True}, {"on": False, "radio": "r1", "channel": 0}, {"radio": "r1", "channel": True}, {"radio": "r1", "channel": "1"}):
         with pytest.raises(M.LinkError, match="open channel|Choose one of the radio's private channels"):
@@ -359,7 +359,7 @@ def test_nothing_is_sent_while_off_dark_or_on_an_open_channel(tmp_path):
         link.set_conf({"on": True, "radio": "r1", "channel": 1})
     ctx.chans[1].update(private=True, fp="f-new-key")                               # private again under a new key: chosen again, it is the link
     assert link.set_conf({"on": True, "radio": "r1", "channel": 1})["conf"]["fp"] == "f-new-key"
-    assert all(t.startswith("MFT1 ") and t.isascii() and len(t) <= 180 for t in b.texts())
+    assert all(t.isascii() and len(t) <= 180 for t in b.texts())     # positions in MFT1; chat to everyone as plain text
 
 
 def test_positions_are_packed_and_only_moved_devices_go_again(tmp_path):
@@ -451,7 +451,7 @@ def test_how_long_a_message_may_be(tmp_path):
     assert link.room("r1") == 100
     b.tak(**said("ANDROID-0", "Unit 0", "word " * 80))
     b.run(link.tick())
-    assert len(ctx.sent) == 1 and len(b.texts()[0]) <= 100 and b.texts()[0].endswith("...;") and b.records("C")[0]["name"] == "Unit 0"
+    assert len(ctx.sent) == 1 and len(b.texts()[0]) <= 100 and b.texts()[0].endswith("...") and b.texts()[0].startswith("Unit 0: ")
     ctx.max_text = 30                                                               # too short for anything
     for d in ctx.devices:
         d["lat"] += 0.01
@@ -469,16 +469,16 @@ def test_chat_goes_out_one_line_every_ten_seconds(tmp_path):
         b.tak(**said("ANDROID-a", "Ridge One", "line %d" % i))
     b.tak(**said("ANDROID-a", "Ridge One", "line 0", mid="m-%s" % abs(hash("line 0"))))      # the same line given twice is one line
     b.run(link.tick())
-    assert b.texts() == ["MFT1 C%s,Ridge One,line 0;" % a] and len(link.waiting) == 2
+    assert b.texts() == ["Ridge One: line 0"] and len(link.waiting) == 2
     b.t[0] += 9.5
     b.run(link.tick())
     assert len(ctx.sent) == 1                                                       # not yet
     b.t[0] += 0.5
     b.run(link.tick()); b.run(link.tick())
-    assert [r["text"] for r in b.records("C")] == ["line 0", "line 1"]              # one, not both
+    assert b.texts() == ["Ridge One: line 0", "Ridge One: line 1"]                          # one, not both (plain text)
     b.t[0] += 10
     b.run(link.tick())
-    assert [r["text"] for r in b.records("C")] == ["line 0", "line 1", "line 2"] and not link.waiting
+    assert b.texts()[-3:] == ["Ridge One: line 0", "Ridge One: line 1", "Ridge One: line 2"] and not link.waiting
     # more than a few may not wait: the rest are dropped, and counted
     b.t[0] += 10
     for i in range(M.CHAT_WAITING + 4):
@@ -1349,3 +1349,17 @@ def test_only_the_chosen_groups_go_over_the_link_and_far_devices_join_a_group(tm
     assert link._sendable({"groups_out": []})                                  # none chosen: every device
     with pytest.raises(Exception):
         link.set_conf({"groups_out": ["x" * 41]})
+
+
+def test_chat_to_everyone_reads_as_plain_text():
+    """Chat to everyone goes out as an ordinary line, "Name: words", ASCII only and cut to fit, so it reads on the channel
+    as a person would write it. The channel's key is the protection, not the text."""
+    import importlib.util, pathlib
+    spec = importlib.util.spec_from_file_location("tak_lines", pathlib.Path(__file__).parents[1] / "server" / "lines.py")
+    L = importlib.util.module_from_spec(spec); spec.loader.exec_module(L)
+    assert L.plain_chat("PROBE", "chat 100, please ignore", 200) == ("PROBE: chat 100, please ignore", False)
+    text, cut = L.plain_chat("PROBE", "x" * 300, 60)
+    assert cut and text.startswith("PROBE: ") and text.endswith("...") and len(text) <= 60
+    assert L.plain_chat("", "hi there", 50) == ("hi there", False)
+    assert L.plain_chat("Ann", "caf\u00e9", 50)[0] == "Ann: caf"
+    assert L.plain_chat("Ann", "", 50) == (None, False)

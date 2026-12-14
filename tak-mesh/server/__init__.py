@@ -347,15 +347,17 @@ class Link:
         self.note = ""
         return True
 
-    async def _send(self, text, what):
+    async def _send(self, text, what, plain=False):
         """One text message onto the link's channel (format lines). No message leaves anywhere else, and everything is
-        checked here again, each time. what: {"kind": "positions" | "chat" | "gone", ...}, for the page."""
+        checked here again, each time. what: {"kind": "positions" | "chat" | "gone", ...}, for the page. plain: an
+        ordinary chat line (no marker): it reads on the channel as a person would write it."""
         c = self.conf()
         ch, why = self._may_send(c)
         if ch is None:
             self.note = why
             return False
-        if c["format"] != "lines" or not text.startswith(L.MARK) or not text.isascii() or len(text) > self.room(c["radio"]):
+        marked = text.startswith(L.MARK) or plain
+        if c["format"] != "lines" or not marked or not text.isascii() or len(text) > self.room(c["radio"]):
             return False
         try:
             await self.ctx.send(c["radio"], text, channel=ch["index"])
@@ -506,6 +508,16 @@ class Link:
             self.note = why or self.note
             return self._drop_waiting("the link is not sending now")
         item = self.waiting[0]
+        if item["to"] is None:                   # to everyone: plain text, as a person would write it on the channel
+            text, _cut = L.plain_chat(item["name"], item["text"], self.room(c["radio"]))
+            self._chat_at = now
+            if text is None:
+                self.waiting.popleft()
+                return
+            if await self._send(text, {"kind": "chat", "name": item["name"][:60]}, plain=True):
+                self.waiting.popleft()
+                self._changed()
+            return
         rec, _cut = L.chat(item["from"], item["name"], item["text"], self.room(c["radio"]) - len(L.MARK), to=item["to"])
         self._chat_at = now                      # also when the radio refuses: the next try is a gap later, not at once
         if rec is None:

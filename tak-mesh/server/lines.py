@@ -245,3 +245,22 @@ def _record(raw):
                     rec[key] = number
         return rec
     return None                                  # a kind of record this version does not know
+
+
+def plain_chat(name, text, room):
+    """A chat line to everyone, as ordinary text: "Name: words", ASCII only, at most `room` characters, so that it reads on
+    the channel as a person would write it. Words that do not fit are cut, with "..." at the end. Returns (text, cut), or
+    (None, False) when nothing is left to say."""
+    name = "".join(c for c in str(name or "") if 32 <= ord(c) < 127).strip()[:NAME_MOST].strip()
+    words = "".join(c for c in str(text or "") if 32 <= ord(c) < 127).strip()
+    if not words:
+        return None, False
+    head = (name + ": ") if name else ""
+    if len(head) + len(words) <= room:
+        return head + words, False
+    if room - len(head) < 12:
+        if not name:
+            return None, False
+        return plain_chat("", text, room)
+    keep = words[: room - len(head) - 3].rstrip()
+    return head + keep + "...", True
