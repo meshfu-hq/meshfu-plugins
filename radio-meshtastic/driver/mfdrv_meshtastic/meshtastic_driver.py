@@ -307,7 +307,8 @@ class MeshtasticDriver(Driver):
     protocol, title, mark = "meshtastic", "Meshtastic", "MT"
     # ("acks_always": every text goes out asking for an acknowledgement, and the firmware answers each within a minute or
     # two, with success or with why not; one it never reports on is then shown as not confirmed, see MeshFu's core/radios.py)
-    capabilities = ("channels", "direct", "position", "acks", "acks_always", "replies", "reactions", "telemetry", "mqtt_marks", "waypoints", "store_forward")
+    capabilities = ("channels", "direct", "position", "acks", "acks_always", "replies", "reactions", "telemetry", "mqtt_marks", "waypoints", "store_forward",
+                    "node_tool_channel")         # node_tool(channel=): the server says which channel to ask a node's position on
     extras = ("send_waypoint", "delete_waypoint", "store_forward_history", "remote_sections", "remote_settings", "remote_set", "remote_action", "silence",
               "ptt_check", "ptt_begin", "ptt_audio", "ptt_end", "has_key", "add_contact", "read_contact", "contact_code", "favorite", "send_tak")
     max_text = 200
@@ -391,6 +392,13 @@ class MeshtasticDriver(Driver):
         except Exception as e:
             self.emit("log", {"level": "warning", "text": "packet not read: %s" % e})
         d = packet.get("decoded") or {}
+        if d.get("portnum") == "POSITION_APP" and packet.get("from") not in (None, self.my_num):
+            # the channel a node shares its position on: a node answers a position request only on a channel where it
+            # shares its position (firmware: no reply where the channel's position precision is 0), so it is asked there
+            # (a node may share it on several channels, each as precisely as that channel allows: the most precise is asked)
+            nid = packet.get("fromId") or "!%08x" % int(packet["from"])
+            bits = int((d.get("position") or {}).get("precisionBits") or 0)
+            self.__dict__.setdefault("_pos_ch", {}).setdefault(nid, {})[int(packet.get("channel") or 0)] = (bits, time.time())
         if d.get("portnum") == "ROUTING_APP" and (d.get("routing") or {}).get("errorReason") == "PKI_SEND_FAIL_PUBLIC_KEY":
             # the radio itself refused a direct message: it has no key for that node, whatever the copy of its list here says
             self._drop_key(self.__dict__.get("_dm_peers", {}).get(d.get("requestId")))
@@ -639,7 +647,7 @@ class MeshtasticDriver(Driver):
         return "transmitter " + ("off" if on else "on")
 
     # ---- asking a node
-    def node_tool(self, name, node_id):
+    def node_tool(self, name, node_id, channel=None):
         nid = node_id
         from meshtastic.protobuf import mesh_pb2, portnums_pb2, telemetry_pb2
         if name not in ("position", "trace", "nodeinfo") and name not in S.READINGS:
@@ -649,6 +657,12 @@ class MeshtasticDriver(Driver):
         with self.lock:
             iface = self._iface()
             ch = int(((iface.nodes or {}).get(nid) or {}).get("channel") or 0)
+            if name == "position":                                  # where it shares its position, when known: as MeshFu
+                heard = self.__dict__.get("_pos_ch", {}).get(nid) or {}  # most precisely (channel=), or as heard since the start
+                if heard:
+                    ch = max(heard, key=lambda c: heard[c])
+                if channel is not None and 0 <= int(channel) < 8:
+                    ch = int(channel)
             answer = lambda p: self._tool_answer(name, nid, p)
 
             def asked(pkt, kind):               # the question itself goes in the packet log, beside its answer
@@ -685,6 +699,11 @@ class MeshtasticDriver(Driver):
                 err = (d.get("routing") or {}).get("errorReason", "NONE")
                 if err != "NONE":
                     say(ok=False, text=ROUTING_WORDS.get(str(err), "No response: " + str(err)))
+                elif p.get("from") not in (None, self.my_num):
+                    # the node itself acknowledged, and an answer would have come instead: it chose to send nothing back
+                    why = {"position": "It shares its position on no channel it was asked on (its position precision there is off), or it has no position.",
+                           "nodeinfo": "It may have answered a request from this radio a short while ago."}.get(tool, "It may not have that reading, or not share it.")
+                    say(ok=False, text="The node received the request but sent nothing back. " + why)
             elif tool == "position":
                 say(ok=True, text="position received")
             elif tool == "nodeinfo":

@@ -505,3 +505,43 @@ def test_remote_change_waits_for_the_node():
     d, sent = _remote_driver("ack")
     out = d.remote_set("!a1b2c3d4", "position", {"position.position_broadcast_secs": 1800})
     assert out and ("write", "position") in sent
+
+
+def test_position_asked_where_the_node_shares_it_and_an_empty_answer_is_explained():
+    # A handheld that shares its position only on channel 1: asked on channel 0 it acknowledged and sent
+    # nothing, and the page said nothing at all
+    import threading as th
+    import mfdrv_meshtastic.meshtastic_driver as MD
+    sent, emitted = [], []
+
+    class Iface:
+        nodes = {"!a1b2c3d4": {"channel": 0}}
+        def sendData(self, payload, **kw):
+            sent.append(kw)
+            return type("P", (), {"id": 7})()
+    d = MD.MeshtasticDriver("tcp:127.0.0.1:4403", lambda kind, data: emitted.append((kind, data)))
+    d.iface, d.state, d.lock, d.me, d.my_num = Iface(), "connected", th.RLock(), {"id": "!11111111"}, 0x11111111
+    d._iface = lambda: d.iface
+    d.node_tool("position", "!a1b2c3d4")
+    assert sent[-1]["channelIndex"] == 0                                # nothing heard yet: the channel it was last heard on
+    d._on_receive({"from": 0xA1B2C3D4, "fromId": "!a1b2c3d4", "to": 0xFFFFFFFF, "channel": 1, "id": 5, "rxTime": 1, "decoded":
+                   {"portnum": "POSITION_APP", "position": {"latitude": 44.2, "longitude": -72.4, "precisionBits": 32}}})
+    d._paced.clear()
+    d.node_tool("position", "!a1b2c3d4")
+    assert sent[-1]["channelIndex"] == 1                                # asked where it shares its position
+    d._on_receive({"from": 0xA1B2C3D4, "fromId": "!a1b2c3d4", "to": 0xFFFFFFFF, "channel": 0, "id": 6, "rxTime": 2, "decoded":
+                   {"portnum": "POSITION_APP", "position": {"latitude": 44.2, "longitude": -72.4, "precisionBits": 13}}})
+    d._paced.clear()
+    d.node_tool("position", "!a1b2c3d4")
+    assert sent[-1]["channelIndex"] == 1                                # a newer but coarser position elsewhere: still the precise one
+    d._paced.clear()
+    d.node_tool("position", "!a1b2c3d4", channel=3)
+    assert sent[-1]["channelIndex"] == 3                                # the server's choice (from its packet log) comes first
+    assert "node_tool_channel" in MD.MeshtasticDriver.capabilities
+    emitted.clear()
+    d._tool_answer("position", "!a1b2c3d4", {"from": 0xA1B2C3D4, "decoded": {"portnum": "ROUTING_APP", "routing": {"errorReason": "NONE"}}})
+    tool = [x for k, x in emitted if k == "tool"]
+    assert tool and tool[0]["ok"] is False and "sent nothing back" in tool[0]["text"]
+    emitted.clear()                                                     # this radio's own relay acknowledgment says nothing
+    d._tool_answer("position", "!a1b2c3d4", {"from": 0x11111111, "decoded": {"portnum": "ROUTING_APP", "routing": {"errorReason": "NONE"}}})
+    assert not [x for k, x in emitted if k == "tool"]
