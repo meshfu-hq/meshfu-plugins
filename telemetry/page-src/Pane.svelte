@@ -71,7 +71,9 @@
     const f = (key === 'temperature' || key === 'setpoint' || /^temperature_\d$/.test(key)) && tempUnit !== 'c' ? (v: number) => v * 9 / 5 + 32 : (v: number) => v
     const cols = series.lines.map((l: any) => { const m = new Map<number, number>(l.points); return times.map((t) => (m.has(t) ? f(m.get(t)!) : null)) })
     const ink = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() || '#222', line = getComputedStyle(document.documentElement).getPropertyValue('--line').trim() || '#ccc'
-    plot = new uPlot({ width: box.clientWidth, height: 320, tzDate: (ts) => new Date(ts * 1000),
+    // the time axis is the window asked for: left to itself, uPlot stretches the axis of a single reading over years
+    const end = Date.now() / 1000, start = end - hours * 3600
+    plot = new uPlot({ width: box.clientWidth, height: 320, tzDate: (ts) => new Date(ts * 1000), scales: { x: { time: true, range: () => [start, end] } },
       series: [{}, ...series.lines.map((l: any, i: number) => ({ label: l.name, stroke: COLORS[i % COLORS.length], width: 1.6, spanGaps: true, points: { show: l.points.length < 40 } }))],
       axes: [{ stroke: ink, grid: { stroke: line }, values: (_u: any, ticks: number[]) => ticks.map((ts) => F.midnight(ts) ? F.date(ts) : hours > 72 ? F.date(ts).slice(5) + ' ' + F.time(ts) : F.time(ts)) }, { stroke: ink, grid: { stroke: line } }], legend: { live: true } }, [times, ...cols] as any, box)
   }
