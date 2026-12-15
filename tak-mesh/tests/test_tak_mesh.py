@@ -1183,7 +1183,7 @@ def test_two_sites_with_stand_in_devices_and_the_demo_radio(server):
     # out, as it happens: a line to everyone, a line to the far contact; a line between the two local devices never
     before = len(tx(c))
     a.send(chat("ANDROID-a", "Ridge One", "hello far site", mid="c1"))
-    assert wait(lambda: len(tx(c)) == before + 1) and tx(c)[-1] == (1, None, "MFT1 C%s,Ridge One,hello far site;" % ida)
+    assert wait(lambda: len(tx(c)) == before + 1) and tx(c)[-1] == (1, None, "Ridge One: hello far site")      # chat to everyone: plain text (28cff15)
     a.send(chat("ANDROID-a", "Ridge One", "just between us two", "ANDROID-b", "Ridge Two", mid="c2"))
     assert b"just between us two" in b"".join(b.until(b"just between us two"))
     b.send(chat("ANDROID-b", "Ridge Two", "are you at the bridge", "meshfu-tak-mesh-abcdef", "Far Charlie", mid="c3"))
@@ -1200,7 +1200,7 @@ def test_two_sites_with_stand_in_devices_and_the_demo_radio(server):
     assert b"t-x-d-d" in got and b'<link uid="meshfu-tak-mesh-abcdef" relation="none" type="none"/>' in got
     assert c.get("/api/tak-mesh", headers=H).json()["far"] == []
     # everything this server sent went on the private channel, as machine lines
-    assert all(ch == 1 and peer is None and text.startswith("MFT1 ") for ch, peer, text in tx(c))
+    assert all(ch == 1 and peer is None and (text.startswith("MFT1 ") or ": " in text) for ch, peer, text in tx(c))     # records, or chat to everyone as plain text
     state = c.get("/api/tak-mesh", headers=H).json()["state"]
     assert state["hour"]["sent"] == len(tx(c)) == 4 and state["sent"]["kind"] == "chat" and state["heard"]["kind"] == "gone"
     # a local device leaves: after a while the far site is told
@@ -1330,7 +1330,7 @@ def test_the_plugin_in_a_process_of_its_own(tmp_path):
         assert b'uid="meshfu-tak-mesh-abcdef"' in got and b'callsign="Far Charlie"' in got and b"hello from afar" in got and b'senderCallsign="Far Charlie"' in got
         assert [r["name"] for r in c.get("/api/tak-mesh", headers=H).json()["far"]] == ["Far Charlie"]
         a.send(chat("ANDROID-a", "Ridge One", "and hello back", mid="c1"))
-        assert wait(lambda: len(tx(c)) == 2) and tx(c)[-1] == (1, None, "MFT1 C%s,Ridge One,and hello back;" % L.short_id("ANDROID-a"))
+        assert wait(lambda: len(tx(c)) == 2) and tx(c)[-1] == (1, None, "Ridge One: and hello back")
         a.close()
     finally:
         stop(c)
