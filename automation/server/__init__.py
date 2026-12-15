@@ -38,6 +38,8 @@ import asyncio, json, math, re, secrets, threading, time
 
 from fastapi import Body, HTTPException
 
+from .textmatch import MODES as MATCH_MODES, MatchError, Matcher
+
 WHEN = ("message", "new_node", "enter", "leave", "battery", "reading", "alert")
 ONE_NODE = ("enter", "leave", "battery", "reading")       # rules that may watch one node only
 THEN = ("reply", "send", "alert", "notify")
@@ -171,7 +173,13 @@ class Automation:
         if w["radio"] and not self._radio(w["radio"]):
             raise AutomationError("That radio no longer exists.")
         if w["type"] == "message":
-            w.update(where=when.get("where") if when.get("where") in ("any", "direct", "channel") else "any", contains=str(when.get("contains") or "").strip()[:80], sender=str(when.get("sender") or "").strip()[:80])
+            # "Containing" in one of three modes (textmatch.py); a rule saved without one keeps the exact-text match it had
+            w.update(where=when.get("where") if when.get("where") in ("any", "direct", "channel") else "any", contains=str(when.get("contains") or "").strip()[:200],
+                     match=when.get("match") if when.get("match") in MATCH_MODES else "text", sender=str(when.get("sender") or "").strip()[:80])
+            try:
+                Matcher(w["match"], w["contains"])
+            except MatchError as e:
+                raise AutomationError(str(e))
             if w["where"] == "channel":
                 w["channel"] = _int(when.get("channel"), 0, 255, 0)
         if w["type"] in ("enter", "leave"):
@@ -407,6 +415,18 @@ class Automation:
             return False
         return bool(await asyncio.get_running_loop().run_in_executor(None, self._notify, self.ctx.unseal(dest["url"]), str(title)[:80], str(text)[:500]))
 
+    def _matcher(self, w):
+        key = (w.get("match") or "text", w.get("contains") or "")
+        cache = self.__dict__.setdefault("_matchers", {})
+        if key not in cache:
+            if len(cache) > 500:
+                cache.clear()
+            try:
+                cache[key] = Matcher(*key)
+            except MatchError:
+                cache[key] = Matcher("text", key[1])       # saved before the check: matched as plain text
+        return cache[key]
+
     def _match(self, kind, radio_id, facts, message=None, alert=False):
         for r in self._rules(kind, radio_id):
             w = r["when"]
@@ -414,8 +434,11 @@ class Automation:
                 direct = bool(message.get("peer"))
                 if (w["where"] == "direct" and not direct) or (w["where"] == "channel" and (direct or message.get("channel") != w.get("channel"))):
                     continue
-                if w["contains"] and w["contains"].lower() not in facts["text"].lower():
+                caps = self._matcher(w).match(facts["text"])
+                if caps is None:
                     continue
+                if caps:                                # what a pattern captured: {match}, {1}…, its named groups
+                    facts = dict(facts, _caps=caps)
                 if w["sender"] and w["sender"].lower() not in ("%s %s" % (facts["node"], facts["id"])).lower():
                     continue
             if alert and r["then"]["type"] == "alert":
@@ -440,8 +463,11 @@ class Automation:
         self._fired[key], self._burst[r["id"]] = now, recent + [now]
         if len(self._fired) > 5000:                     # forget rests long over (one entry per rule and node)
             self._fired = {k: t for k, t in self._fired.items() if now - t < 86400}
-        words = {k: v for k, v in dict(facts, time=time.strftime("%H:%M")).items() if k != "ours" and v not in (None, "")}
+        words = {k: v for k, v in dict(facts, time=time.strftime("%H:%M")).items() if k not in ("ours", "_caps") and v not in (None, "")}
         template, mid = r["then"]["text"], (message or {}).get("id")
+        caps = facts.get("_caps") or {}
+        if caps:                                        # a pattern's captures are this rule's own: put in here, before the shared list
+            template = re.sub(r"[{<](\w+)[}>]", lambda m: str(caps[m.group(1)])[:120] if m.group(1) in caps else m.group(0), template)
         try:
             # the one list of variables every message uses (Help, Variables in messages); what the rule itself knows goes first
             text = self.ctx.fill(template, radio=radio_id or None, node=facts.get("id") or None, message=mid if isinstance(mid, int) else None, given=words)["text"][:200]
@@ -531,6 +557,15 @@ def setup(ctx):
             raise HTTPException(400, str(e))
         ctx.audit("automation changed: " + ", ".join(k for k in ("rules", "areas", "notify") if k in body), who.get("name"))
         return out
+
+    @ctx.router.post("/api/automation/match-test")
+    def match_test(body: dict = Body(...), who=admin):
+        """Try "Containing" on a sample message: {match: text|words|regex, contains, text} -> {matched, captures} or {error}."""
+        try:
+            caps = Matcher(body.get("match") if body.get("match") in MATCH_MODES else "text", str(body.get("contains") or "")[:200]).match(str(body.get("text") or "")[:2000])
+        except MatchError as e:
+            return {"error": str(e)}
+        return {"matched": caps is not None, "captures": caps or {}}
 
     @ctx.router.post("/api/automation/notify/{nid}/test")
     async def test(nid: str, who=admin):

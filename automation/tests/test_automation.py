@@ -227,3 +227,21 @@ def test_add_rules_limit_message(client):
     with pytest.raises(Exception) as e:
         auto.add_rules([rule("a%d" % i, {"type": "message"}, {"type": "alert", "text": "x"}) for i in range(3)])
     assert "at most 40 rules" in str(e.value) and "already 38" in str(e.value)
+
+
+def test_containing_modes_captures_and_old_rules(client):
+    # a rule saved without a mode keeps the exact-text match; words mode matches whole words; a pattern's groups reach the text
+    v = client.put("/api/automation", json={"rules": [
+        rule("Old", {"type": "message", "contains": "sos"}, {"type": "alert", "text": "old {text}"}),
+        rule("Words", {"type": "message", "contains": "water -test", "match": "words"}, {"type": "alert", "text": "water from {node}"}),
+        rule("Weather", {"type": "message", "contains": r"/^WX (\w+)/", "match": "regex"}, {"type": "reply", "text": "Weather for {1} ({match})"})]}, headers=H).json()
+    assert [r["when"]["match"] for r in v["rules"]] == ["text", "words", "regex"]
+    heard(client, "!a", "wx Barre", name="Ann")
+    assert wait(lambda: tx(client)), client.auto.log
+    assert tx(client)[0] == ("!a", None, "Weather for Barre (wx Barre)") or tx(client)[0][2] == "Weather for Barre (wx Barre)"
+    assert client.put("/api/automation", json={"rules": [rule("Bad", {"type": "message", "contains": "(a+)+", "match": "regex"}, {"type": "alert", "text": "x"})]}, headers=H).status_code == 400
+    t = client.post("/api/automation/match-test", json={"match": "words", "contains": '"need water" OR food', "text": "We need water"}, headers=H).json()
+    assert t == {"matched": True, "captures": {}}
+    t = client.post("/api/automation/match-test", json={"match": "regex", "contains": "(?P<n>\\d+) people", "text": "12 people here"}, headers=H).json()
+    assert t["matched"] and t["captures"]["n"] == "12" and t["captures"]["1"] == "12"
+    assert "error" in client.post("/api/automation/match-test", json={"match": "regex", "contains": "(x", "text": "x"}, headers=H).json()

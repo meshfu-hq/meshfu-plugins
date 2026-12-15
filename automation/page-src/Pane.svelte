@@ -20,13 +20,18 @@
   const ONE_NODE = ['enter', 'leave', 'battery', 'reading']
   const THEN: [string, string][] = [['reply', 'answer the sender directly'], ['send', 'send a message'], ['alert', 'show an alert on the page'], ['notify', 'send a notification outside']]
   const stamp = (t: number) => meshfu.format.date(t) + ' ' + meshfu.format.time(t)
+  // "Containing": try the rule's text on a sample message (the plugin's own matcher, so the answer is the rule's)
+  let sample = $state(''), tried = $state<any>(null)
+  // {match} first, then {1} {2}…, then named groups (an object puts number-like names first by itself)
+  const capOrder = (c: Record<string, string>) => Object.entries(c).sort(([a], [b]) => (a === 'match' ? -1 : b === 'match' ? 1 : /^\d+$/.test(a) && /^\d+$/.test(b) ? +a - +b : /^\d+$/.test(a) ? -1 : /^\d+$/.test(b) ? 1 : a.localeCompare(b)))
+  async function tryMatch() { tried = await attempt(() => api('/api/automation/match-test', 'POST', { match: edit.when.match, contains: edit.when.contains, text: sample })) }
   async function load() { v = (await attempt(() => api('/api/automation'))) || v }
   async function put(body: any, done = 'Saved.') { const out = await attempt(() => api('/api/automation', 'PUT', body)); if (out) { v = out; say(done) } return out }
   $effect(() => { if (admin) load() })
 
-  const blank = () => ({ id: '', name: '', on: true, rest_s: 300, when: { type: 'message', radio: '', who: 'all', where: 'any', channel: 0, contains: '', sender: '', area: v?.areas[0]?.id || '', below: 20, key: 'temperature', op: 'above', value: 0, node: '' },
+  const blank = () => ({ id: '', name: '', on: true, rest_s: 300, when: { type: 'message', radio: '', who: 'all', where: 'any', channel: 0, contains: '', match: 'words', sender: '', area: v?.areas[0]?.id || '', below: 20, key: 'temperature', op: 'above', value: 0, node: '' },
     then: { type: 'reply', text: '', radio: radios[0]?.id || '', channel: 1, peer: '', to: v?.notify[0]?.id || '', target: 'channel' } })
-  function open(r?: any) { edit = r ? { ...blank(), ...JSON.parse(JSON.stringify(r)), when: { ...blank().when, ...r.when }, then: { ...blank().then, ...r.then, target: r.then.peer ? 'node' : 'channel' } } : blank() }
+  function open(r?: any) { edit = r ? { ...blank(), ...JSON.parse(JSON.stringify(r)), when: { ...blank().when, match: 'text', ...r.when }, then: { ...blank().then, ...r.then, target: r.then.peer ? 'node' : 'channel' } } : blank() }
   async function saveRule(e: Event) {
     e.preventDefault()
     const r = JSON.parse(JSON.stringify(edit))
@@ -101,7 +106,17 @@
           {#if edit.when.type === 'message'}
             <label for="rh">Message type</label><select id="rh" bind:value={edit.when.where}><option value="any">Any</option><option value="direct">Direct messages only</option><option value="channel">One channel</option></select>
             {#if edit.when.where === 'channel'}<label for="rc">Channel number</label><input id="rc" type="number" min="0" max="255" bind:value={edit.when.channel} />{/if}
-            <label for="rt">Containing (optional)</label><input id="rt" bind:value={edit.when.contains} maxlength="80" placeholder="any text" />
+            <label for="rt">Containing (optional)</label>
+            <div class="match">
+              <select bind:value={edit.when.match} aria-label="How the text is matched"><option value="words">Words and phrases</option><option value="text">Exact text</option><option value="regex">Pattern (regular expression)</option></select>
+              <input id="rt" bind:value={edit.when.contains} maxlength="200" placeholder={edit.when.match === 'regex' ? '/^CHECK ?IN\\b/' : edit.when.match === 'words' ? 'water food, "need water", help -test' : 'any text'} translate="no" />
+            </div>
+            <p class="hint">{edit.when.match === 'words' ? 'Every word and "quoted phrase" must be in the message, as whole words, in any order. OR between groups: either will do. -word or -"phrase": must not be there. Capitals are ignored.' : edit.when.match === 'regex' ? 'A regular expression, capitals ignored, between slashes or not. What it captures can be used in the text below: {match} for the whole match, {1}, {2}… for its groups, or a named group by its name.' : 'This exact text, anywhere in the message, capitals ignored.'}</p>
+            <div class="trymatch">
+              <input bind:value={sample} placeholder="Try it on a sample message" aria-label="Sample message" />
+              <button type="button" onclick={tryMatch} disabled={!sample}>Test</button>
+            </div>
+            {#if tried}<p class="hint" class:bad={tried.error || !tried.matched} role="status">{tried.error ? tried.error : tried.matched ? 'Fires.' + (Object.keys(tried.captures).length ? ' Captured: ' + capOrder(tried.captures).map(([k, x]) => '{' + k + '} = ' + x).join(', ') : '') : 'Does not fire.'}</p>{/if}
             <label for="rs">From a node whose name or identifier contains (optional)</label><input id="rs" bind:value={edit.when.sender} maxlength="80" placeholder="anyone" translate="no" />
           {:else if edit.when.type === 'enter' || edit.when.type === 'leave'}
             <label for="ra">Area</label><select id="ra" bind:value={edit.when.area}>{#each v.areas as a (a.id)}<option value={a.id}>{a.name}</option>{:else}<option value="">Create an area below first</option>{/each}</select>
@@ -177,4 +192,6 @@
   .pick { margin: 0; } .pick input { width: auto; } .wrap { flex-wrap: wrap; }
   .rule { border: 1px solid var(--line); border-radius: 8px; padding: 0.7em; margin-top: 0.6em; display: flex; flex-direction: column; gap: 0.25em; } .rule label { margin: 0.4em 0 0; }
   form { margin-top: 0.6em; } .head h3 { margin: 0 0 0.3em; } .examples { margin: 0.2em 0; } .examples code { margin-right: 0.6em; }
+  .match { display: flex; gap: 0.4em; flex-wrap: wrap; } .match select { width: auto; flex: none; } .match input { flex: 1; min-width: 10em; }
+  .trymatch { display: flex; gap: 0.4em; } .trymatch input { flex: 1; min-width: 0; } .hint { margin: 0.2em 0 0.4em; font-size: 0.85em; color: var(--soft, #667); } .hint.bad { color: var(--bad, #b00); }
 </style>
