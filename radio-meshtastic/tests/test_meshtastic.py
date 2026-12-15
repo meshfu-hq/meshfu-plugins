@@ -44,6 +44,17 @@ def test_channel_text_becomes_a_message():
     assert facts(ev, "node")[0]["hops"] == 2
 
 
+def test_range_test_packets_become_messages():
+    # the Range Test module sends "seq N" on its own port; the text comes as "text" or as raw payload bytes
+    ev = read_packet(pkt("RANGE_TEST_APP", {"payload": b"seq 12"}), ME)
+    assert ev["kind"] == "range_test"
+    m = facts(ev, "message")[0]
+    assert (m["channel"], m["peer"], m["text"], m["from_id"]) == (1, None, "seq 12", "!aabbccdd")
+    assert facts(read_packet(pkt("RANGE_TEST_APP", {"text": "seq 3"}), ME), "message")[0]["text"] == "seq 3"
+    assert facts(read_packet(pkt("RANGE_TEST_APP", {"payload": b""}), ME), "message") == []
+    assert facts(read_packet(pkt("RANGE_TEST_APP", {"payload": b"seq 1"}, to=0x22222222), ME), "message") == []
+
+
 def test_direct_text_is_ours_only_when_addressed_to_us():
     ours = read_packet(pkt("TEXT_MESSAGE_APP", {"text": "psst"}, to=ME), ME)
     assert facts(ours, "message")[0]["peer"] == "!aabbccdd" and facts(ours, "message")[0]["channel"] is None

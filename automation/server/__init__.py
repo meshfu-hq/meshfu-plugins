@@ -19,8 +19,8 @@ What keeps this from becoming a nuisance on the air:
     feature (MECP reports, bulletin board commands, game moves);
   - an answer to a message goes to its sender directly, never back onto a channel;
   - a message may only be sent to a private channel or to one node, never onto an open channel;
-  - each rule rests at least a minute after it fired (longer if set); a rule about nodes rests for each node and fires
-    at most 5 times within its rest in all; everything sent goes through the radio's airtime gate as automatic traffic;
+  - each rule rests at least a minute after it fired (longer if set); a rule about nodes or messages rests for each
+    node (each sender) and fires at most 5 times within its rest in all; everything sent goes through the radio's airtime gate as automatic traffic;
   - while MeshFu is dark nothing is sent and nothing is notified.
 
 A text may hold variables, {node} or <node>, from the one list every message MeshFu fills in uses (the core's
@@ -449,10 +449,11 @@ class Automation:
         if r["when"].get("who") == "ours" and r["when"]["type"] != "message" and not facts.get("ours", True):
             return
         now, rest = time.time(), max(MIN_REST_S, r["rest_s"])
-        # a rule about nodes rests per node, so a second node's event inside the rest is not lost while the same node
-        # cannot set it off again; on top, the rule as a whole fires at most RULE_BURST times within its rest (a rule
-        # about every node cannot burst when many nodes move at once). Message and alert rules rest as a whole.
-        per_node = r["when"]["type"] in PER_NODE and facts.get("id")
+        # a rule about nodes or messages rests per node (per sender), so a second node's event inside the rest is not
+        # lost while the same node cannot set it off again (two people range testing at once are both answered); on top,
+        # the rule as a whole fires at most RULE_BURST times within its rest (a rule about every node cannot burst when
+        # many nodes move or write at once). Alert rules rest as a whole.
+        per_node = (r["when"]["type"] in PER_NODE or r["when"]["type"] == "message") and facts.get("id")
         key = (r["id"], radio_id, facts["id"]) if per_node else r["id"]
         if now - self._fired.get(key, 0) < rest:
             return

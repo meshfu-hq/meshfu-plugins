@@ -88,7 +88,7 @@
   {#if !admin}<p class="soft">An administrator sets up automation.</p>
   {:else if !v}<p class="soft">Loading…</p>
   {:else}
-    <p class="small soft">Rules that act by themselves. A rule never fires on what MeshFu itself sent or on another feature's commands, answers only the sender directly, and may send only to a private channel or to one node, never onto an open channel. Each rule rests at least a minute after firing; a rule about nodes rests for each node, and fires at most 5 times within its rest. While MeshFu is dark nothing is sent.</p>
+    <p class="small soft">Rules that act by themselves. A rule never fires on what MeshFu itself sent or on another feature's commands, answers only the sender directly, and may send only to a private channel or to one node, never onto an open channel. Each rule rests at least a minute after firing; a rule about nodes or messages rests for each node, so each sender is answered, and fires at most 5 times within its rest. While MeshFu is dark nothing is sent.</p>
     <div class="card">
       <div class="row head"><h3 class="grow">{`Rules (${v.rules.length} of ${v.limits.rules})`}</h3>{#if v.rules.length}<SortPick s={ruleSort} />{/if}</div>
       {#each ruleSort.sort(v.rules) as r (r.id)}

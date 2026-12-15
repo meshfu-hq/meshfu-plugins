@@ -164,12 +164,16 @@ def read_packet(packet, my_num):
     facts = out["facts"] = []
     if frm != my_num:
         facts.append({"fact": "node", "node_id": nid, "snr": packet.get("rxSnr"), "rssi": packet.get("rxRssi"), "hops": hops, "via": out["via"]})
-    if port == "TEXT_MESSAGE_APP":
+    if port in ("TEXT_MESSAGE_APP", "RANGE_TEST_APP"):
+        # RANGE_TEST_APP: the Range Test module's "seq N" packets, shown as text on their channel as Meshtastic's own
+        # app does, so a person sees them and Automation can answer the tester
         if direct and to != my_num:
             return out                          # a direct message between two other nodes: logged, not shown as chat
         text = d.get("text")
         if text is None:
             text = (d.get("payload") or b"").decode("utf-8", "replace")
+        if port == "RANGE_TEST_APP" and not text.strip():
+            return out
         facts.append({"fact": "message", "direction": "rx", "channel": None if direct else ch, "peer": nid if direct else None, "from_id": nid,
                       "text": text, "reply_to": d.get("replyId") or None, "emoji": bool(d.get("emoji"))})
     elif port == "POSITION_APP":

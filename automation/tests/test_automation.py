@@ -64,14 +64,17 @@ def test_message_rules(client):
     heard(client, "!a", "PING anyone", name="Ann")
     assert wait(lambda: tx(client)), client.auto.log
     assert tx(client)[0][0] == "!a" and tx(client)[0][2].startswith("pong Ann, heard at ")       # answered directly, not on the channel
-    heard(client, "!b", "ping again")
+    heard(client, "!a", "ping again")
     heard(client, "!a", "MECP/1/M01 ping")                                                       # another feature's line is not a rule's business
     time.sleep(0.5)
-    assert len(tx(client)) == 1                                                                  # the rule rests after firing
-    heard(client, "!c", "I need help", peer=True, name="Cy")
+    assert len(tx(client)) == 1                                                                  # the rule rests for that sender after firing
+    heard(client, "!b", "ping", name="Bo")                                                       # another sender inside the rest is answered
     assert wait(lambda: len(tx(client)) == 2), (client.auto.log, tx(client))
-    assert tx(client)[1] == (None, 1, "Cy asks: I need help")
-    assert [x["what"] for x in client.get("/api/automation", headers=H).json()["log"]][:2] == ["message sent", "answered Ann"]
+    assert tx(client)[1][0] == "!b" and tx(client)[1][2].startswith("pong Bo")
+    heard(client, "!c", "I need help", peer=True, name="Cy")
+    assert wait(lambda: len(tx(client)) == 3), (client.auto.log, tx(client))
+    assert tx(client)[2] == (None, 1, "Cy asks: I need help")
+    assert [x["what"] for x in client.get("/api/automation", headers=H).json()["log"]][:3] == ["message sent", "answered Bo", "answered Ann"]
 
 
 def test_refusals(client):
@@ -162,6 +165,24 @@ def test_readings_and_one_node(client):
 
 def rule_alerts(c):
     return [a["text"] for a in c.get("/api/upkeep/alerts", headers=H).json() if a["kind"] == "rule"]
+
+
+def test_message_rule_rests_per_sender_with_a_cap(client):
+    """Range testers: each sender is answered once per rest, the rule as a whole at most RULE_BURST times in it."""
+    from importlib import import_module
+    burst = import_module(type(client.auto).__module__).RULE_BURST
+    client.put("/api/automation", json={"rules": [rule("Range", {"type": "message", "match": "regex", "contains": r"^\W*(?:test|seq)\W*(?P<n>\d+)?\W*$"},
+                                                        {"type": "reply", "text": "heard {n}"})]}, headers=H)
+    heard(client, "!a", "seq 1", name="A")
+    assert wait(lambda: len(tx(client)) == 1)
+    heard(client, "!a", "seq 2", name="A")                                   # the same tester again inside the rest: not again
+    time.sleep(0.4)
+    assert len(tx(client)) == 1
+    for i in range(burst + 3):                                               # many testers at once: capped
+        heard(client, "!t%d" % i, "test %d" % i, name="T%d" % i)
+    assert wait(lambda: len(tx(client)) == burst)
+    time.sleep(0.4)
+    assert len(tx(client)) == burst and tx(client)[0] == ("!a", None, "heard 1")
 
 
 def test_rest_per_node_burst_cap_and_rearm(client):
