@@ -3,6 +3,11 @@
   machine     processor cores and how busy they are, memory in use, disk free where the data is
   MeshFu      the server itself and each radio's driver process (memory and processor share)
   servers     every container of the TAK, voice and video servers MeshFu manages, grouped by server
+  plugins     each plugin with a server part: memory and processor share of its own process (with what it started),
+              or "inside MeshFu" for one that runs in MeshFu's own process (its cost is part of the server's)
+  ports       the listening TCP ports and the UDP ports of MeshFu's processes, who holds each, connections to each now;
+              and each part's outgoing connections
+  network     each network interface: bytes and packets in and out, totals and per second now
 
 MeshFu's figures are read every ten seconds, which costs next to nothing. The servers' containers are asked of the
 container tool, which takes a second or two, so that is done only while someone has the page open (and for two
@@ -18,7 +23,8 @@ class Sampler:
     def __init__(self, ctx):
         self.ctx = ctx
         self._task, self._watched, self._last_ticks, self._last_machine, self._containers_at = None, 0, {}, None, 0
-        self.now = {"t": 0, "machine": {}, "meshfu": [], "servers": [], "containers_asked": False, "note": ""}
+        self._last_net = {}
+        self.now = {"t": 0, "machine": {}, "meshfu": [], "plugins": [], "ports": [], "outgoing": [], "network": [], "servers": [], "containers_asked": False, "note": ""}
         self.history = collections.deque(maxlen=KEEP)
 
     def start(self):
@@ -48,6 +54,13 @@ class Sampler:
             return None
         return round(max(0.0, (ticks - before[1]) / hz / dt * 100), 1)
 
+    def _rate(self, key, value, dt):
+        before = self._last_net.get(key)
+        self._last_net[key] = value
+        if value is None or before is None or value < before or dt <= 0:
+            return None                              # the first sample, or the counter started again
+        return round((value - before) / dt, 1)
+
     async def sample(self, now=None):
         now = now or time.time()
         dt = now - (self.now["t"] or now)
@@ -58,6 +71,17 @@ class Sampler:
             row = {k: p.get(k) for k in ("id", "name", "kind", "kind_name", "running", "memory_mb")}
             row["cpu"] = self._share(p["id"], p.get("pid_key"), p.get("ticks"), dt, hz) if p.get("running") else None
             rows.append(row)
+        plugins = []
+        for p in snap.get("plugins", []):
+            row = {k: p.get(k) for k in ("id", "name", "trust", "inside", "running", "processes", "memory_mb")}
+            row["cpu"] = self._share("plugin:" + p["id"], p.get("pid_key"), p.get("ticks"), dt, hz) if p.get("running") and not p.get("inside") else None
+            plugins.append(row)
+        network = []
+        for i in snap.get("network", []):
+            row = dict(i)
+            for k in ("rx_bytes", "tx_bytes"):
+                row[k.split("_")[0] + "_per_s"] = self._rate((i["name"], k), i.get(k), dt)
+            network.append(row)
         m = snap["machine"]
         total, idle, busy = m.get("ticks"), m.get("idle_ticks"), None
         if total is not None and self._last_machine and total > self._last_machine[0]:
@@ -72,7 +96,8 @@ class Sampler:
             servers, note, asked = got["servers"], got["note"], True
         elif now - self._watched > WATCH_S:
             asked = False                           # nobody is looking: the container figures shown would be stale
-        self.now = {"t": now, "machine": machine, "meshfu": rows, "servers": servers, "containers_asked": asked, "note": note}
+        self.now = {"t": now, "machine": machine, "meshfu": rows, "plugins": plugins, "ports": snap.get("ports", []), "outgoing": snap.get("outgoing", []),
+                    "network": network, "servers": servers, "containers_asked": asked, "note": note}
         sum_of = lambda items, k: round(sum(x[k] or 0 for x in items), 1)
         boxes = [c for s in servers for c in s["containers"]] if asked else []
         self.history.append({"t": now, "busy": busy, "memory_used_mb": machine["memory_used_mb"], "meshfu_mb": sum_of(rows, "memory_mb"), "meshfu_cpu": sum_of(rows, "cpu"),
@@ -89,5 +114,5 @@ def setup(ctx):
 
     @ctx.router.get("/api/resources")
     def view(who=viewer):
-        """The machine, MeshFu's own processes, the managed servers, and the last half hour."""
+        """The machine, MeshFu's own processes, its plugins, ports and network, the managed servers, and the last half hour."""
         return s.view()
