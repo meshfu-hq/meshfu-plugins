@@ -3,7 +3,7 @@
 Makes the place files the Places plugin (plugin id `structures`) reads: one gzip JSON file for each US state or
 Canadian province, with each place's kind, name, position and, where the source has them, phone number, address,
 website and id. The plugin matches the same place across sources when it shows them, so this builder keeps every
-source's rows as they are, each with its own licence.
+source's rows as they are, each with its own license.
 
 ## Running it
 
@@ -24,9 +24,7 @@ folder (the plugin reads that index from the MeshFu project's releases).
 
 - `--overture` adds Overture's places at confidence 0.90 or more (not permanently closed), inside Overture's own outline
   of the area, read from Overture's public GeoParquet by bounding box (the newest release, or `--overture-release`).
-  The threshold was chosen from the data: from 0.90 up, half or more of Overture's emergency, health, food and fuel
-  places in Vermont were confirmed by an OpenStreetMap or HRSA place of the same kind within 200 m; below 0.65 under a
-  third were. Places shows them only when an administrator ticks "Use Overture's places".
+  Places shows them only when an administrator ticks "Use Overture's places".
 - `--gauges` adds the stream gauges: USGS gauges that reported a gauge height or flow in the last 60 days
   (api.waterdata.usgs.gov), NOAA's NWS forecast gauges (api.water.noaa.gov; one at a USGS gauge is the same gauge, with
   both ids), or the Water Survey of Canada's real-time stations (api.weather.gc.ca). Their readings are fetched by
@@ -48,22 +46,22 @@ folder (the plugin reads that index from the MeshFu project's releases).
   and `--eia860` with files at hand.
 - `--padus` also makes the state's public lands file, `out/padus-US-VT.pmtiles`: PAD-US 4.1 fee lands (forests, parks,
   refuges, conservation land) with their name, manager, designation, public access and acres, asked from USGS's own
-  PAD-US feature service (the per-state downloads on ScienceBase now ask for a sign-in). It needs tippecanoe;
+  PAD-US feature service. It needs tippecanoe;
   `--tippecanoe` gives the command, which can be a Docker one (the output folder must then be mounted at the same path):
 
       venv/bin/python build_places.py --area US-VT --padus --out /abs/out \
-          --tippecanoe "docker run --rm -u 1000:1000 -v /abs/out:/abs/out IMAGE tippecanoe"
+          --tippecanoe "docker run --rm -u $(id -u):$(id -g) -v /abs/out:/abs/out IMAGE tippecanoe"
 
   The tiles are made without clipping (zooms 5 to 12), so Places draws each area whole; Vermont's is about 4 MB.
-  `index.json` lists it under `"lands"` (place files are under `"files"`: Places 1.1.1 reads only those).
+  `index.json` lists it under `"lands"`; place files are under `"files"`.
 - Large extracts: `PLACES_OSM_INDEX=sparse_file_array,/disk/nodes.idx` keeps OpenStreetMap's node locations
   on disk instead of in memory.
 
-## Sources and licences
+## Sources and licenses
 
-| Source | What | Licence |
+| Source | What | License |
 |---|---|---|
-| OpenStreetMap, Geofabrik extract | police, fire, ambulance, hospitals, clinics, pharmacies, shelters, schools, groceries, fuel, drinking water, defibrillators, fire hydrants and fire-fighting water, sirens, emergency phones, lifeguards, libraries, community centres, food banks, museums, EV charging, named peaks, passes, falls and springs, and more | ODbL 1.0, © OpenStreetMap contributors |
+| OpenStreetMap, Geofabrik extract | police, fire, ambulance, hospitals, clinics, pharmacies, shelters, schools, groceries, fuel, drinking water, defibrillators, fire hydrants and fire-fighting water, sirens, emergency phones, lifeguards, libraries, community centers, food banks, museums, EV charging, named peaks, passes, falls and springs, and more | ODbL 1.0, © OpenStreetMap contributors |
 | HRSA health center sites (US) | clinics with phone numbers | Public domain (U.S. Government work) |
 | Overture Maps Places (`--overture`) | businesses and services with phone numbers | CDLA-Permissive-2.0, Apache-2.0 or CC0-1.0, by each place's sources; no OpenStreetMap data |
 | Statistics Canada: healthcare (ODHF v1.1), educational (ODEF v2.1), cultural and art facilities (ODCAF v1.0) | hospitals, clinics, care homes, schools, colleges, libraries, museums | Open Government Licence - Canada |
@@ -80,10 +78,10 @@ folder (the plugin reads that index from the MeshFu project's releases).
 | PAD-US 4.1 (US, `--padus`) | public lands outlines (a separate .pmtiles file) | Public domain (USGS) |
 
 A file is a collection of independent databases: each source's rows stay as that source gave them, under its own
-licence, and nothing is merged here. The OpenStreetMap rows are under the ODbL 1.0 (credit "© OpenStreetMap
-contributors"); Overture's places hold no OpenStreetMap data, so they keep Overture's licences. Places matches the same
+license, and nothing is merged here. The OpenStreetMap rows are under the ODbL 1.0 (credit "© OpenStreetMap
+contributors"); Overture's places hold no OpenStreetMap data, so they keep Overture's licenses. Places matches the same
 place across sources only when it shows them, and each value in a popup names its source. Every file names its sources,
-their dates and licences (`sources`), and an overall note (`licence`, `attribution`); the plugin shows them on its page
+their dates and licenses (`sources`), and an overall note (`licence`, `attribution`); the plugin shows them on its page
 and in its map layers' attribution.
 
 ## The file
@@ -98,12 +96,3 @@ and in its map layers' attribution.
 whether it has an emergency department; `ref` holds ids, such as a gauge's (`usgs:USGS-01135500 nws:ARLV1`,
 `wsc:01AD003`). Older Places versions read the file too (they show the newer kinds as other places). The plugin also
 reads a CSV with the same column names.
-
-## Rebuilding every day
-
-The place files are built by hand today. A daily rebuild, so that FEMA's shelter locations and the other lists stay
-current, would need: a machine or a scheduled job (for example GitHub Actions on a schedule) with this builder's
-environment and tippecanoe; a loop over the states and provinces with `--fetch` into a work folder kept between runs
-(the national files are downloaded again only when removed); and a step that uploads the new files and `index.json` to
-the project's `places-data` release. The FEMA and National Inventory of Dams rows are U.S. Government works in the
-public domain.
