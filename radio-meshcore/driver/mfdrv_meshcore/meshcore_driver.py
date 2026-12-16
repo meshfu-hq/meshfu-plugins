@@ -11,6 +11,7 @@ from meshfu.drivers.base import Driver, RadioError, fingerprint
 MAX_CHANNELS = 40                                               # newer firmware has up to 40 slots; reading stops at the first refusal
 # the companion's error codes (meshcore library, events.ErrorMessages), in plain words; "not found" (2) depends on what
 # was asked, so the caller says it
+REPEAT_KHZ = (433000, 869495, 918000)     # where MeshCore's standard firmware allows client repeat (repeat_freq_ranges)
 REFUSALS = {1: "The radio's firmware does not support this.", 3: "The radio's list is full.", 4: "The radio was not ready. Try again.",
             5: "The radio could not read or write its storage.", 6: "The radio did not accept these values."}
 NO_CHANNEL = "This radio has no channel {0}. Add one under Radios, Channels, for example the Public channel."
@@ -520,7 +521,14 @@ class MeshCoreDriver(Driver):
         if any(k.startswith("radio_") for k in want) or "repeat" in want:
             v = lambda k: want.get(k, now[k]["value"])
             rep = None if now["repeat"].get("off") else int(bool(v("repeat")))
-            self.ok(await mc.commands.set_radio(float(v("radio_freq")), float(v("radio_bw")), int(v("radio_sf")), int(v("radio_cr")), rep), "writing the radio settings")
+            try:
+                self.ok(await mc.commands.set_radio(float(v("radio_freq")), float(v("radio_bw")), int(v("radio_sf")), int(v("radio_cr")), rep), "writing the radio settings")
+            except RadioError:
+                if rep:                                  # the firmware allows client repeat only on a few frequencies
+                    raise RadioError("The radio refused: client repeat is on, and MeshCore allows it only on certain frequencies "
+                                     "(usually %s MHz). Turn off \"Repeat packets from other radios\" to use %.3f MHz."
+                                     % (", ".join("%.3f" % (k / 1000) for k in REPEAT_KHZ), float(v("radio_freq"))))
+                raise
             done.append("radio settings")
         if "tx_power" in want:
             self.ok(await mc.commands.set_tx_power(int(want["tx_power"])), "writing the transmit power")
@@ -557,7 +565,9 @@ class MeshCoreDriver(Driver):
             doc = _json.load(fh)
         return [{"id": p["id"], "name": p["name"], "source": doc["source"],
                  "note": "%.3f MHz, %g kHz, SF%d, CR%d" % (p["frequency_mhz"], p["bandwidth_khz"], p["spreading_factor"], p["coding_rate"]),
-                 "values": {"radio_freq": p["frequency_mhz"], "radio_bw": p["bandwidth_khz"], "radio_sf": p["spreading_factor"], "radio_cr": p["coding_rate"]}}
+                 # client repeat off: the presets are for ordinary use, and the firmware refuses most frequencies with it on
+                 "values": {"radio_freq": p["frequency_mhz"], "radio_bw": p["bandwidth_khz"], "radio_sf": p["spreading_factor"], "radio_cr": p["coding_rate"],
+                            "repeat": False}}
                 for p in doc["presets"]]
 
     def set_settings(self, values):
