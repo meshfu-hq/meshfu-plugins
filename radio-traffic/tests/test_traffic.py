@@ -419,3 +419,60 @@ def test_garbled_numbers_are_not_numbers():
     rows = T.aircraft_rows({"aircraft": [{"hex": "abc123", "lat": "abc", "lon": 8}, {"hex": "def456", "lat": 46.8, "lon": 8.2, "alt_baro": 1e400, "flight": 12345},
                                          "not a row", {"hex": "aaa111", "lat": 46.9, "lon": 8.1, "alt_baro": 3000, "flight": "SWR12 "}]})
     assert [r[0] for r in rows] == ["def456", "aaa111"] and rows[0][4] is None and rows[0][1] is None and rows[1][1] == "SWR12"
+
+
+def test_one_bad_ship_row_is_skipped_not_the_whole_document():
+    """A text latitude ("bad operand type for abs()") or a number as a ship's name ("'int' object has no attribute
+    'strip'") in one row failed the whole poll; now that row is skipped and the others kept."""
+    good = {"mmsi": 269000010, "lat": 46.9, "lon": 8.1, "shipname": "GOOD ONE ", "speed": 4.2, "cog": 90, "level": -12.5}
+    doc = {"ships": [{"mmsi": 269000002, "lat": "north", "lon": 8.2}, None, 5, "x", {"mmsi": 0, "lat": 46.8, "lon": 8.2},
+                     {"mmsi": 269000003, "lat": 46.8, "lon": 8.2, "shipname": 42, "destination": ["x"], "eta": 7},
+                     {"mmsi": 269000004, "lat": 46.8, "lon": 8.2, "speed": 1e308, "cog": -1e308, "heading": float("inf")},
+                     {"mmsi": True, "lat": 46.8, "lon": 8.2}, {"mmsi": {"x": 1}, "lat": 46.8, "lon": 8.2}, {"mmsi": 269000005, "lat": 1e400, "lon": 8.2},
+                     {"mmsi": 269000006, "lat": 46.8, "lon": 8.2, "level": "loud", "shiptype": ["x"]}, good]}
+    rows = T.ship_rows(doc)
+    assert [r[0] for r in rows] == ["269000003", "269000004", "269000006", "269000010"]
+    assert rows[0][1] is None and "_voyage" not in rows[0][6] and rows[1][6] == {} and rows[2][7] is None and rows[2][5] is None
+    assert rows[3][1:4] == ("GOOD ONE", 46.9, 8.1) and rows[3][6] == {"speed_kn": 4.2, "track": 90.0} and rows[3][7] == -12.5
+    for odd in ({"ships": {"a": 1}}, {"ships": "x"}, [good, 3], "text", 5, None):
+        T.ship_rows(odd)                                                              # never raises
+    assert [r[0] for r in T.ship_rows([good, 3])] == ["269000010"]
+    feats = [{"type": "Feature", "geometry": {"type": "Point", "coordinates": ["w", 42.3]}, "properties": {"mmsi": 367000001}},
+             "not a feature", {"geometry": "x", "properties": 5},
+             {"geometry": {"type": "Point", "coordinates": [-71.0, 42.3]}, "properties": {"mmsi": 367000002, "name": 7, "sog": "fast", "cog": 39.3}},
+             {"geometry": {"type": "Point", "coordinates": 5}, "properties": {"mmsi": 367000003}},
+             {"geometry": {"type": "Point", "coordinates": [-71.1, 42.4]}, "properties": {"mmsi": 367000004, "name": "KEPT"}}]
+    rows = T.openwaters_rows({"features": feats})
+    assert [(r[0], r[1]) for r in rows] == [("367000002", None), ("367000004", "KEPT")] and rows[0][6] == {"track": 39.3}
+    for odd in ({"features": {"a": 1}}, [1], "x", None):
+        assert T.openwaters_rows(odd) == []
+
+
+def test_json_nested_too_deep_is_one_plain_error_for_the_round(monkeypatch):
+    """A document nested thousands deep makes the JSON reader give up with RecursionError: that round ends as a plain
+    error in the radio's state, and the source goes on; the online sources do the same."""
+    import io
+    deep = b"[" * 200000 + b"]" * 200000
+    class Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: Answer(deep))
+    d = T.AisDriver("ais:http://127.0.0.1:1/api/ships.json", lambda *a: None, {})
+    d.kind, d.addr = d.parse("ais:http://127.0.0.1:1/api/ships.json")
+    d.alive, states = True, []
+    monkeypatch.setattr(d, "set_state", lambda st, err="": states.append((st, err)))
+    def stop(s):
+        d.alive = False
+    monkeypatch.setattr(T.time, "sleep", stop)
+    monkeypatch.setattr(d, "read", lambda: d.poll_json(T.ship_rows))
+    d._run()
+    assert states and states[-1][0] == "error" and "recursion" in states[-1][1].lower()
+    o = _online(T.AisDriver, "ais:online:openwaters")
+    o.set_position(42.36, -71.06)
+    o.alive, ostates = True, []
+    monkeypatch.setattr(o, "set_state", lambda st, err="": ostates.append((st, err)))
+    monkeypatch.setattr(o, "_sleep", lambda s: setattr(o, "alive", False))
+    o.online(T.openwaters_rows)
+    assert ostates[-1][0] == "error" and "did not answer" in ostates[-1][1]

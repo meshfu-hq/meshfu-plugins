@@ -146,7 +146,7 @@ def parse_header(text, now=None):
         return None
     org, event, locs, purge, when, sender = m.groups()
     t = issued(when, now)
-    return {"header": m.group(0), "originator": org, "event": event, "locations": [c for c in locs.split("-") if c],
+    return {"header": m.group(0), "originator": org, "event": event, "locations": [c for c in locs.split("-") if c], "purge": purge,
             "issued": t, "expires": t + int(purge[:2]) * 3600 + int(purge[2:]) * 60, "sender": sender.strip() or sender}
 
 
@@ -323,7 +323,9 @@ class SameDriver(Driver):
         h = parse_header(line, now)
         if not h:
             return None
-        key = "|".join((h["originator"], h["event"], "-".join(h["locations"]), str(int(h["issued"])), h["sender"]))
+        # one alert is one whole header: its three bursts and a station's repeats of it are the same alert; two alerts
+        # that differ in any field (issue time, areas, how long valid...) are two, even with the same event and sender
+        key = "|".join((h["originator"], h["event"], "-".join(h["locations"]), h["purge"], str(int(h["issued"])), h["sender"]))
         for k in [k for k, until in self.seen.items() if until < now]:
             del self.seen[k]
         if key in self.seen:

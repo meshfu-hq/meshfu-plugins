@@ -167,3 +167,30 @@ def test_from_lines_over_udp_and_tcp():
     d, ev = collect("same:tcp:127.0.0.1:%d" % srv.getsockname()[1], lambda e: len(messages(e)) >= 6, {"ring": "none"})
     srv.close()
     assert len(messages(ev)) == 6 and not alerts(ev)
+
+
+def test_distinct_alerts_with_the_same_event_and_sender_are_each_raised():
+    """One alert is one whole header: its three bursts, multimon-ng's confirmations and a station's later repeats of the
+    same header are one alert. Alerts that differ in any field of the header - issue time, areas, how long valid - are
+    separate alerts, even with the same event from the same sender; before, two headers that differed only in how long
+    they were valid were taken for one."""
+    d = W.SameDriver("same:udp:1", lambda *a: None, {})
+    got = []
+    d.emit = lambda ev, data=None: got.append((ev, data))
+    d.kind, d.addr, d.areas, d.ring, d.seen, d.named = "udp", ("", 1), [], "watches", {}, set()
+    base = "ZCZC-WXR-SVR-050023-050007+%s-%s-KBTV/NWS-"
+    headers = [base % ("0030", "3451900"),
+               base % ("0100", "3451900"),                                         # how long valid differs
+               base % ("0030", "3451901"),                                         # issued a minute later
+               "ZCZC-WXR-SVR-050023+0030-3451900-KBTV/NWS-",                       # other areas
+               "ZCZC-CIV-SVR-050023-050007+0030-3451900-KBTV/NWS-",                # another originator
+               base.replace("KBTV/NWS", "KGYX/NWS") % ("0030", "3451900")]         # another sender: another node
+    for h in headers:
+        for line in ("EAS (part): " + h, "EAS: " + h, "EAS: " + h, "EAS: NNNN", "EAS: NNNN", "EAS: NNNN"):
+            d.take(line, NOW)
+    for line in ("EAS: " + headers[0], "EAS: " + headers[2]):                      # a station repeats two of them later
+        d.take(line, NOW + 600)
+    rang = [data for e, data in got if e == "alert"]
+    assert len(rang) == len(headers) and len({a["key"] for a in rang}) == len(headers)
+    assert all(a["title"] == "Severe Thunderstorm Warning" for a in rang)
+    assert sum(1 for a in rang if a["node_id"] == "KBTV/NWS") == 5
