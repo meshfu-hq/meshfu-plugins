@@ -25,9 +25,9 @@ def test_two_analog_radios_through_a_voice_bridge(tmp_path):
     with TestClient(create_app(Config(data_dir=str(tmp_path), demo=True, token="tok"))) as c:
         assert c.post("/api/kinds/analog", json={}, headers=H).status_code == 200
         ids = []
-        for name in ("North", "South"):
+        for name, freq in (("North", "146.520 MHz"), ("South", "146.550 MHz")):         # two radios: settings of their own
             r = c.post("/api/radios", json={"protocol": "analog", "conn": "analog:standin", "label": name,
-                                            "options": {"licensed": True, "frequency": "146.520 MHz", "tx_delay_ms": 0, "tail_ms": 0}}, headers=H)
+                                            "options": {"licensed": True, "frequency": freq, "tx_delay_ms": 0, "tail_ms": 0}}, headers=H)
             assert r.status_code == 200, r.text
             ids.append(r.json()["id"])
         a, b = ids
