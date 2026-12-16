@@ -759,6 +759,25 @@ class ReticulumDriver(Driver):
                 out.append(fl)
         return out
 
+    # RNode community settings by band (not an official Reticulum list): US as Reticulum users commonly run it on
+    # 915 MHz; Europe 868 MHz as in Reticulum's own example configuration
+    REGION_DEFAULTS = (
+        ("us", "United States, Canada (915 MHz)", {"region": "us", "frequency": 915_000_000, "bandwidth": 125000, "spreadingfactor": 8, "codingrate": 5, "txpower": 14},
+         "915.000 MHz, 125 kHz, SF8, CR5, 14 dBm"),
+        ("eu868", "Europe 868 MHz", {"region": "eu868", "frequency": 867_200_000, "bandwidth": 125000, "spreadingfactor": 8, "codingrate": 5, "txpower": 7},
+         "867.200 MHz, 125 kHz, SF8, CR5, 7 dBm. Europe also limits how long a radio may transmit: set the airtime limits."),
+    )
+
+    def regions(self):
+        """RNode community settings for each LoRa (RNode) interface of this node's Loom."""
+        st = self._api("GET", "/api/settings")
+        lora = [i["name"] for i in st.get("interfaces") or [] if i.get("type") == "RNodeInterface"]
+        if not lora:
+            return []
+        return [{"id": rid, "name": name, "note": note, "source": "RNode community settings, not an official Reticulum list.",
+                 "values": {"if.%s.%s" % (n, k): v for n in lora for k, v in vals.items()}}
+                for rid, name, vals, note in self.REGION_DEFAULTS]
+
     def set_settings(self, values):
         now = {f["key"]: f for f in self.settings()}
         want = {}

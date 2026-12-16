@@ -1,0 +1,221 @@
+{
+ "source": "MeshCore's suggested radio settings (the list MeshCore's config tool offers, from api.meshcore.nz/api/v1/config), taken 2026-12-16. These presets are suggested by the community.",
+ "presets": [
+  {
+   "id": "australia",
+   "name": "Australia",
+   "frequency_mhz": 915.8,
+   "bandwidth_khz": 250.0,
+   "spreading_factor": 10,
+   "coding_rate": 5
+  },
+  {
+   "id": "australia-narrow",
+   "name": "Australia (Narrow)",
+   "frequency_mhz": 916.575,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 7
+  },
+  {
+   "id": "australia-mid",
+   "name": "Australia (Mid)",
+   "frequency_mhz": 915.075,
+   "bandwidth_khz": 125.0,
+   "spreading_factor": 9,
+   "coding_rate": 5
+  },
+  {
+   "id": "australia-sa-wa",
+   "name": "Australia: SA, WA",
+   "frequency_mhz": 923.125,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 8,
+   "coding_rate": 8
+  },
+  {
+   "id": "australia-qld",
+   "name": "Australia: QLD",
+   "frequency_mhz": 923.125,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 8,
+   "coding_rate": 5
+  },
+  {
+   "id": "brazil",
+   "name": "Brazil",
+   "frequency_mhz": 923.125,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 8,
+   "coding_rate": 8
+  },
+  {
+   "id": "canada",
+   "name": "Canada",
+   "frequency_mhz": 910.525,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 5
+  },
+  {
+   "id": "costa-rica",
+   "name": "Costa Rica",
+   "frequency_mhz": 910.525,
+   "bandwidth_khz": 125.0,
+   "spreading_factor": 11,
+   "coding_rate": 5
+  },
+  {
+   "id": "eu-uk-narrow",
+   "name": "EU/UK (Narrow)",
+   "frequency_mhz": 869.618,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 8,
+   "coding_rate": 8
+  },
+  {
+   "id": "eu-uk-deprecated",
+   "name": "EU/UK (Deprecated)",
+   "frequency_mhz": 869.525,
+   "bandwidth_khz": 250.0,
+   "spreading_factor": 11,
+   "coding_rate": 5
+  },
+  {
+   "id": "czech-republic-narrow",
+   "name": "Czech Republic (Narrow)",
+   "frequency_mhz": 869.432,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 5
+  },
+  {
+   "id": "eu-433mhz-long-range",
+   "name": "EU 433MHz (Long Range)",
+   "frequency_mhz": 433.65,
+   "bandwidth_khz": 250.0,
+   "spreading_factor": 11,
+   "coding_rate": 5
+  },
+  {
+   "id": "eu-433mhz-narrow",
+   "name": "EU 433MHz (Narrow)",
+   "frequency_mhz": 433.65,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 8,
+   "coding_rate": 8
+  },
+  {
+   "id": "hungary",
+   "name": "Hungary",
+   "frequency_mhz": 869.618,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 5
+  },
+  {
+   "id": "netherlands",
+   "name": "Netherlands",
+   "frequency_mhz": 869.618,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 5
+  },
+  {
+   "id": "netherlands-limburg",
+   "name": "Netherlands (Limburg)",
+   "frequency_mhz": 869.618,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 8,
+   "coding_rate": 8
+  },
+  {
+   "id": "new-zealand-narrow",
+   "name": "New Zealand (Narrow)",
+   "frequency_mhz": 917.375,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 5
+  },
+  {
+   "id": "new-zealand-gisborne",
+   "name": "New Zealand (Gisborne)",
+   "frequency_mhz": 917.375,
+   "bandwidth_khz": 250.0,
+   "spreading_factor": 11,
+   "coding_rate": 5
+  },
+  {
+   "id": "portugal-433",
+   "name": "Portugal 433",
+   "frequency_mhz": 433.375,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 9,
+   "coding_rate": 6
+  },
+  {
+   "id": "portugal-868",
+   "name": "Portugal 868",
+   "frequency_mhz": 869.618,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 6
+  },
+  {
+   "id": "slovakia",
+   "name": "Slovakia",
+   "frequency_mhz": 869.618,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 5
+  },
+  {
+   "id": "switzerland",
+   "name": "Switzerland",
+   "frequency_mhz": 869.618,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 8,
+   "coding_rate": 8
+  },
+  {
+   "id": "thailand",
+   "name": "Thailand",
+   "frequency_mhz": 921.0,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 5
+  },
+  {
+   "id": "usa",
+   "name": "USA",
+   "frequency_mhz": 910.525,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 5
+  },
+  {
+   "id": "usa-southern-california",
+   "name": "USA - Southern California",
+   "frequency_mhz": 927.875,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 7,
+   "coding_rate": 5
+  },
+  {
+   "id": "vietnam-narrow",
+   "name": "Vietnam (Narrow)",
+   "frequency_mhz": 920.25,
+   "bandwidth_khz": 62.5,
+   "spreading_factor": 8,
+   "coding_rate": 5
+  },
+  {
+   "id": "vietnam-deprecated",
+   "name": "Vietnam (Deprecated)",
+   "frequency_mhz": 920.25,
+   "bandwidth_khz": 250.0,
+   "spreading_factor": 11,
+   "coding_rate": 5
+  }
+ ]
+}

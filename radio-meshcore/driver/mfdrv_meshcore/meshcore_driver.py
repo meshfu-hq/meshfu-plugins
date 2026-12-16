@@ -550,6 +550,16 @@ class MeshCoreDriver(Driver):
             await mc.commands.send_appstart()          # reads the radio's own details again
         return done
 
+    def regions(self):
+        """MeshCore's suggested radio settings by region (presets.json, kept with the plugin)."""
+        import json as _json, os as _os
+        with open(_os.path.join(_os.path.dirname(__file__), "presets.json")) as fh:
+            doc = _json.load(fh)
+        return [{"id": p["id"], "name": p["name"], "source": doc["source"],
+                 "note": "%.3f MHz, %g kHz, SF%d, CR%d" % (p["frequency_mhz"], p["bandwidth_khz"], p["spreading_factor"], p["coding_rate"]),
+                 "values": {"radio_freq": p["frequency_mhz"], "radio_bw": p["bandwidth_khz"], "radio_sf": p["spreading_factor"], "radio_cr": p["coding_rate"]}}
+                for p in doc["presets"]]
+
     def set_settings(self, values):
         now = {f["key"]: f for f in self.settings()}
         want = {}

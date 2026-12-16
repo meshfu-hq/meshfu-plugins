@@ -47,13 +47,20 @@ def setup(ctx):
     def view(who=viewer):
         return listing()
 
+    @ctx.router.get("/api/escrima/regions")
+    def regions(who=viewer):
+        return ask("GET", "/api/regions")
+
     @ctx.router.put("/api/escrima/sticks/{serial}")
     def set_role(serial: str, body: dict = Body(...), who=admin):
-        role = body.get("role")
-        if role not in ROLES:
+        role, region = body.get("role"), body.get("region")
+        if role is None and region is None:
+            raise HTTPException(400, "Choose a role or a region.")
+        if role is not None and role not in ROLES:
             raise HTTPException(400, "Choose Meshtastic, MeshCore, Reticulum or none.")
-        ask("PUT", "/api/sticks/" + serial, {"role": role, **({"name": str(body["name"])[:40]} if body.get("name") else {})})
-        ctx.audit("stick %s set to %s by %s" % (serial, role, who["name"]))
+        ask("PUT", "/api/sticks/" + serial, {**({"role": role} if role is not None else {}), **({"region": str(region)} if region is not None else {}),
+                                             **({"name": str(body["name"])[:40]} if body.get("name") else {})})
+        ctx.audit("stick %s set to %s by %s" % (serial, ("role " + role) if role is not None else ("region " + str(region)), who["name"]))
         return listing()
 
     @ctx.router.post("/api/escrima/sticks/{serial}/radio")

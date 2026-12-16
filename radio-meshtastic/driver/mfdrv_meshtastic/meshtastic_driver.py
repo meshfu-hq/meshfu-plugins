@@ -917,6 +917,16 @@ class MeshtasticDriver(Driver):
                     f["value"], f["kept"] = "", True     # passwords are never sent to the page; empty means "leave as it is"
             return out
 
+    def regions(self):
+        """Meshtastic's own regions, each with its default preset (LongFast) and the region's highest legal power (0):
+        the firmware works out the frequencies from the region."""
+        from meshtastic.protobuf import config_pb2
+        rc, mp = config_pb2.Config.LoRaConfig.RegionCode, config_pb2.Config.LoRaConfig.ModemPreset
+        return [{"id": name, "name": S._choice("lora.region", name),
+                 "values": {"lora.region": rc.Value(name), "lora.use_preset": True, "lora.modem_preset": mp.Value("LONG_FAST"), "lora.tx_power": 0},
+                 "source": "Meshtastic's regions, with its default preset LongFast."}
+                for name in rc.keys() if name != "UNSET"]
+
     def set_settings(self, values):
         now = {f["key"]: f for f in self.settings()}
         want = {}
