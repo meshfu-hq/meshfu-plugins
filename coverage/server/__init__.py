@@ -8,6 +8,18 @@ from fastapi.responses import JSONResponse
 
 from .coverage import Coverage, CoverageBusy, CoverageError, MAX_NODES
 
+
+def _places(*pairs):
+    """Refuse a latitude or longitude that is not on the Earth (or not a number), before any sum is done with it."""
+    for lat, lon in pairs:
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+            raise HTTPException(400, "A place is outside -90 to 90 latitude, -180 to 180 longitude.")
+
+
+def _height(h):
+    if not (math.isfinite(h) and 0 <= h <= 5000):
+        raise HTTPException(400, "A height above the ground is 0 to 5000 m.")
+
 HIDDEN = ("adsb", "ais")                    # aircraft and ships are not mesh nodes
 
 # ---- what other plugins may read (ctx.offer): the estimates last worked out, as the routes answered them
@@ -145,6 +157,7 @@ def setup(ctx):
     async def area(w: float, s: float, e: float, n: float, mode: str = "signal", origin: str = "", only: str = "", who=viewer):
         """One coverage picture for the stretch of map given: best signal from any node, or hops from an origin (a node
         as "radio|node", or the home base)."""
+        _places((s, w), (n, e))
         o = opts()
         reach = o["range_km"]
         pad_lat, pad_lon = reach / 110.54, reach / (111.32 * max(0.2, math.cos(math.radians((s + n) / 2))))
@@ -187,6 +200,9 @@ def setup(ctx):
     async def link(alat: float, alon: float, blat: float, blon: float, ah: float = 0, bh: float = 0, a: str = "", b: str = "", who=viewer):
         """The link planner: whether a radio link between two places should work, from the terrain between them. An end
         may be a node ("radio|node"): its hardware's typical power and gain are then used, and its height if none is given."""
+        _places((alat, alon), (blat, blon))
+        _height(ah)
+        _height(bh)
         o = opts()
 
         def end(lat, lon, height, key):

@@ -55,3 +55,21 @@ def test_a_group_send_that_fails_part_way_says_who_was_missed(modem):
         assert [x.split("number=")[1] for x in made] == ["'+15550123'", "'+15550789'"]      # the rest still got it, once each
     finally:
         d.stop()
+
+
+def test_an_odd_answer_from_the_modem_tool_does_not_stop_reading(modem, monkeypatch):
+    """One text whose answer has the wrong shape (content a list, properties a word) is skipped; the texts after it
+    still come in, and the reading never stops by itself."""
+    monkeypatch.setenv("MESHFU_DATA", str(modem / "data"))
+    box = json.loads((modem / "box.json").read_text())
+    box["/org/freedesktop/ModemManager1/SMS/7"] = {"content": [1, 2], "properties": "x"}
+    (modem / "box.json").write_text(json.dumps(box))
+    d, events = run({})
+    try:
+        assert wait(lambda: len([1 for ev, _ in events if ev == "packet"]) >= 2, 10)
+        box = json.loads((modem / "box.json").read_text())
+        box["/org/freedesktop/ModemManager1/SMS/8"] = {"content": {"number": "+15550199", "text": "after the odd one"}, "properties": {"state": "received", "timestamp": "2026-12-15T10:00:00+00"}}
+        (modem / "box.json").write_text(json.dumps(box))
+        assert wait(lambda: any(f["text"] == "after the odd one" for ev, data in events if ev == "packet" for f in facts(data, "message")), 20)
+    finally:
+        d.stop()

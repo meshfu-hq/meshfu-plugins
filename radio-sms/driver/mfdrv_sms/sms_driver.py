@@ -73,12 +73,16 @@ class SmsDriver(Driver):
 
     def _json(self, *args):
         try:
-            return json.loads(self._mm(*args, "-J"))
-        except ValueError:
+            d = json.loads(self._mm(*args, "-J"))
+        except (ValueError, RecursionError):
             raise RadioError("The modem tool answered with something unreadable.")
+        if not isinstance(d, dict):
+            raise RadioError("The modem tool answered in a form this driver does not know.")
+        return d
 
     def _find(self):
-        modems = self._json("-L").get("modem-list") or []
+        listed = self._json("-L").get("modem-list")
+        modems = [m for m in listed if isinstance(m, str)] if isinstance(listed, list) else []
         if self.index is not None:
             modems = [m for m in modems if m.rsplit("/", 1)[-1] == self.index]
         if not modems:
@@ -130,6 +134,10 @@ class SmsDriver(Driver):
                 self.modem = None
                 if self.alive:
                     self.set_state("error", str(e))
+            except Exception as e:              # never stop reading for good: anything unexpected is shown and tried again
+                self.modem = None
+                if self.alive:
+                    self.set_state("error", "Reading the modem failed (%s); trying again." % (str(e)[:120] or type(e).__name__))
             for _ in range(POLL_S * 2):
                 if not self.alive:
                     return
@@ -137,12 +145,15 @@ class SmsDriver(Driver):
 
     def _poll(self):
         paths = self._json("-m", self.modem, "--messaging-list-sms").get("modem.messaging.sms") or []
+        paths = [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []
         before = set(self.read)
         for path in paths:
             if path in self.seen:
                 continue
-            sms = self._json("-s", path).get("sms") or {}
-            content, props = sms.get("content") or {}, sms.get("properties") or {}
+            sms = self._json("-s", path).get("sms")
+            sms = sms if isinstance(sms, dict) else {}
+            content, props = sms.get("content"), sms.get("properties")
+            content, props = (content if isinstance(content, dict) else {}), (props if isinstance(props, dict) else {})
             state = props.get("state") or ""
             if state == "receiving":
                 continue                        # a long text still arriving in parts: read it next time

@@ -1,0 +1,41 @@
+{
+ "manifest": 2,
+ "id": "escrima",
+ "name": "USB LoRa sticks (Escrima)",
+ "version": "1.0.0",
+ "api": 2,
+ "meshfu": ">=0.99.3.4",
+ "machine": "any",
+ "author": "The MeshFu project",
+ "license": "GPL-3.0-only",
+ "project": "https://github.com/meshfu-hq/meshfu-plugins/tree/main/escrima",
+ "about": "USB LoRa sticks such as the MeshStick, with no firmware of their own, as Meshtastic, MeshCore or Reticulum radios: choose for each stick, and it becomes a radio in MeshFu. The sticks are driven by MeshFu Escrima, a companion container beside MeshFu",
+ "icon": "📡",
+ "kind": [
+  "server",
+  "page",
+  "companion"
+ ],
+ "routes": [
+  "/api/escrima"
+ ],
+ "requires": [
+  "radios:read",
+  "radios:configure"
+ ],
+ "optional": [],
+ "depends": [],
+ "on": false,
+ "lite": false,
+ "companion": {
+  "name": "escrima",
+  "image": "ghcr.io/meshfu-hq/meshfu-escrima:0.1",
+  "url": "http://escrima:8790",
+  "health": "/api/health",
+  "dark": "/api/dark",
+  "token": true,
+  "about": "MeshFu Escrima runs the program each stick needs (meshtasticd, openHop or Reticulum with the LoRaHAM daemon), bound to the stick by its serial number. It reaches USB devices and nothing else of the machine. It is told to stop every transmitter when MeshFu goes dark.",
+  "compose": "  escrima:\n    image: ghcr.io/meshfu-hq/meshfu-escrima:0.1\n    restart: unless-stopped\n    env_file: [escrima.env]             # ESCRIMA_TOKEN=<a long random word>; give the meshfu service the same env_file,\n                                        # so MeshFu has the token too (or enter it here)\n    cap_drop: [ALL]\n    security_opt: [\"no-new-privileges:true\"]\n    device_cgroup_rules:\n      - \"c 189:* rmw\"                   # raw USB devices: the sticks are driven over USB, not a serial port\n    volumes:\n      - ./escrima:/data\n      - /dev/bus/usb:/dev/bus/usb       # USB devices, also ones plugged in later\n      - /run/udev:/run/udev:ro          # so a stick plugged in or pulled out is noticed\n    # With MeshFu on the host network (network_mode: host, the standard compose.yaml), publish the ports on this\n    # machine only and use http://127.0.0.1:8790 as the address below:\n    # ports: [\"127.0.0.1:8790:8790\", \"127.0.0.1:14403-14406:14403-14406\", \"127.0.0.1:15000-15003:15000-15003\", \"127.0.0.1:14242-14245:14242-14245\"]",
+  "token_env": "ESCRIMA_TOKEN"
+ }
+}

@@ -67,3 +67,18 @@ def test_a_port_that_fails_is_opened_again(monkeypatch):
         assert "error" in states and states[-1] == "connected" and port.sessions == 0       # back, and nothing that costs a credit happened
     finally:
         d.stop()
+
+
+def test_a_text_with_a_line_that_says_ok_is_read_whole():
+    """The waiting text is read by its length: a line of its own that says OK or ERROR does not end it."""
+    events, port = [], FakeModem()
+    port.waiting = ["first line\r\nOK\r\nafter it\r\nERROR\r\nand the end"]
+    d = I.IridiumDriver("iridium:serial:/dev/ttyUSB7", lambda ev, data=None: events.append((ev, data)), {})
+    d.start(port)
+    try:
+        d.action("check")
+        texts = [f["text"] for ev, data in events if ev == "packet" for f in data["facts"] if f["fact"] == "message"]
+        assert texts == ["first line\r\nOK\r\nafter it\r\nERROR\r\nand the end"]
+        assert d._cmd("AT+CSQ") == ["+CSQ:4"]                                         # the next command starts clean
+    finally:
+        d.stop()

@@ -105,6 +105,32 @@ class IridiumDriver(Driver):
                     out.append(text)
             raise RadioError("The satellite modem did not answer %s." % line.split("=")[0])
 
+    def _read_text(self, length, timeout=10):
+        """The waiting text (AT+SBDRT), read by its length from the session result: its words may hold a line that says
+        OK or ERROR, which must not end it early."""
+        with self._lock:
+            self.port.write(b"AT+SBDRT\r")
+            buf, end = b"", time.time() + timeout
+            while time.time() < end:
+                chunk = self.port.read(256)
+                if chunk:
+                    buf += chunk
+                i = buf.find(b"+SBDRT:")
+                if i >= 0:
+                    body = buf[i + len(b"+SBDRT:"):]
+                    body = body[2:] if body[:2] == b"\r\n" else body.lstrip(b"\r\n")
+                    if len(body) >= length:
+                        text, rest = body[:length], body[length:]
+                        while b"OK" not in rest and time.time() < end:          # the closing OK, so the next command starts clean
+                            more = self.port.read(64)
+                            if not more:
+                                break
+                            rest += more
+                        return text.decode("utf-8", "replace")
+                elif b"ERROR" in buf:
+                    raise RadioError("The satellite modem refused AT+SBDRT.")
+            raise RadioError("The satellite modem did not hand over the waiting text.")
+
     def _clear_out(self):
         """Empty the modem's out buffer (AT+SBDD0 answers 0 when it did)."""
         if "1" in self._cmd("AT+SBDD0"):
@@ -122,7 +148,7 @@ class IridiumDriver(Driver):
             if not r:
                 raise RadioError("The satellite modem gave no result for the session.")
             if r["mt"] == 1:
-                text = "\n".join(x for x in self._cmd("AT+SBDRT") if not x.startswith("+SBDRT")).strip()
+                text = self._read_text(r["length"]).strip()
                 if text:
                     self.emit("packet", {"t": time.time(), "dir": "rx", "via": "radio", "src": GATEWAY, "dst": self.me["id"], "channel": 0, "kind": "text", "packet_id": str(r["mtmsn"]),
                                          "facts": [{"fact": "node", "node_id": GATEWAY, "long_name": "Iridium gateway", "short_name": "SAT", "hw": "Iridium", "role": "Gateway"},
