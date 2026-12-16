@@ -190,38 +190,66 @@ def _num(v):
     return v if math.isfinite(v) else None
 
 
+def _mmsi(v):
+    """A ship's MMSI as text, or None (only a whole number above 0, or such a number written as text)."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return str(v) if v > 0 else None
+    if isinstance(v, str) and v.strip().isdigit() and int(v.strip()) > 0:
+        return v.strip()
+    return None
+
+
+def _ship_row(tid, name, lat, lon, kind, speed, cog, heading, destination, eta, level):
+    """One ship's row, or None when its position is not a real one. Every value is checked here: one bad row is
+    skipped, never the whole document."""
+    lat, lon = _num(lat), _num(lon)
+    if tid is None or lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180:
+        return None
+    extra = {}
+    for k, v in (("speed_kn", speed), ("track", cog), ("heading", heading)):
+        v = _num(v)
+        if v is not None and 0 <= v < 511:                # 511 (and 360 for a course, 102.3 kn): "not available"
+            extra[k] = v
+    going = ship_voyage(destination if isinstance(destination, (str, int, float)) and not isinstance(destination, bool) else None,
+                        eta if isinstance(eta, str) else None)
+    if going:
+        extra["_voyage"] = going
+    kind = kind if isinstance(kind, (str, int)) and not isinstance(kind, bool) else None
+    return (tid, (name.strip() if isinstance(name, str) else "") or None, lat, lon, None, kind, extra, _num(level))
+
+
 def ship_rows(doc):
     """Rows from AIS-catcher's ships JSON."""
     out = []
-    for s in (doc or {}).get("ships") or (doc if isinstance(doc, list) else []):
-        if not isinstance(s, dict) or s.get("lat") is None or s.get("lon") is None or not s.get("mmsi"):
+    rows = doc.get("ships") if isinstance(doc, dict) else doc
+    for s in rows if isinstance(rows, list) else []:
+        if not isinstance(s, dict):
             continue
-        if abs(s["lat"]) > 90 or abs(s["lon"]) > 180:
-            continue
-        extra = {k: v for k, v in (("speed_kn", s.get("speed")), ("track", s.get("cog")), ("heading", s.get("heading"))) if isinstance(v, (int, float)) and v < 511}
-        going = ship_voyage(s.get("destination"), s.get("eta") if isinstance(s.get("eta"), str) else None)
-        if going:
-            extra["_voyage"] = going
-        out.append((str(s["mmsi"]), (s.get("shipname") or "").strip() or None, float(s["lat"]), float(s["lon"]), None, s.get("shiptype"), extra, s.get("level")))
+        row = _ship_row(_mmsi(s.get("mmsi")), s.get("shipname"), s.get("lat"), s.get("lon"), s.get("shiptype"),
+                        s.get("speed"), s.get("cog"), s.get("heading"), s.get("destination"), s.get("eta"), s.get("level"))
+        if row:
+            out.append(row)
     return out
 
 
 def openwaters_rows(doc):
     """Rows from Open Waters' vessel positions (GeoJSON points)."""
     out = []
-    for f in (doc or {}).get("features") or []:
-        p, g = f.get("properties") or {}, f.get("geometry") or {}
-        c = g.get("coordinates") or []
-        if g.get("type") != "Point" or len(c) < 2 or not p.get("mmsi") or p.get("kind") not in (None, "vessel"):
+    rows = doc.get("features") if isinstance(doc, dict) else None
+    for f in rows if isinstance(rows, list) else []:
+        if not isinstance(f, dict):
             continue
-        lon, lat = float(c[0]), float(c[1])
-        if abs(lat) > 90 or abs(lon) > 180:
+        p, g = f.get("properties"), f.get("geometry")
+        p, g = p if isinstance(p, dict) else {}, g if isinstance(g, dict) else {}
+        c = g.get("coordinates")
+        if g.get("type") != "Point" or not isinstance(c, list) or len(c) < 2 or p.get("kind") not in (None, "vessel"):
             continue
-        extra = {k: v for k, v in (("speed_kn", p.get("sog")), ("track", p.get("cog")), ("heading", p.get("heading"))) if isinstance(v, (int, float)) and v < 511}
-        going = ship_voyage(p.get("destination"), p.get("eta") if isinstance(p.get("eta"), str) else None)
-        if going:
-            extra["_voyage"] = going
-        out.append((str(p["mmsi"]), (p.get("name") or "").strip() or None, lat, lon, None, p.get("type"), extra, None))
+        row = _ship_row(_mmsi(p.get("mmsi")), p.get("name"), c[1], c[0], p.get("type"),
+                        p.get("sog"), p.get("cog"), p.get("heading"), p.get("destination"), p.get("eta"), None)
+        if row:
+            out.append(row)
     return out
 
 

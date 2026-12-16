@@ -240,3 +240,64 @@ def test_a_repeaters_reply_to_a_command_reaches_the_command_tool():
         M.COMMAND_WAIT_S = was
     tools = [x for k, x in out if k == "tool"]
     assert len(tools) == 1 and tools[0]["ok"] is False and tools[0]["node_id"] == KEY
+
+
+def _contact_frame(key, name, lat=47.0, lon=8.0, lastmod=1000):
+    import struct
+    return (bytes([3]) + key + bytes([1, 0, 0xFF]) + bytes(64) + name.encode().ljust(32, b"\0") +
+            struct.pack("<Iiii", 900, int(lat * 1e6), int(lon * 1e6), lastmod))
+
+
+def test_one_contact_the_radio_reports_badly_is_skipped_and_the_rest_are_read():
+    """While the contact list was read, one frame the library could not read (a contact cut short, or a message frame
+    that came in meanwhile) ended the whole list with "The radio returned an error while reading the contacts
+    ({'reason': 'parse_error', 'packet_type': 16})" and the radio was connected again a minute later. Now that frame is
+    skipped, said in one line of the log, and every other contact is read. The real meshcore library reads the frames."""
+    import asyncio, struct, threading
+    from meshcore import MeshCore
+    from mfdrv_meshcore.meshcore_driver import MeshCoreDriver
+    a, b = bytes([0xA1]) * 32, bytes([0xB2]) * 32
+    frames = [bytes([2]) + struct.pack("<I", 3), _contact_frame(a, "Alice"),
+              bytes([16, 0, 0]),                                          # a message frame cut short: parse_error, packet_type 16
+              bytes([3]) + bytes([0xC3]) * 10,                            # a contact cut short: parse_error, packet_type 3
+              _contact_frame(b, "Bob", 46.5, 7.5), bytes([4]) + struct.pack("<I", 1000)]
+
+    class Link:
+        reader = None
+        async def connect(self):
+            return True
+        async def disconnect(self):
+            pass
+        def set_reader(self, reader):
+            self.reader = reader
+        def set_disconnect_callback(self, cb):
+            pass
+        async def send(self, data):
+            if data[:1] == b"\x04":
+                async def answer():
+                    for f in frames:
+                        await self.reader.handle_rx(bytearray(f))
+                asyncio.ensure_future(answer())
+
+    d = MeshCoreDriver.__new__(MeshCoreDriver)
+    d.loop = asyncio.new_event_loop()
+    threading.Thread(target=d.loop.run_forever, daemon=True).start()
+    said = []
+    d.emit = lambda kind, data: said.append((kind, data))
+
+    async def go():
+        mc = MeshCore(Link())
+        await mc.dispatcher.start()
+        await mc.connection_manager.connect()
+        d.mc = mc
+        try:
+            await d._contacts()
+        finally:
+            await mc.dispatcher.stop()
+    asyncio.run_coroutine_threadsafe(go(), d.loop).result(20)
+    d.loop.call_soon_threadsafe(d.loop.stop)
+    facts = [f for k, x in said if k == "packet" for f in x["facts"]]
+    names = {f["node_id"]: f.get("long_name") for f in facts if f["fact"] == "node" and f.get("long_name")}
+    assert names == {a.hex(): "Alice", b.hex(): "Bob"}
+    logs = [x["text"] for k, x in said if k == "log"]
+    assert len(logs) == 2 and any("one contact" in t for t in logs) and all("skipped" in t for t in logs)

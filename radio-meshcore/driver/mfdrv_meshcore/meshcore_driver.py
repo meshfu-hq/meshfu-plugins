@@ -211,9 +211,56 @@ class MeshCoreDriver(Driver):
             self.emit("log", {"level": "warning", "text": "packet not read: %s" % e})
 
     async def _contacts(self):
-        self.ok(await self.mc.commands.get_contacts(), "reading the contacts")
-        facts = [f for key, c in (self.mc.contacts or {}).items() for f in contact_facts(key, c)]
+        mc = self.mc
+        got = self.ok(await self._read_contacts(mc), "reading the contacts")
+        known = dict(mc.contacts or {})
+        known.update(got if isinstance(got, dict) else {})
+        facts = [f for key, c in known.items() for f in contact_facts(key, c)]
         self.emit("packet", {"nolog": True, "t": time.time(), "facts": facts})
+
+    async def _read_contacts(self, mc, timeout=5):
+        """The radio's contact list: the CONTACTS event (its payload is {key: contact}), the radio's own error, or None
+        when it stops answering. As the meshcore library's get_contacts, with one difference: that one ends at any
+        ERROR, and the library reports a frame it could not read (a contact cut short or garbled, or any other reply
+        that arrives meanwhile) as an ERROR with a "packet_type" and no error code. Such a frame is skipped with one line
+        in the log and the rest of the list is read; before, one bad contact failed the whole list and the radio was
+        connected again a minute later, with the same result."""
+        from meshcore import EventType
+        loop = asyncio.get_running_loop()
+        done, state = loop.create_future(), {"activity": False}
+
+        def on_next(ev):
+            state["activity"] = True
+
+        def on_end(ev):
+            p = ev.payload
+            if ev.type == EventType.ERROR and isinstance(p, dict) and "packet_type" in p and "error_code" not in p:
+                state["activity"] = True
+                what = "one contact" if p.get("packet_type") == 3 else "a frame (type %s)" % p.get("packet_type")
+                self.emit("log", {"level": "warning", "text": "While reading the contacts the radio sent %s that could not be read (%s); it was skipped and the rest of the list was read." % (
+                    what, p.get("reason") or "unreadable")})
+                return
+            if not done.done():
+                done.set_result(ev)
+
+        if not hasattr(mc.commands, "get_contacts_async"):     # an older library: its own reading
+            return await mc.commands.get_contacts()
+        subs = [mc.subscribe(EventType.NEXT_CONTACT, on_next), mc.subscribe(EventType.CONTACTS, on_end), mc.subscribe(EventType.ERROR, on_end)]
+        try:
+            await mc.commands.get_contacts_async()
+            while True:
+                state["activity"] = False
+                try:
+                    return await asyncio.wait_for(asyncio.shield(done), timeout)
+                except (asyncio.TimeoutError, TimeoutError):
+                    if not state["activity"]:                 # nothing for a while: no answer
+                        return None
+        finally:
+            for sub in subs:
+                try:
+                    sub.unsubscribe()
+                except Exception:
+                    pass
 
     async def _on_advert(self, ev):
         p = ev.payload or {}
@@ -564,8 +611,10 @@ class MeshCoreDriver(Driver):
         snap = {"node_id": si.get("public_key"), "name": si.get("name"), "has_private_key": False,
                 "self_info": {k: v for k, v in si.items() if not isinstance(v, (bytes, bytearray))},
                 "channels": [{"index": c["index"], "name": c["name"], "key_b64": c["key_b64"]} for c in await self._read_channels(mc) if c["used"]]}
-        self.ok(await mc.commands.get_contacts(), "reading the contacts")
-        snap["contacts"] = {k: {a: b for a, b in c.items() if not isinstance(b, (bytes, bytearray))} for k, c in (mc.contacts or {}).items()}
+        got = self.ok(await self._read_contacts(mc), "reading the contacts")
+        known = dict(mc.contacts or {})
+        known.update(got if isinstance(got, dict) else {})
+        snap["contacts"] = {k: {a: b for a, b in c.items() if not isinstance(b, (bytes, bytearray))} for k, c in known.items()}
         if with_private_key:
             from meshcore import EventType
             ev = await mc.commands.export_private_key()
