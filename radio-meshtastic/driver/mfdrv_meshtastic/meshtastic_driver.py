@@ -138,10 +138,42 @@ def read_tak(payload):
     return out if out["uid"] or out["callsign"] else None
 
 
+class Seen:
+    """Packets already handed on, by (sender, packet id), for some minutes: a broker carries the same packet from every
+    gateway that heard it, and a receiver on the air hears it again from every node that relays it."""
+
+    def __init__(self, keep_s=600, most=20000):
+        self.keep_s, self.most, self.t = keep_s, most, {}
+
+    def again(self, frm, pid, now=None):
+        if not pid:                                  # no packet id: nothing to tell copies apart by
+            return False
+        now = now or time.time()
+        k = (frm, pid)
+        if k in self.t and now - self.t[k] < self.keep_s:
+            return True
+        self.t[k] = now
+        if len(self.t) > self.most:
+            cut = now - self.keep_s
+            self.t = {x: s for x, s in self.t.items() if s >= cut} if len(self.t) <= self.most * 2 else {}
+        return False
+
+
+def _when(rx_time):
+    """When a packet arrived: the receiving radio's or gateway's stamp while it is plausible, else now. A clock that was
+    never set (1970) or runs ahead would put a message at the wrong end of the conversation for good."""
+    now = time.time()
+    return rx_time if isinstance(rx_time, (int, float)) and now - 7 * 86400 < rx_time <= now + 300 else now
+
+
+def _place(lat, lon):
+    return isinstance(lat, (int, float)) and isinstance(lon, (int, float)) and -90 <= lat <= 90 and -180 <= lon <= 180
+
+
 def read_packet(packet, my_num):
     """A packet as the library hands it over -> the packet event for the core (see base.py), or None to ignore it."""
     frm, to = packet.get("from"), packet.get("to")
-    if frm is None:
+    if frm is None or frm in (0, BROADCAST):          # the broadcast address sends nothing: a forged or garbled sender
         return None
     d = packet.get("decoded") or {}
     port = d.get("portnum")
@@ -155,7 +187,7 @@ def read_packet(packet, my_num):
         raw = raw.SerializeToString() if raw is not None else b""
     except Exception:
         raw = b""
-    out = {"t": packet.get("rxTime") or time.time(), "dir": "rx", "via": "mqtt" if packet.get("viaMqtt") else "radio", "src": nid,
+    out = {"t": _when(packet.get("rxTime")), "dir": "rx", "via": "mqtt" if packet.get("viaMqtt") else "radio", "src": nid,
            "dst": node_id(to) if direct else "^all", "channel": ch, "kind": PORT_KIND.get(port) or (str(port).lower() if port else "encrypted"),
            "packet_id": packet.get("id"), "hops": hops, "hop_limit": hop_limit, "snr": packet.get("rxSnr"), "rssi": packet.get("rxRssi"),
            "raw_b64": base64.b64encode(raw).decode() if raw else None, "size": len(raw) or None,
@@ -178,7 +210,7 @@ def read_packet(packet, my_num):
                       "text": text, "reply_to": d.get("replyId") or None, "emoji": bool(d.get("emoji"))})
     elif port == "POSITION_APP":
         p = d.get("position") or {}
-        if p.get("latitude") is not None and p.get("longitude") is not None:
+        if _place(p.get("latitude"), p.get("longitude")):
             facts.append({"fact": "position", "node_id": nid, "lat": p["latitude"], "lon": p["longitude"], "alt": p.get("altitude"),
                           "channel": ch, "precision": p.get("precisionBits")})
     elif port == "NODEINFO_APP":
@@ -201,6 +233,8 @@ def read_packet(packet, my_num):
         w = d.get("waypoint") or {}
         if w.get("id"):
             lat, lon = (w.get("latitudeI") or 0) * 1e-7, (w.get("longitudeI") or 0) * 1e-7
+            if not _place(lat, lon):
+                return out
             icon = w.get("icon")
             facts.append({"fact": "waypoint", "wp_id": w["id"], "name": w.get("name"), "description": w.get("description"), "lat": lat, "lon": lon,
                           "icon": chr(icon) if isinstance(icon, int) and icon > 0 else None, "expire": w.get("expire"), "from_id": nid,

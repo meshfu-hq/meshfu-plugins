@@ -181,3 +181,10 @@ def test_from_json_lines_over_tcp():
     assert {m["node_id"] for m in facts(ev, "metric")} == {"Fineoffset-WH24-191", "Toyota-fb0a43e7"}
     with pytest.raises(RadioError):
         d.send_text("hello")
+
+
+def test_a_reading_that_converts_to_infinity_is_dropped():
+    """1e307 inHg became an infinite pressure, which broke the readings page."""
+    out = S.readings({"model": "X", "id": 1, "pressure_inHg": 1e307, "temperature_C": 21.5})
+    assert "barometric_pressure" not in out and out["temperature"] == 21.5
+    assert "tire_pressure" not in S.readings({"model": "T", "type": "TPMS", "id": 2, "pressure_PSI": 1e308})

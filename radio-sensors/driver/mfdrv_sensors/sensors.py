@@ -68,17 +68,24 @@ def readings(ev):
         if v is None:
             continue
         if tpms and k in TIRE:
-            out["tire_pressure"] = round(TIRE[k](v) if TIRE[k] else v, 2)
+            _put(out, "tire_pressure", TIRE[k](v) if TIRE[k] else v)
             continue
         if k in FIELDS:
             name, conv = FIELDS[k]
-            out[name] = round(conv(v) if conv else v, 2)
+            _put(out, name, conv(v) if conv else v)
             continue
         m = NUMBERED.match(k)                                  # sensors with several probes: temperature_1_C, humidity_2
         if m:
             base = "temperature" if m.group(1) == "temperature" else "relative_humidity"
-            out["%s_%s" % (base, m.group(2))] = round(_f2c(v) if m.group(3) == "F" else v, 2)
+            _put(out, "%s_%s" % (base, m.group(2)), _f2c(v) if m.group(3) == "F" else v)
     return out
+
+
+def _put(out, key, v):
+    """A reading kept only while it is a real number after conversion (a huge value can become infinite, which no page
+    or JSON answer can carry)."""
+    if math.isfinite(v):
+        out[key] = round(v, 2)
 
 
 def sensor_id(ev):

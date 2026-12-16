@@ -36,14 +36,20 @@ def _moved(a, b):
 def aircraft_rows(doc):
     """Rows from an aircraft.json document: (id, name, lat, lon, alt_m, facts)."""
     out = []
-    for a in (doc or {}).get("aircraft") or (doc or {}).get("ac") or []:      # "ac": the online services' answer
-        if a.get("lat") is None or a.get("lon") is None or not a.get("hex") or (a.get("seen_pos") or 0) > 60:
+    rows = (doc or {}).get("aircraft") or (doc or {}).get("ac") or [] if isinstance(doc, dict) else []
+    for a in rows if isinstance(rows, list) else []:      # "ac": the online services' answer
+        if not isinstance(a, dict):
             continue
+        lat, lon = _num(a.get("lat")), _num(a.get("lon"))
+        if lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180 or not a.get("hex") or (_num(a.get("seen_pos")) or 0) > 60:
+            continue                                      # one bad row is skipped, not the whole document
         alt = a.get("alt_geom", a.get("alt_baro", a.get("altitude")))
-        alt_m = round(alt * 0.3048) if isinstance(alt, (int, float)) else (0 if alt == "ground" else None)
-        speed, track = a.get("gs", a.get("speed")), a.get("track")
-        extra = {k: v for k, v in (("speed_kn", speed), ("track", track), ("squawk", _num(a.get("squawk"))), ("climb_fpm", a.get("baro_rate", a.get("geom_rate")))) if isinstance(v, (int, float))}
-        out.append((str(a["hex"]).strip().lower().lstrip("~"), (a.get("flight") or "").strip() or None, float(a["lat"]), float(a["lon"]), alt_m, a.get("t") or a.get("category"), extra, a.get("rssi")))
+        alt = 0 if alt == "ground" else _num(alt)
+        alt_m = None if alt is None else round(alt * 0.3048)
+        extra = {k: v for k, v in (("speed_kn", _num(a.get("gs", a.get("speed")))), ("track", _num(a.get("track"))), ("squawk", _num(a.get("squawk"))),
+                                   ("climb_fpm", _num(a.get("baro_rate", a.get("geom_rate"))))) if v is not None}
+        name = a.get("flight")
+        out.append((str(a["hex"]).strip().lower().lstrip("~"), (name.strip() if isinstance(name, str) else "") or None, lat, lon, alt_m, a.get("t") or a.get("category"), extra, _num(a.get("rssi"))))
     return out
 
 
@@ -174,10 +180,14 @@ def motion(extra, seen, now, here):
 
 
 def _num(v):
-    try:
-        return float(v)
-    except (TypeError, ValueError):
+    """A real number, or None (text, infinity and not-a-number from a garbled line are not numbers)."""
+    if isinstance(v, bool):
         return None
+    try:
+        v = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return v if math.isfinite(v) else None
 
 
 def ship_rows(doc):
@@ -540,12 +550,18 @@ class AisDriver(_Feed):
             try:                                                  # a long message comes as several sentences
                 total, num, seq = int(f[1]), int(f[2]), f[3]
                 if total > 1:
-                    parts.setdefault(seq, []).append(line)
+                    if len(parts) > 64:                   # sequence ids run 0-9: more means a stream of strays; start again
+                        parts.clear()
+                    got = parts.setdefault(seq, [])
+                    got.append(line)
+                    if len(got) > total:
+                        parts.pop(seq, None)
+                        continue
                     if num < total:
                         continue
-                    msg = decode(*parts.pop(seq))
+                    msg = decode(*parts.pop(seq), error_if_checksum_invalid=True)
                 else:
-                    msg = decode(line)
+                    msg = decode(line, error_if_checksum_invalid=True)
                 d = msg.asdict()
             except Exception:
                 continue

@@ -12,7 +12,7 @@ everyone with that channel's key can read it."""
 import base64, hashlib, os, random, socket, threading, time
 
 from meshfu.drivers.base import Driver, RadioError, fingerprint
-from mfdrv_meshtastic.meshtastic_driver import DEFAULT_KEY, is_private, node_id, read_packet
+from mfdrv_meshtastic.meshtastic_driver import DEFAULT_KEY, Seen, is_private, node_id, read_packet
 
 BROADCAST = 0xFFFFFFFF
 
@@ -220,7 +220,9 @@ class MeshtasticMqttDriver(Driver):
     def _on_message(self, client, userdata, msg):
         try:
             pkt = envelope_to_packet(msg.payload, self.chans)
-            if pkt and pkt["from"] != self.num:
+            if not hasattr(self, "_seen"):
+                self._seen = Seen()
+            if pkt and pkt["from"] != self.num and not self._seen.again(pkt["from"], pkt.get("id")):
                 ev = read_packet(pkt, self.num)
                 if ev:
                     ev["info"]["topic"] = msg.topic[:120]

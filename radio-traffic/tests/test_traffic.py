@@ -66,7 +66,7 @@ def test_aircraft_from_a_decoder_page(monkeypatch):
 
 
 def test_ships_from_sentences_over_tcp():
-    lines = [b"!AIVDM,1,1,,A,15M67FC000G?ufbE`FepT@3n00Sa,0*5C\r\n",                                    # a position report
+    lines = [b"!AIVDM,1,1,,A,15M67FC000G?ufbE`FepT@3n00Sa,0*5F\r\n",                                    # a position report
              b"!AIVDM,2,1,3,B,55P5TL01VIaAL@7WKO@mBplU@<PDhh000000001S;AJ::4A80?4i@E53,0*3E\r\n", b"!AIVDM,2,2,3,B,1@0000000000000,2*55\r\n"]   # a name, in two parts
     srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
 
@@ -410,3 +410,12 @@ def test_a_quiet_source_is_not_an_error_and_a_garbled_line_is_skipped(monkeypatc
     srv.close()
     assert [(p["lat"], p["lon"]) for p in facts(ev, "position")] == [(37.5, -122.1)]
     assert not [x for k, x in ev if k == "status" and x["state"] == "error"]
+
+
+def test_garbled_numbers_are_not_numbers():
+    """an altitude of 1e400 on one BaseStation line dropped the connection; one bad aircraft row
+    failed the whole document."""
+    assert T._num("1e400") is None and T._num("nan") is None and T._num(True) is None and T._num("12.5") == 12.5
+    rows = T.aircraft_rows({"aircraft": [{"hex": "abc123", "lat": "abc", "lon": 8}, {"hex": "def456", "lat": 46.8, "lon": 8.2, "alt_baro": 1e400, "flight": 12345},
+                                         "not a row", {"hex": "aaa111", "lat": 46.9, "lon": 8.1, "alt_baro": 3000, "flight": "SWR12 "}]})
+    assert [r[0] for r in rows] == ["def456", "aaa111"] and rows[0][4] is None and rows[0][1] is None and rows[1][1] == "SWR12"

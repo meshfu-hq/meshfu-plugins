@@ -77,3 +77,15 @@ def test_an_unexpected_error_is_said_and_the_listener_tries_again(monkeypatch):
     monkeypatch.setattr(L.time, "sleep", lambda s: None)
     d._listen()
     assert len(calls) == 2 and states[0][0] == "error" and "stand-in" in states[0][1]
+
+
+def test_text_that_is_not_a_frame_makes_no_node():
+    """a decoder's status line and a JSON payload that is not hex were read as raw frames (made-up
+    nodes such as !203a6773), and JSON nested 20,000 deep took the radio down."""
+    from mfdrv_lora_sdr.lora_sdr import read_frame
+    for line in (b"rx msg: CRC error, dropping frame of 42 bytes", b"z" * 40, b'{"payload": {"nested": [1, 2, 3]}, "rssi": -90}',
+                 b"[" * 20000 + b"]" * 20000, b"{" + b'"a":[' * 20000):
+        assert read_frame(line) is None
+    frame = bytes.fromhex("ffffffff" "dd33b060" "01020304" "6300" "0000") + b"\x99" * 20
+    assert read_frame(frame.hex().encode())[0] == frame and read_frame(json.dumps({"payload": frame.hex(), "rssi": -80}).encode())[1] == -80
+    assert read_frame(frame)[0] == frame

@@ -15,7 +15,7 @@ same as hexadecimal text, or JSON {"payload": "<hex>", "rssi": -97, "snr": 6.5}.
 import base64, binascii, json, socket, threading, time
 
 from meshfu.drivers.base import Driver, RadioError, fingerprint
-from mfdrv_meshtastic.meshtastic_driver import is_private, read_packet
+from mfdrv_meshtastic.meshtastic_driver import Seen, is_private, read_packet
 from mfdrv_meshtastic_mqtt.meshtastic_mqtt import channel_hash, envelope_to_packet
 
 HEADER = 16
@@ -40,23 +40,30 @@ def parse_conn(conn):
 
 
 def read_frame(data):
-    """What a decoder sent -> (frame bytes, rssi, snr), or None."""
+    """What a decoder sent -> (frame bytes, rssi, snr), or None. A frame comes as hex, as JSON with the hex in payload
+    (or data), or as the raw bytes. Text that is none of these (a decoder's status line, a JSON payload that is not
+    hex) is not a frame: read as bytes it would make up nodes that are not there."""
     rssi = snr = None
     text = None
     try:
         text = data.decode("ascii").strip()
     except UnicodeDecodeError:
         pass
-    if text and text[:1] == "{":
-        try:
-            d = json.loads(text)
-            rssi, snr, text = d.get("rssi"), d.get("snr"), str(d.get("payload") or d.get("data") or "")
-        except ValueError:
+    if text is not None:
+        if text[:1] == "{":
+            try:
+                d = json.loads(text)
+            except (ValueError, RecursionError):            # broken, or nested deeper than Python reads: not a frame
+                return None
+            if not isinstance(d, dict):
+                return None
+            rssi, snr, text = d.get("rssi"), d.get("snr"), d.get("payload") or d.get("data") or ""
+            if not isinstance(text, str):
+                return None
+            text = text.strip()
+        if not (len(text) >= HEADER * 2 and len(text) % 2 == 0 and all(c in "0123456789abcdefABCDEF" for c in text)):
             return None
-    if text and len(text) >= HEADER * 2 and len(text) % 2 == 0 and all(c in "0123456789abcdefABCDEF" for c in text):
         data = binascii.unhexlify(text)
-    elif text is not None and text[:1] != "{" and data[:1] == b"{":
-        return None
     return (data, rssi, snr) if HEADER < len(data) <= 256 else None
 
 
@@ -103,12 +110,19 @@ class LoraSdrDriver(Driver):
         self.set_state("disconnected")
 
     def _take(self, data):
-        got = read_frame(data)
+        try:
+            got = read_frame(data)
+        except Exception:                                    # whatever one line holds, the link stays up
+            got = None
         if not got:
             return
         self.heard += 1
         try:
             pkt = frame_to_packet(got[0], self.chans, got[1], got[2])
+            if not hasattr(self, "_seen"):
+                self._seen = Seen()
+            if pkt and self._seen.again(pkt["from"], pkt.get("id")):
+                return                                       # the same packet relayed by another node
             ev = read_packet(pkt, 0) if pkt else None
             if ev:
                 self.emit("packet", ev)
